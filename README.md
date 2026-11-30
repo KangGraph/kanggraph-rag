@@ -21,9 +21,9 @@ KAN-6's four acceptance criteria are met and were run for real on course PDFs: o
 | Chunk merging, bge-m3 embeddings, on-disk index cache | done |
 | Vector retrieval (config B), answer prompt, citations | done |
 | `kanggraph-rag ask` | done |
-| Tests | 64, all with fakes (no network, no model downloads) |
+| Tests | 67, all with fakes (no network, no model downloads) |
 
-Not done: images, charts and structured tables (KAN-25), the knowledge graph, and anything in the eval harness (KAN-11). Only a few questions on three course PDFs of 5 to 20 pages have been run. Nothing here has been measured on MMLongBench-Doc.
+Not done: captions and crops for figures, and structured tables (KAN-25). Figures are located (page and bbox) but not described or embedded. Also not done: the knowledge graph and anything in the eval harness (KAN-11). Only a few questions on three course PDFs of 5 to 20 pages have been run. Nothing here has been measured on MMLongBench-Doc.
 
 Measured on this machine (CPU only, no OCR), one data point each, so treat them as rough:
 
@@ -68,9 +68,14 @@ Indexing and asking are separate so one document can answer many questions. The 
 Conventions:
 
 - Pages are 1-based, which matches Docling's output. Still to confirm against MMLongBench-Doc `evidence_pages`.
-- The parser keeps text, headers, list items, code and tables (as markdown). Pictures and charts are skipped and counted in the run log until captions exist (KAN-25). An item that spans two pages is attributed to its first page.
+- The parser keeps text, headers, list items, code and tables (as markdown). Pictures and charts are kept in the parse result as `figure` chunks with their page and bbox but no text, ready for KAN-25's crops and captions. They are not embedded, so they are not in the index yet. An item that spans two pages is attributed to its first page.
 - Consecutive same-page text items are merged into chunks of up to `chunking.max_chars`. Tables stay on their own. Chunk IDs are `<doc_id>-p<page>-<index>` and are numbered after merging.
 - `bbox` is in PDF points, origin top-left, y downward, with `page_width` and `page_height` stored beside it.
+
+Two things to agree with whoever owns KAN-11:
+
+- `retrieval.top_k` counts chunks, not pages. In a real run 5 chunks covered only 4 distinct pages. Page-level recall@k needs an agreed meaning of k: either fetch chunks until k distinct pages, or define k as chunks.
+- For a batch, build the LLM client once and pass it in with `llm=OpenAICompatibleClient(config.llm, tracker)`. Otherwise every `ask` creates a new client. The embedder is already cached per process.
 
 ## Run log (tracker)
 
