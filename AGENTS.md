@@ -1,0 +1,37 @@
+# kanggraph-rag instructions
+
+Python pipeline and experiment harness for KangGraph: a PDF and a question in, an answer with source pages out (Linear KAN-6, then the experiment tickets). Local project for now: no remote, CI or deploy yet.
+
+Project context lives in Linear. Read the document "Konteks Project KangGraph (baca ini dulu)" before starting a ticket. Tickets are written in Indonesian. Do not make final stack decisions without the team; write them as a recommendation on a spike ticket.
+
+## Commands
+
+Run all three before committing. Python is pinned to 3.12 or 3.13.
+
+```sh
+uv sync
+uv run pytest
+uv run ruff check . && uv run ruff format --check .
+```
+
+## Layout
+
+```
+src/kanggraph_rag/
+  types.py config.py tracker.py llm.py    shared leaves, depend on nothing else here
+  parsing/ indexing/ retrieval/ answering/   one package per pipeline stage
+  cli.py                                  argparse wrapper
+tests/                                    mirrors src; stage tests go in tests/<stage>/
+```
+
+Planned, not created yet: `graph/` (KAN-12, 15, 17), `eval/` (KAN-11, location to agree with its owner), and an HTTP wrapper for the backend (KAN-19). Add a folder when its ticket starts, not before. Test file names must be unique across `tests/`.
+
+## Rules
+
+- Stages depend on the shared leaves and talk to each other through `types.py`. Entry points (the CLI, later HTTP) call only `index_pdf` and `ask`.
+- Configs B and C are interchangeable retrievers behind one interface. They share assets, answer model, caption model and prompt, which the experiment requires. Do not fork the pipeline per config. Do not add config A.
+- Provider, model, embedding model and prices live in the TOML config, never in code. API keys come from the environment variable named by `llm.api_key_env`, never from a file, a log or a test.
+- Every stage and every LLM call goes through the tracker. Log what a provider reports and `null` for what it does not. Never guess a model ID, token count or cost.
+- Pages are 1-based. `BBox` is in PDF points with a top-left origin. Chunk IDs are `<doc_id>-p<page>-<index>`. Recall@k uses `retrieved_pages`, never `cited_pages`.
+- Tests use fakes: no network and no model downloads. Real-model runs are manual smoke runs.
+- Commits follow Conventional Commits.
