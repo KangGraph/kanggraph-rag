@@ -13,8 +13,11 @@ Python is pinned to 3.12 or 3.13 (`requires-python`) because the parsing and emb
 
 | Piece | State |
 |---|---|
-| Result types, config, tracker, LLM client | done, tested with fakes |
-| PDF parsing (Docling), chunking, embeddings, retrieval, answer, `ask` CLI | not started |
+| Result types, config, tracker, LLM client | done, tested with fakes; the client has not yet run against the real provider |
+| PDF parsing (Docling) with an on-disk parse cache | done; checked on three course PDFs of 5 to 20 pages |
+| Chunk merging, embeddings, retrieval, answer, `ask` CLI | not started |
+
+Parsing measured on this machine (CPU, no OCR): about 2 to 4 seconds per page, peak memory about 2 GB, and a cache hit takes milliseconds. It is a one-time cost per document and PDF.
 
 ## Contract for the eval harness (KAN-11)
 
@@ -45,7 +48,8 @@ Indexing and asking are separate so one document can answer many questions. The 
 
 Conventions:
 
-- Pages are 1-based. Still to confirm against MMLongBench-Doc `evidence_pages`.
+- Pages are 1-based, which matches Docling's output. Still to confirm against MMLongBench-Doc `evidence_pages`.
+- The parser keeps text, headers, list items, code and tables (as markdown). Pictures and charts are skipped and counted in the run log until captions exist (KAN-25). An item that spans two pages is attributed to its first page.
 - `bbox` is in PDF points, origin top-left, y downward, with `page_width` and `page_height` stored beside it.
 - Chunk IDs are stable: `<doc_id>-p<page>-<index>`.
 

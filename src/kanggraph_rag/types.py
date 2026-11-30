@@ -62,6 +62,29 @@ def ranked_pages(retrieved: list[RetrievedChunk]) -> list[int]:
     return pages
 
 
+@dataclass(frozen=True)
+class ParsedDocument:
+    """A parsed PDF: the chunks plus what is needed to key a cache on it."""
+
+    doc_id: str  # first 12 hex characters of the PDF's sha256
+    sha256: str
+    filename: str
+    num_pages: int
+    chunks: list[Chunk]
+    parser: str  # parser name, version and settings; part of the cache key
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ParsedDocument:
+        chunks = [
+            Chunk(**{**c, "bbox": BBox(**c["bbox"]) if c.get("bbox") else None})
+            for c in data["chunks"]
+        ]
+        return cls(**{**data, "chunks": chunks})
+
+
 @dataclass
 class AskResult:
     question: str

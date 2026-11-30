@@ -19,6 +19,14 @@ def test_stage_logs_one_json_line_with_latency_and_meta(tmp_path):
     assert event["latency_s"] >= 0
 
 
+def test_stage_body_can_add_meta_known_only_afterwards(tmp_path):
+    with Tracker.create(tmp_path) as tracker:
+        with tracker.stage("parse", file="a.pdf") as meta:
+            meta["pages"] = 12
+    (event,) = read_events(tracker.path)
+    assert event["meta"] == {"file": "a.pdf", "pages": 12}
+
+
 def test_failing_stage_is_logged_and_reraised(tmp_path):
     with Tracker.create(tmp_path) as tracker:
         with pytest.raises(ValueError, match="boom"):

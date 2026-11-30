@@ -104,12 +104,17 @@ class Tracker:
         return event
 
     @contextmanager
-    def stage(self, name: str, *, question_id: str | None = None, **meta: Any) -> Iterator[None]:
-        """Time one pipeline stage (parse, embed, ...). Errors are logged, then re-raised."""
+    def stage(
+        self, name: str, *, question_id: str | None = None, **meta: Any
+    ) -> Iterator[dict[str, Any]]:
+        """Time one pipeline stage (parse, embed, ...). Errors are logged, then re-raised.
+
+        Yields the meta dict, so the body can add facts only known afterwards (page counts, ...).
+        """
         start = time.perf_counter()
         status, error = "ok", None
         try:
-            yield
+            yield meta
         except BaseException as exc:
             status, error = "error", f"{type(exc).__name__}: {exc}"
             raise
