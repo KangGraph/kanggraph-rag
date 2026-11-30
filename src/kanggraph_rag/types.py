@@ -40,7 +40,7 @@ class Chunk:
     id: str
     doc_id: str
     page: int
-    kind: str  # "text" | "table" | "figure" | ... (only "text" in KAN-6)
+    kind: str  # "text" | "table" | "figure"; a figure has no text until KAN-25 captions it
     text: str
     bbox: BBox | None = None
     page_width: float | None = None

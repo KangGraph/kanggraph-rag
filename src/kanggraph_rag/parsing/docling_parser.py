@@ -6,7 +6,8 @@ What becomes a chunk:
 
 * text-bearing items (text, headers, list items, code, captions, ...) become ``kind="text"``;
 * tables become ``kind="table"`` with markdown text (structured tables are KAN-25);
-* pictures and charts are skipped and counted, since they need a VLM caption (KAN-25);
+* pictures and charts become ``kind="figure"`` with their page and bbox but no text, so KAN-25
+  can crop and caption them later. They are not indexed until they have text;
 * an item that spans pages is attributed to its first page and counted in the stage meta.
 """
 
@@ -26,7 +27,10 @@ from ..config import ParserConfig
 from ..tracker import Tracker
 from ..types import BBox, Chunk, ParsedDocument
 
-SKIPPED_LABELS = {"picture", "chart"}
+FIGURE_LABELS = {"picture", "chart"}
+
+# Bump when what the parser keeps changes, so old cache entries are never reused.
+FORMAT_VERSION = 2
 
 
 def pdf_sha256(path: str | Path) -> str:
@@ -39,7 +43,8 @@ def pdf_sha256(path: str | Path) -> str:
 
 def parser_signature(config: ParserConfig) -> str:
     """Identifies the parser and its settings. A change must never reuse a stale cache entry."""
-    return f"docling-{importlib.metadata.version('docling')};ocr={config.ocr}"
+    version = importlib.metadata.version("docling")
+    return f"docling-{version};ocr={config.ocr};format={FORMAT_VERSION}"
 
 
 def cache_file(cache_dir: str | Path, sha256: str, signature: str) -> Path:
@@ -116,15 +121,15 @@ def _convert(
             skipped["no_provenance"] += 1
             continue
         label = getattr(item.label, "value", item.label)
-        if label in SKIPPED_LABELS:
-            skipped[f"skipped_{label}"] += 1
-            continue
-        if label == "table":
+        if label in FIGURE_LABELS:
+            kind, text = "figure", ""
+            skipped["figures"] += 1
+        elif label == "table":
             kind, text = "table", item.export_to_markdown(doc=document)
         else:
             kind, text = "text", getattr(item, "text", None) or ""
         text = text.strip()
-        if not text:
+        if not text and kind != "figure":
             skipped["empty"] += 1
             continue
 

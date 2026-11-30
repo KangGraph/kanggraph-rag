@@ -34,11 +34,25 @@ def test_chunks_get_stable_ids_one_based_pages_and_top_left_bboxes(tmp_path):
     assert (first.bbox.x0, first.bbox.y0, first.bbox.x1, first.bbox.y1) == (72, 92, 200, 112)
 
 
-def test_pictures_empty_and_unlocated_items_are_skipped_and_counted(tmp_path):
+def test_pictures_and_charts_are_kept_as_figures_with_a_bbox_and_no_text(tmp_path):
+    converter = FakeConverter(
+        [item("picture", None, bbox=(50, 600, 300, 400)), item("chart", None, pages=(2,))]
+    )
+    parsed = parse_pdf(make_pdf(tmp_path), ParserConfig(), converter=converter)
+
+    assert [(c.kind, c.page, c.text) for c in parsed.chunks] == [
+        ("figure", 1, ""),
+        ("figure", 2, ""),
+    ]
+    first = parsed.chunks[0]
+    # Bottom-left (t=600, b=400) becomes top-left (y0=192, y1=392).
+    assert (first.bbox.x0, first.bbox.y0, first.bbox.x1, first.bbox.y1) == (50, 192, 300, 392)
+
+
+def test_empty_text_and_unlocated_items_are_dropped_and_counted(tmp_path):
     converter = FakeConverter(
         [
             item("picture", None),
-            item("chart", None),
             item("text", "   "),
             item("text", "no position", prov=False),
             item("text", "kept"),
@@ -47,14 +61,13 @@ def test_pictures_empty_and_unlocated_items_are_skipped_and_counted(tmp_path):
     with Tracker.create(tmp_path / "runs") as tracker:
         parsed = parse_pdf(make_pdf(tmp_path), ParserConfig(), tracker=tracker, converter=converter)
 
-    assert [c.text for c in parsed.chunks] == ["kept"]
+    assert [c.kind for c in parsed.chunks] == ["figure", "text"]
     (event,) = read_events(tracker.path)
     assert event["name"] == "parse"
-    assert event["meta"]["skipped_picture"] == 1
-    assert event["meta"]["skipped_chart"] == 1
+    assert event["meta"]["figures"] == 1
     assert event["meta"]["empty"] == 1
     assert event["meta"]["no_provenance"] == 1
-    assert event["meta"]["chunks"] == 1
+    assert event["meta"]["chunks"] == 2
 
 
 def test_an_item_spanning_pages_is_attributed_to_its_first_page_and_counted(tmp_path):
@@ -79,6 +92,16 @@ def test_second_parse_hits_the_cache_and_skips_the_converter(tmp_path):
     assert second == first
     assert isinstance(second, ParsedDocument)
     assert read_events(tracker.path)[0]["meta"]["cache_hit"] is True
+
+
+def test_the_parser_format_version_is_part_of_the_cache_key(monkeypatch, tmp_path):
+    pdf, cache = make_pdf(tmp_path), tmp_path / "cache"
+    converter = FakeConverter([item("text", "hello")])
+    parse_pdf(pdf, ParserConfig(), cache_dir=cache, converter=converter)
+
+    monkeypatch.setattr("kanggraph_rag.parsing.docling_parser.FORMAT_VERSION", 99)
+    parse_pdf(pdf, ParserConfig(), cache_dir=cache, converter=converter)
+    assert converter.calls == 2
 
 
 def test_changed_parser_settings_or_pdf_content_do_not_reuse_the_cache(tmp_path):

@@ -5,6 +5,7 @@ from conftest import read_events
 from fakes import FakeConverter, FakeEmbedder, item, make_pdf
 from kanggraph_rag.config import Config, EmbeddingConfig, PathsConfig
 from kanggraph_rag.indexing.store import load_index, save_index
+from kanggraph_rag.parsing.docling_parser import parse_pdf
 from kanggraph_rag.pipeline import index_pdf
 from kanggraph_rag.tracker import Tracker
 from kanggraph_rag.types import BBox, Chunk, DocIndex
@@ -67,6 +68,25 @@ def test_a_different_embedding_model_or_pdf_does_not_reuse_the_cache(tmp_path, t
     pdf.write_bytes(b"%PDF-fake two")
     index_pdf(pdf, config_for(tmp_path), tracker=tracker, embedder=embedder, converter=converter)
     assert embedder.calls == 3
+
+
+def test_figures_keep_their_bbox_in_the_parse_but_are_not_indexed(tmp_path, tracker):
+    pdf, config = make_pdf(tmp_path), config_for(tmp_path)
+    embedder = FakeEmbedder()
+    items = [item("text", "alpha"), item("picture", None, bbox=(10, 300, 90, 200))]
+    index = index_pdf(
+        pdf, config, tracker=tracker, embedder=embedder, converter=FakeConverter(items)
+    )
+
+    assert [c.kind for c in index.chunks] == ["text"]
+    assert index.vectors.shape[0] == len(index.chunks)
+    assert embedder.texts_seen == ["alpha"]
+
+    parsed = parse_pdf(
+        pdf, config.parser, cache_dir=config.paths.cache_dir, converter=FakeConverter(items)
+    )
+    (figure,) = [c for c in parsed.chunks if c.kind == "figure"]
+    assert figure.bbox is not None
 
 
 def test_a_document_with_no_text_is_indexed_without_calling_the_embedder(tmp_path, tracker):

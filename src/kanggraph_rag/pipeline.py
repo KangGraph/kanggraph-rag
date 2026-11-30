@@ -50,7 +50,9 @@ def index_pdf(
         cache_dir=config.paths.cache_dir,
         converter=converter,
     )
-    chunks = merge_chunks(parsed.chunks, config.chunking.max_chars)
+    # Figures keep their bbox in the parse result but have no text to embed or cite yet (KAN-25).
+    indexable = [c for c in parsed.chunks if c.text]
+    chunks = merge_chunks(indexable, config.chunking.max_chars)
     embedder = embedder or load_embedder(config.embedding, tracker)
     with tracker.stage("embed", model=embedder.model_name, chunks=len(chunks)) as meta:
         vectors = (
