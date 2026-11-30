@@ -67,7 +67,7 @@ Indexing and asking are separate so one document can answer many questions. The 
 
 Conventions:
 
-- Pages are 1-based, which matches Docling's output. Still to confirm against MMLongBench-Doc `evidence_pages`.
+- Pages are 1-based, which matches Docling's output and MMLongBench-Doc's `evidence_pages` (checked, see the dataset notes below).
 - The parser keeps text, headers, list items, code and tables (as markdown). Pictures and charts are kept in the parse result as `figure` chunks with their page and bbox but no text, ready for KAN-25's crops and captions. They are not embedded, so they are not in the index yet. An item that spans two pages is attributed to its first page.
 - Consecutive same-page text items are merged into chunks of up to `chunking.max_chars`. Tables stay on their own. Chunk IDs are `<doc_id>-p<page>-<index>` and are numbered after merging.
 - `bbox` is in PDF points, origin top-left, y downward, with `page_width` and `page_height` stored beside it.
@@ -95,3 +95,21 @@ Copy `kanggraph-rag.example.toml` to `kanggraph-rag.toml`. Provider, model, embe
 - The response names the model `cb/deepseek-v4.1-flash`, not the requested `deepseek-ai/deepseek-v4.1-flash`. Log the response's ID, as the tracker does.
 - The model thinks by default: 17 to 39 reasoning tokens on a small puzzle, 93 of 147 output tokens on a real answer. Three `extra_body` switches turned it off on both tries each: `thinking: {type: "disabled"}`, `reasoning_effort: "none"` and `enable_thinking: false`. Two others had no effect. The default config uses the first one. Small samples, so re-check `reasoning_tokens` in the run log after any provider or model change.
 - `usage.total_tokens` is exactly `prompt_tokens + completion_tokens + 59` on all 17 logged calls. The router seems to add a fixed 59 input tokens that `prompt_tokens` does not count. Decide which count the cost analysis (KAN-23, KAN-24) trusts. `reported_cost` is logged to help with that.
+
+## Notes on MMLongBench-Doc (Hugging Face `yubo2333/MMLongBench-Doc`, checked 2026-11-30)
+
+Public, 0.66 GB: 135 PDFs in `documents/` and one annotation file in `data/`. It downloads into `data/mmlongbench/` (gitignored). The dataset card has no license text, so check the paper or GitHub repo before sharing anything derived from it.
+
+- **Size.** The file has 1,091 questions over 135 documents. Linear says 1,082, which is 1,091 minus the 9 questions on `mi_phone.pdf` (possibly a coincidence, not verified). 244 questions (22%) are `Not answerable`.
+- **One document is wrong on the host.** Asking the Hub for `documents/mi_phone.pdf` returns `NYU_graduate.pdf`'s exact bytes (identical SHA-256), and the download fails its own size check. Exclude its 9 questions, or get the real file from the authors.
+- **One PDF does not open.** `dr-vorapptchapter1emissionsources-121120210508-phpapp02_95.pdf` fails in pdfium.
+- **Page numbers are 1-based.** Of 40 plain-text questions where the answer string appears in the PDF text, 24 match only with 1-based pages, none only with 0-based.
+- **Some labels are bad.** 3 questions list page 0, and 9 evidence page numbers are beyond their PDF's length (for example page 1418 of a 20-page PDF). Treat their recall as unreliable or drop them.
+- **Document size.** 133 readable PDFs have a median of 28 pages, a mean of 47 and a maximum of 468, 6,296 pages in total. At 2 to 4 seconds per page, parsing all of them on this CPU takes roughly 4 to 7 hours. That counts parsing only. On one text-dense 9-page paper, embedding its 53 chunks took 121 seconds against 40 seconds to parse it (the machine was also busy), so total indexing time is probably higher. Measure it before planning a full run.
+- **Evidence types.** Per question, `evidence_sources` mixes Pure-text, Generalized-text (Layout), Table, Chart and Figure.
+
+## The Hugging Face warning
+
+Docling and sentence-transformers fetch their models through `huggingface_hub`. Without a token it prints "You are sending unauthenticated requests to the HF Hub" once per run. It is harmless and does not change answers. A free `HF_TOKEN` only raises download limits.
+
+Once the models are cached, `HF_HUB_OFFLINE=1` in `.env` removes the warning and skipped the update check, which saved about 6 seconds per run in one comparison (17 s against 25 s). It must be off for the first download on a new machine and whenever the embedding model changes. Offline mode prints one calm line, "Could not reach the Hub… Using cached commit hash".

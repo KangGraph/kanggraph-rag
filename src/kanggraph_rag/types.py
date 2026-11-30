@@ -2,8 +2,8 @@
 
 Conventions every consumer can rely on:
 
-* Pages are 1-based, the same number a PDF viewer shows. TODO(KAN-11): confirm that
-  MMLongBench-Doc ``evidence_pages`` use the same base before computing recall@k.
+* Pages are 1-based, the same number a PDF viewer shows. MMLongBench-Doc ``evidence_pages``
+  use the same base (checked against the PDF text; a few bad rows are listed in the README).
 * ``BBox`` is in PDF points with the origin at the TOP-LEFT of the page and y growing
   downward. Parsers must convert to this origin so crops and citation previews agree.
 * ``cited_*`` is what the answer model claimed. ``retrieved_*`` is what retrieval returned.
