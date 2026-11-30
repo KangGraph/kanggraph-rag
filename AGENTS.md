@@ -1,6 +1,6 @@
 # kanggraph-rag instructions
 
-Python pipeline and experiment harness for KangGraph: a PDF and a question in, an answer with source pages out (Linear KAN-6, then the experiment tickets). Local project for now: no remote, CI or deploy yet.
+Python pipeline and experiment harness for KangGraph: a PDF and a question in, an answer with source pages out (Linear KAN-6, then the experiment tickets). The repo is `KangGraph/kanggraph-rag` (private) and pull requests target `main`. There is no CI or deploy yet.
 
 Project context lives in Linear. Read the document "Konteks Project KangGraph (baca ini dulu)" before starting a ticket. Tickets are written in Indonesian. Do not make final stack decisions without the team; write them as a recommendation on a spike ticket.
 
@@ -15,7 +15,7 @@ uv run ruff check . && uv run ruff format --check .
 uv run --env-file .env kanggraph-rag ask <pdf> "<question>"   # real run; needs AI_API_KEY in .env
 ```
 
-`.env` is gitignored. Never print, log or commit its values. Real runs download about 2 GB of models the first time.
+`.env` is gitignored. Never print, log or commit its values. Real runs download about 2 GB of models the first time. A git worktree starts without `.env`, `data/`, `.cache/` and `.venv/`: run `uv sync` there (tests need nothing else) and copy `.env` from the main checkout only for a real run.
 
 ## Layout
 
