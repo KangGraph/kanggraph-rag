@@ -18,8 +18,13 @@ def make_sdk():
     """Build a fake OpenAI-style SDK client. Returns ``(sdk, calls)``; ``calls`` records kwargs."""
 
     def factory(
-        *, text="ok", model="provider/real-model-v2", usage=None, message_extra=None,
-        choices=True, error=None,
+        *,
+        text="ok",
+        model="provider/real-model-v2",
+        usage=None,
+        message_extra=None,
+        choices=True,
+        error=None,
     ):
         calls = []
 

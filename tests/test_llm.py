@@ -1,6 +1,6 @@
 import pytest
-from conftest import read_events
 
+from conftest import read_events
 from kanggraph_rag.config import LLMConfig, Pricing
 from kanggraph_rag.llm import OpenAICompatibleClient
 from kanggraph_rag.tracker import Tracker
@@ -39,11 +39,16 @@ def test_returns_model_id_from_the_response_and_logs_the_call(tracker, make_sdk)
 
 def test_hidden_reasoning_is_visible_in_the_log(tracker, make_sdk):
     sdk, _ = make_sdk(
-        usage={"prompt_tokens": 1, "completion_tokens": 50,
-               "completion_tokens_details": {"reasoning_tokens": 40}},
+        usage={
+            "prompt_tokens": 1,
+            "completion_tokens": 50,
+            "completion_tokens_details": {"reasoning_tokens": 40},
+        },
         message_extra={"reasoning_content": "thinking..."},
     )
-    OpenAICompatibleClient(LLMConfig(), tracker, sdk_client=sdk).complete(MESSAGES, purpose="answer")
+    OpenAICompatibleClient(LLMConfig(), tracker, sdk_client=sdk).complete(
+        MESSAGES, purpose="answer"
+    )
     (event,) = read_events(tracker.path)
     assert event["reasoning_chars"] == len("thinking...")
     assert event["reasoning_tokens"] == 40
@@ -51,7 +56,9 @@ def test_hidden_reasoning_is_visible_in_the_log(tracker, make_sdk):
 
 def test_missing_usage_is_logged_as_null(tracker, make_sdk):
     sdk, _ = make_sdk(usage=None)
-    OpenAICompatibleClient(LLMConfig(), tracker, sdk_client=sdk).complete(MESSAGES, purpose="answer")
+    OpenAICompatibleClient(LLMConfig(), tracker, sdk_client=sdk).complete(
+        MESSAGES, purpose="answer"
+    )
     (event,) = read_events(tracker.path)
     assert event["input_tokens"] is None
     assert event["cost_usd"] is None

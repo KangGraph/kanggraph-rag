@@ -15,7 +15,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -85,14 +85,14 @@ class Tracker:
     def create(
         cls, runs_dir: str | Path, pricing: Pricing | None = None, label: str | None = None
     ) -> Tracker:
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         run_id = f"{stamp}-{secrets.token_hex(3)}"
         name = f"{run_id}-{re.sub(r'[^A-Za-z0-9._-]+', '-', label)}" if label else run_id
         return cls(Path(runs_dir) / f"{name}.jsonl", run_id, pricing)
 
     def log(self, event_type: str, **fields: Any) -> dict[str, Any]:
         event = {
-            "ts": datetime.now(timezone.utc).isoformat(),
+            "ts": datetime.now(UTC).isoformat(),
             "run_id": self.run_id,
             "type": event_type,
             **fields,
@@ -105,7 +105,7 @@ class Tracker:
 
     @contextmanager
     def stage(self, name: str, *, question_id: str | None = None, **meta: Any) -> Iterator[None]:
-        """Time one pipeline stage (parse, embed, retrieve, ...). Errors are logged and re-raised."""
+        """Time one pipeline stage (parse, embed, ...). Errors are logged, then re-raised."""
         start = time.perf_counter()
         status, error = "ok", None
         try:

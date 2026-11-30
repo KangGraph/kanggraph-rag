@@ -1,6 +1,6 @@
 import pytest
-from conftest import read_events
 
+from conftest import read_events
 from kanggraph_rag.config import Pricing
 from kanggraph_rag.tracker import Tracker, Usage, compute_cost, parse_usage
 
@@ -44,9 +44,12 @@ def test_create_makes_one_file_per_run_and_sanitises_the_label(tmp_path):
 
 def test_parse_usage_handles_openai_and_deepseek_cache_fields():
     openai_style = parse_usage(
-        {"prompt_tokens": 10, "completion_tokens": 2,
-         "prompt_tokens_details": {"cached_tokens": 4},
-         "completion_tokens_details": {"reasoning_tokens": 1}}
+        {
+            "prompt_tokens": 10,
+            "completion_tokens": 2,
+            "prompt_tokens_details": {"cached_tokens": 4},
+            "completion_tokens_details": {"reasoning_tokens": 1},
+        }
     )
     assert openai_style == Usage(10, 2, 4, 1)
     assert parse_usage({"prompt_tokens": 10, "prompt_cache_hit_tokens": 6}).cached_tokens == 6

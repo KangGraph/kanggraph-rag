@@ -22,7 +22,7 @@ The CLI is a thin wrapper over a Python API, so the harness can import it or she
 
 ```python
 # planned, not implemented yet
-index = index_pdf(pdf_path, config=cfg, tracker=tracker)   # parse, chunk, embed; cached
+index = index_pdf(pdf_path, config=cfg, tracker=tracker)  # parse, chunk, embed; cached
 result = ask(index, question, config=cfg, tracker=tracker, question_id="q42")  # -> AskResult
 ```
 
