@@ -12,7 +12,10 @@ Run all three before committing. Python is pinned to 3.12 or 3.13.
 uv sync
 uv run pytest
 uv run ruff check . && uv run ruff format --check .
+uv run --env-file .env kanggraph-rag ask <pdf> "<question>"   # real run; needs AI_API_KEY in .env
 ```
+
+`.env` is gitignored. Never print, log or commit its values. Real runs download about 2 GB of models the first time.
 
 ## Layout
 
@@ -20,9 +23,13 @@ uv run ruff check . && uv run ruff format --check .
 src/kanggraph_rag/
   types.py config.py tracker.py llm.py    shared leaves, depend on nothing else here
   parsing/ indexing/ retrieval/ answering/   one package per pipeline stage
-  cli.py                                  argparse wrapper
+  pipeline.py                             index_pdf and ask: the only orchestration
+  cli.py                                  argparse wrapper over pipeline.py
 tests/                                    mirrors src; stage tests go in tests/<stage>/
+tests/fakes.py                            shared fakes (converter, embedder, LLM)
 ```
+
+The `types.py` leaf also holds the `Embedder` protocol and `DocIndex`, so stages never import each other. Only `pipeline.py` composes them.
 
 Planned, not created yet: `graph/` (KAN-12, 15, 17), `eval/` (KAN-11, location to agree with its owner), and an HTTP wrapper for the backend (KAN-19). Add a folder when its ticket starts, not before. Test file names must be unique across `tests/`.
 
