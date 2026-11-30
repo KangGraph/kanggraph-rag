@@ -1,0 +1,34 @@
+# Copy to kanggraph-rag.toml (or pass --config). Every value shown is the built-in default,
+# so an empty or missing file behaves the same. Do not put API keys here.
+
+[llm]
+base_url = "https://kiyararouter.web.id/v1"
+model = "deepseek-ai/deepseek-v4.1-flash"
+api_key_env = "AI_API_KEY"   # name of the environment variable that holds the key
+temperature = 0.0
+max_output_tokens = 1024
+timeout_s = 120.0
+# Provider-specific passthrough, e.g. to switch thinking off. Confirm it worked by checking
+# reasoning_tokens / reasoning_chars in the run log.
+# extra_body = { }
+
+# USD per 1M tokens. Leave unset while unknown: cost is then logged as null, not 0.
+# [llm.pricing]
+# input = 0.0
+# output = 0.0
+# cached_input = 0.0
+
+[embedding]
+model = "BAAI/bge-m3"
+device = "cpu"
+batch_size = 8
+
+[retrieval]
+top_k = 5
+
+[parser]
+ocr = false
+
+[paths]
+cache_dir = ".cache"
+runs_dir = "runs"

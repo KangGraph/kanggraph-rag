@@ -1,0 +1,79 @@
+"""Result contract shared by the CLI, the experiment harness (KAN-11) and later configs (B, C).
+
+Conventions every consumer can rely on:
+
+* Pages are 1-based, the same number a PDF viewer shows. TODO(KAN-11): confirm that
+  MMLongBench-Doc ``evidence_pages`` use the same base before computing recall@k.
+* ``BBox`` is in PDF points with the origin at the TOP-LEFT of the page and y growing
+  downward. Parsers must convert to this origin so crops and citation previews agree.
+* ``cited_*`` is what the answer model claimed. ``retrieved_*`` is what retrieval returned.
+  Recall@k page metrics must use ``retrieved_pages``, never ``cited_pages``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+NOT_ANSWERABLE = "Not answerable"
+"""Literal answer for questions the document cannot answer (MMLongBench-Doc has these)."""
+
+
+@dataclass(frozen=True)
+class BBox:
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+
+
+@dataclass(frozen=True)
+class Chunk:
+    """One citable unit of a document.
+
+    ``id`` is stable across runs: ``<doc_id>-p<page>-<index>``.
+    """
+
+    id: str
+    doc_id: str
+    page: int
+    kind: str  # "text" | "table" | "figure" | ... (only "text" in KAN-6)
+    text: str
+    bbox: BBox | None = None
+    page_width: float | None = None
+    page_height: float | None = None
+
+
+@dataclass(frozen=True)
+class RetrievedChunk:
+    chunk: Chunk
+    score: float
+    rank: int  # 1 = best
+
+
+def ranked_pages(retrieved: list[RetrievedChunk]) -> list[int]:
+    """Pages of the retrieved chunks, best rank first, each page once."""
+    seen: set[int] = set()
+    pages: list[int] = []
+    for item in sorted(retrieved, key=lambda r: r.rank):
+        if item.chunk.page not in seen:
+            seen.add(item.chunk.page)
+            pages.append(item.chunk.page)
+    return pages
+
+
+@dataclass
+class AskResult:
+    question: str
+    answer: str
+    cited_chunk_ids: list[str]
+    cited_pages: list[int]  # derived from cited_chunk_ids, sorted, unique
+    retrieved: list[RetrievedChunk]
+    retrieved_pages: list[int]  # ranked_pages(retrieved)
+    model_id: str | None  # taken from the API response, not from config
+    run_log_path: str | None
+    question_id: str | None = None
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
