@@ -1,0 +1,57 @@
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from kanggraph_rag.config import Config, ConfigError, LLMConfig, load_config, parse_config
+
+EXAMPLE = Path(__file__).parents[1] / "kanggraph-rag.example.toml"
+
+
+def test_default_config_switches_thinking_off_for_the_default_router():
+    assert Config().llm.extra_body == {"thinking": {"type": "disabled"}}
+
+
+def test_no_file_gives_defaults(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert load_config() == Config()
+
+
+def test_example_file_matches_built_in_defaults():
+    with EXAMPLE.open("rb") as handle:
+        assert parse_config(tomllib.load(handle)) == Config()
+
+
+def test_explicit_missing_file_is_an_error(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        load_config(tmp_path / "nope.toml")
+
+
+def test_values_and_nested_pricing_are_parsed(tmp_path):
+    path = tmp_path / "c.toml"
+    path.write_text(
+        '[llm]\nmodel = "other/model"\ntemperature = 0.2\n'
+        "[llm.pricing]\ninput = 0.5\noutput = 1.5\n"
+        "[retrieval]\ntop_k = 9\n"
+    )
+    config = load_config(path)
+    assert config.llm.model == "other/model"
+    assert config.llm.pricing.input == 0.5
+    assert config.llm.pricing.cached_input is None
+    assert config.retrieval.top_k == 9
+
+
+def test_unknown_key_and_section_are_rejected():
+    with pytest.raises(ConfigError, match="Unknown key"):
+        parse_config({"llm": {"modle": "typo"}})
+    with pytest.raises(ConfigError, match="Unknown section"):
+        parse_config({"llmm": {}})
+
+
+def test_api_key_comes_from_the_named_env_var(monkeypatch):
+    llm = LLMConfig(api_key_env="KG_TEST_KEY")
+    monkeypatch.delenv("KG_TEST_KEY", raising=False)
+    with pytest.raises(ConfigError, match="KG_TEST_KEY"):
+        llm.api_key()
+    monkeypatch.setenv("KG_TEST_KEY", "secret")
+    assert llm.api_key() == "secret"
