@@ -1,0 +1,87 @@
+import pytest
+from conftest import read_events
+
+from kanggraph_rag.config import LLMConfig, Pricing
+from kanggraph_rag.llm import OpenAICompatibleClient
+from kanggraph_rag.tracker import Tracker
+
+MESSAGES = [{"role": "user", "content": "hi"}]
+
+
+@pytest.fixture
+def tracker(tmp_path):
+    with Tracker.create(tmp_path, pricing=Pricing(input=1.0, output=2.0)) as t:
+        yield t
+
+
+def test_returns_model_id_from_the_response_and_logs_the_call(tracker, make_sdk):
+    sdk, _ = make_sdk(
+        text="hello",
+        model="provider/real-model-v2",
+        usage={"prompt_tokens": 100, "completion_tokens": 10},
+    )
+    client = OpenAICompatibleClient(LLMConfig(model="requested/model"), tracker, sdk_client=sdk)
+
+    response = client.complete(MESSAGES, purpose="answer", question_id="q7")
+
+    assert response.text == "hello"
+    assert response.model_id == "provider/real-model-v2"
+    (event,) = read_events(tracker.path)
+    assert event["type"] == "llm_call"
+    assert event["purpose"] == "answer"
+    assert event["question_id"] == "q7"
+    assert event["model_requested"] == "requested/model"
+    assert event["model_id"] == "provider/real-model-v2"
+    assert (event["input_tokens"], event["output_tokens"]) == (100, 10)
+    assert event["cost_usd"] == pytest.approx(0.00012)
+    assert event["usage_raw"] == {"prompt_tokens": 100, "completion_tokens": 10}
+
+
+def test_hidden_reasoning_is_visible_in_the_log(tracker, make_sdk):
+    sdk, _ = make_sdk(
+        usage={"prompt_tokens": 1, "completion_tokens": 50,
+               "completion_tokens_details": {"reasoning_tokens": 40}},
+        message_extra={"reasoning_content": "thinking..."},
+    )
+    OpenAICompatibleClient(LLMConfig(), tracker, sdk_client=sdk).complete(MESSAGES, purpose="answer")
+    (event,) = read_events(tracker.path)
+    assert event["reasoning_chars"] == len("thinking...")
+    assert event["reasoning_tokens"] == 40
+
+
+def test_missing_usage_is_logged_as_null(tracker, make_sdk):
+    sdk, _ = make_sdk(usage=None)
+    OpenAICompatibleClient(LLMConfig(), tracker, sdk_client=sdk).complete(MESSAGES, purpose="answer")
+    (event,) = read_events(tracker.path)
+    assert event["input_tokens"] is None
+    assert event["cost_usd"] is None
+
+
+def test_extra_body_is_only_sent_when_configured(tracker, make_sdk):
+    sdk, calls = make_sdk()
+    OpenAICompatibleClient(LLMConfig(), tracker, sdk_client=sdk).complete(MESSAGES, purpose="a")
+    assert "extra_body" not in calls[0]
+
+    sdk, calls = make_sdk()
+    config = LLMConfig(extra_body={"thinking": {"type": "disabled"}})
+    OpenAICompatibleClient(config, tracker, sdk_client=sdk).complete(MESSAGES, purpose="a")
+    assert calls[0]["extra_body"] == {"thinking": {"type": "disabled"}}
+
+
+def test_provider_errors_are_logged_and_reraised(tracker, make_sdk):
+    sdk, _ = make_sdk(error=TimeoutError("slow"))
+    client = OpenAICompatibleClient(LLMConfig(), tracker, sdk_client=sdk)
+    with pytest.raises(TimeoutError):
+        client.complete(MESSAGES, purpose="answer")
+    (event,) = read_events(tracker.path)
+    assert event["status"] == "error"
+    assert event["error"] == "TimeoutError: slow"
+    assert event["model_id"] is None
+
+
+def test_empty_choices_are_an_error_not_an_index_error(tracker, make_sdk):
+    sdk, _ = make_sdk(choices=False)
+    client = OpenAICompatibleClient(LLMConfig(), tracker, sdk_client=sdk)
+    with pytest.raises(RuntimeError, match="no choices"):
+        client.complete(MESSAGES, purpose="answer")
+    assert read_events(tracker.path)[0]["status"] == "error"
