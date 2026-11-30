@@ -54,6 +54,18 @@ def test_hidden_reasoning_is_visible_in_the_log(tracker, make_sdk):
     assert event["reasoning_tokens"] == 40
 
 
+def test_router_reported_cost_is_logged_verbatim_and_kept_apart_from_computed_cost(
+    tracker, make_sdk
+):
+    sdk, _ = make_sdk(usage={"prompt_tokens": 1, "completion_tokens": 1, "cost": 1e-05})
+    OpenAICompatibleClient(LLMConfig(), tracker, sdk_client=sdk).complete(
+        MESSAGES, purpose="answer"
+    )
+    (event,) = read_events(tracker.path)
+    assert event["reported_cost"] == 1e-05
+    assert event["cost_usd"] == pytest.approx(0.000003)  # from our prices, not the router's
+
+
 def test_missing_usage_is_logged_as_null(tracker, make_sdk):
     sdk, _ = make_sdk(usage=None)
     OpenAICompatibleClient(LLMConfig(), tracker, sdk_client=sdk).complete(
@@ -66,7 +78,8 @@ def test_missing_usage_is_logged_as_null(tracker, make_sdk):
 
 def test_extra_body_is_only_sent_when_configured(tracker, make_sdk):
     sdk, calls = make_sdk()
-    OpenAICompatibleClient(LLMConfig(), tracker, sdk_client=sdk).complete(MESSAGES, purpose="a")
+    config = LLMConfig(extra_body={})
+    OpenAICompatibleClient(config, tracker, sdk_client=sdk).complete(MESSAGES, purpose="a")
     assert "extra_body" not in calls[0]
 
     sdk, calls = make_sdk()

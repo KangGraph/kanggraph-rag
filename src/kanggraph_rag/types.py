@@ -12,8 +12,11 @@ Conventions every consumer can rely on:
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from typing import Any, Protocol
+
+import numpy as np
 
 NOT_ANSWERABLE = "Not answerable"
 """Literal answer for questions the document cannot answer (MMLongBench-Doc has these)."""
@@ -43,6 +46,10 @@ class Chunk:
     page_width: float | None = None
     page_height: float | None = None
 
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Chunk:
+        return cls(**{**data, "bbox": BBox(**data["bbox"]) if data.get("bbox") else None})
+
 
 @dataclass(frozen=True)
 class RetrievedChunk:
@@ -62,6 +69,34 @@ def ranked_pages(retrieved: list[RetrievedChunk]) -> list[int]:
     return pages
 
 
+class Embedder(Protocol):
+    model_name: str
+
+    def embed(self, texts: Sequence[str]) -> np.ndarray:
+        """Return float32 vectors of shape ``(len(texts), dim)``, L2-normalised."""
+        ...
+
+
+@dataclass(eq=False)
+class DocIndex:
+    """A searchable document: chunks plus one embedding per chunk."""
+
+    doc_id: str
+    filename: str
+    num_pages: int
+    chunks: list[Chunk]
+    vectors: np.ndarray  # (n_chunks, dim), float32, L2-normalised
+    embedding_model: str
+
+    def search(self, query: np.ndarray, k: int) -> list[tuple[int, float]]:
+        """Indices and cosine scores of the ``k`` best chunks, best first."""
+        if not self.chunks or k <= 0:
+            return []
+        scores = self.vectors @ query
+        order = np.argsort(-scores, kind="stable")[:k]
+        return [(int(i), float(scores[i])) for i in order]
+
+
 @dataclass(frozen=True)
 class ParsedDocument:
     """A parsed PDF: the chunks plus what is needed to key a cache on it."""
@@ -78,11 +113,7 @@ class ParsedDocument:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ParsedDocument:
-        chunks = [
-            Chunk(**{**c, "bbox": BBox(**c["bbox"]) if c.get("bbox") else None})
-            for c in data["chunks"]
-        ]
-        return cls(**{**data, "chunks": chunks})
+        return cls(**{**data, "chunks": [Chunk.from_dict(c) for c in data["chunks"]]})
 
 
 @dataclass

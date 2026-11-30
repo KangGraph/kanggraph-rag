@@ -32,9 +32,11 @@ class LLMConfig:
     temperature: float = 0.0
     max_output_tokens: int = 1024
     timeout_s: float = 120.0
-    # Passed through to the provider as-is, e.g. to switch thinking off. The right parameter
-    # is provider-specific: check the tracker log's reasoning fields to confirm it worked.
-    extra_body: dict[str, Any] = field(default_factory=dict)
+    # Passed through to the provider as-is. The default switches thinking off for the default
+    # router and model (measured: reasoning tokens 17-39 per call without it, 0 with it). It is
+    # provider-specific: when you change base_url or model, set extra_body = {} or the right
+    # switch, and check reasoning_tokens in the run log to confirm it worked.
+    extra_body: dict[str, Any] = field(default_factory=lambda: {"thinking": {"type": "disabled"}})
     pricing: Pricing = field(default_factory=Pricing)
 
     def api_key(self) -> str:
@@ -49,11 +51,17 @@ class EmbeddingConfig:
     model: str = "BAAI/bge-m3"
     device: str = "cpu"
     batch_size: int = 8
+    max_seq_length: int = 1024  # longer chunks are truncated for embedding only, never for answers
 
 
 @dataclass(frozen=True)
 class RetrievalConfig:
     top_k: int = 5
+
+
+@dataclass(frozen=True)
+class ChunkingConfig:
+    max_chars: int = 1200  # consecutive same-page text items are merged up to this size
 
 
 @dataclass(frozen=True)
@@ -72,6 +80,7 @@ class Config:
     llm: LLMConfig = field(default_factory=LLMConfig)
     embedding: EmbeddingConfig = field(default_factory=EmbeddingConfig)
     retrieval: RetrievalConfig = field(default_factory=RetrievalConfig)
+    chunking: ChunkingConfig = field(default_factory=ChunkingConfig)
     parser: ParserConfig = field(default_factory=ParserConfig)
     paths: PathsConfig = field(default_factory=PathsConfig)
 
@@ -85,7 +94,7 @@ def _build(cls: type, data: dict[str, Any], section: str):
 
 def parse_config(data: dict[str, Any]) -> Config:
     data = dict(data)
-    sections = {"llm", "embedding", "retrieval", "parser", "paths"}
+    sections = {"llm", "embedding", "retrieval", "chunking", "parser", "paths"}
     unknown = set(data) - sections
     if unknown:
         raise ConfigError(f"Unknown section(s): {', '.join(sorted(unknown))}")
@@ -96,6 +105,7 @@ def parse_config(data: dict[str, Any]) -> Config:
         llm=_build(LLMConfig, {**llm, "pricing": pricing}, "llm"),
         embedding=_build(EmbeddingConfig, dict(data.get("embedding", {})), "embedding"),
         retrieval=_build(RetrievalConfig, dict(data.get("retrieval", {})), "retrieval"),
+        chunking=_build(ChunkingConfig, dict(data.get("chunking", {})), "chunking"),
         parser=_build(ParserConfig, dict(data.get("parser", {})), "parser"),
         paths=_build(PathsConfig, dict(data.get("paths", {})), "paths"),
     )

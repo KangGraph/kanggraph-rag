@@ -66,6 +66,12 @@ def compute_cost(pricing: Pricing | None, usage: Usage) -> float | None:
     return total / 1_000_000
 
 
+def reported_cost(raw: dict[str, Any] | None) -> float | None:
+    """The ``cost`` some routers add to ``usage``, verbatim. Its unit is the provider's."""
+    value = (raw or {}).get("cost")
+    return value if isinstance(value, int | float) and not isinstance(value, bool) else None
+
+
 def _max_rss_mb() -> float | None:
     if resource is None:
         return None
@@ -159,6 +165,7 @@ class Tracker:
             reasoning_tokens=usage.reasoning_tokens,
             reasoning_chars=reasoning_chars,
             cost_usd=compute_cost(self.pricing, usage),
+            reported_cost=reported_cost(usage_raw),
             usage_raw=usage_raw,
         )
 

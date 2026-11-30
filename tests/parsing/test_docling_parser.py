@@ -1,54 +1,9 @@
-from types import SimpleNamespace
-
 from conftest import read_events
+from fakes import PAGE_H, PAGE_W, FakeConverter, item, make_pdf
 from kanggraph_rag.config import ParserConfig
 from kanggraph_rag.parsing.docling_parser import parse_pdf, pdf_sha256
 from kanggraph_rag.tracker import Tracker
 from kanggraph_rag.types import ParsedDocument
-
-PAGE_W, PAGE_H = 612.0, 792.0
-
-
-class FakeBBox:
-    """Bottom-left origin like Docling: ``t`` is above ``b`` (t > b)."""
-
-    def __init__(self, left, top, right, bottom):
-        self.l, self.t, self.r, self.b = left, top, right, bottom
-
-    def to_top_left_origin(self, page_height):
-        return SimpleNamespace(l=self.l, t=page_height - self.t, r=self.r, b=page_height - self.b)
-
-
-def item(label, text, pages=(1,), bbox=(72, 700, 200, 680), prov=True, markdown=None):
-    provenance = [SimpleNamespace(page_no=p, bbox=FakeBBox(*bbox)) for p in pages] if prov else []
-    return SimpleNamespace(
-        label=SimpleNamespace(value=label),
-        text=text,
-        prov=provenance,
-        export_to_markdown=lambda doc=None: markdown,
-    )
-
-
-class FakeConverter:
-    def __init__(self, items, pages=2):
-        self.items, self.pages, self.calls = items, pages, 0
-
-    def convert(self, path):
-        self.calls += 1
-        pages = {
-            p: SimpleNamespace(size=SimpleNamespace(width=PAGE_W, height=PAGE_H))
-            for p in range(1, self.pages + 1)
-        }
-        document = SimpleNamespace(
-            pages=pages, iterate_items=lambda: iter((i, 0) for i in self.items)
-        )
-        return SimpleNamespace(document=document)
-
-
-def make_pdf(tmp_path, content=b"%PDF-fake one"):
-    path = tmp_path / "paper.pdf"
-    path.write_bytes(content)
-    return path
 
 
 def test_chunks_get_stable_ids_one_based_pages_and_top_left_bboxes(tmp_path):

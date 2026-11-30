@@ -8,6 +8,10 @@ from kanggraph_rag.config import Config, ConfigError, LLMConfig, load_config, pa
 EXAMPLE = Path(__file__).parents[1] / "kanggraph-rag.example.toml"
 
 
+def test_default_config_switches_thinking_off_for_the_default_router():
+    assert Config().llm.extra_body == {"thinking": {"type": "disabled"}}
+
+
 def test_no_file_gives_defaults(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     assert load_config() == Config()
