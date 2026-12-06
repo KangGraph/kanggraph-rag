@@ -39,7 +39,10 @@ def _run_ask(args: argparse.Namespace) -> int:
         config = load_config(args.config)
         label = Path(args.pdf).stem
         with Tracker.create(
-            config.paths.runs_dir, pricing=config.llm.pricing, label=label
+            config.paths.runs_dir,
+            pricing=config.llm.pricing,
+            label=label,
+            embedding_pricing=config.embedding.pricing,
         ) as tracker:
             index = index_pdf(args.pdf, config, tracker=tracker)
             result = ask(index, args.question, config=config, tracker=tracker)

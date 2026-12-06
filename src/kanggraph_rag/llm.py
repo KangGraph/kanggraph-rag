@@ -61,9 +61,9 @@ class OpenAICompatibleClient:
                 latency_s=time.perf_counter() - start,
                 question_id=question_id,
                 status="error",
-                error=f"{type(exc).__name__}: {exc}",
+                error=type(exc).__name__,
             )
-            raise
+            raise RuntimeError("Answer provider request failed") from None
 
         message = response.choices[0].message
         extra = getattr(message, "model_extra", None) or {}

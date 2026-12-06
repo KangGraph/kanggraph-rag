@@ -5,13 +5,14 @@ The CLI, the eval harness and a later HTTP wrapper call only these.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
 
 from .answering.citations import is_not_answerable, parse_citations
 from .answering.prompt import build_messages
-from .config import Config
+from .config import Config, ConfigError
 from .indexing.chunking import merge_chunks
 from .indexing.embedder import load_embedder
 from .indexing.store import index_dir, index_key, load_index, save_index
@@ -30,31 +31,52 @@ def index_pdf(
     tracker: Tracker,
     embedder: Embedder | None = None,
     converter: object | None = None,
+    progress: Callable[[str, int | None, int | None], None] | None = None,
 ) -> DocIndex:
     """Parse, chunk and embed ``pdf_path``. A cached index is reused if nothing relevant changed."""
     pdf_path = Path(pdf_path)
     sha256 = pdf_sha256(pdf_path)
-    key = index_key(sha256, parser_signature(config.parser), config.chunking, config.embedding)
+    key = index_key(
+        sha256, parser_signature(config.parser), config.chunking, config.embedding, config.retrieval
+    )
     directory = index_dir(config.paths.cache_dir, key)
 
     with tracker.stage("index_cache_lookup", file=pdf_path.name) as meta:
         cached = load_index(directory)
         meta["hit"] = cached is not None
     if cached is not None:
+        if config.retrieval.backend == "llamaindex":
+            from .retrieval.llamaindex import INDEX_DIR, persist_vector_index
+
+            vector_store = Path(cached.storage_dir or directory) / INDEX_DIR
+            if not vector_store.is_dir():
+                with tracker.stage("build_vector_index", backend="llamaindex"):
+                    persist_vector_index(cached, vector_store)
         return cached
 
+    if progress:
+        progress("parse", None, None)
     parsed = parse_pdf(
         pdf_path,
         config.parser,
         tracker=tracker,
         cache_dir=config.paths.cache_dir,
         converter=converter,
+        progress=progress,
     )
     # Figures keep their bbox in the parse result but have no text to embed or cite yet (KAN-25).
     indexable = [c for c in parsed.chunks if c.text]
     chunks = merge_chunks(indexable, config.chunking.max_chars)
+    if progress:
+        progress("embed", None, parsed.num_pages)
     embedder = embedder or load_embedder(config.embedding, tracker)
-    with tracker.stage("embed", model=embedder.model_name, chunks=len(chunks)) as meta:
+    with tracker.stage(
+        "embed",
+        provider=config.embedding.provider,
+        model=embedder.model_name,
+        requested_model=config.embedding.model,
+        chunks=len(chunks),
+    ) as meta:
         vectors = (
             embedder.embed([c.text for c in chunks])
             if chunks
@@ -71,6 +93,13 @@ def index_pdf(
         embedding_model=embedder.model_name,
     )
     save_index(directory, index)
+    if config.retrieval.backend == "llamaindex":
+        from .retrieval.llamaindex import INDEX_DIR, persist_vector_index
+
+        with tracker.stage("build_vector_index", backend="llamaindex"):
+            persist_vector_index(index, directory / INDEX_DIR)
+    elif config.retrieval.backend != "numpy":
+        raise ConfigError(f"Unsupported retrieval backend: {config.retrieval.backend}")
     return index
 
 
@@ -87,12 +116,17 @@ def ask(
 ) -> AskResult:
     """Answer ``question`` from ``index``, citing chunks and pages that were in the context."""
     if retriever is None:
-        retriever = VectorRetriever(
-            index,
-            embedder or load_embedder(config.embedding, tracker),
-            tracker,
-            config.retrieval.top_k,
-        )
+        active_embedder = embedder or load_embedder(config.embedding, tracker)
+        if config.retrieval.backend == "numpy":
+            retriever = VectorRetriever(index, active_embedder, tracker, config.retrieval.top_k)
+        elif config.retrieval.backend == "llamaindex":
+            from .retrieval.llamaindex import LlamaIndexVectorRetriever
+
+            retriever = LlamaIndexVectorRetriever(
+                index, active_embedder, tracker, config.retrieval.top_k
+            )
+        else:
+            raise ConfigError(f"Unsupported retrieval backend: {config.retrieval.backend}")
     retrieved = retriever.retrieve(question, question_id=question_id)
 
     if not retrieved:

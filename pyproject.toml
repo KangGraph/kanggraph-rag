@@ -5,12 +5,16 @@ description = "KangGraph document-QA pipeline and experiment harness: PDF to pag
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
 dependencies = [
-    "docling>=2.154.0",
+    "boto3>=1.35.0",
+    "fastapi>=0.115.0",
+    "fastembed==0.9.1",
+    "httpx>=0.28.0",
+    "llama-cloud>=2.8.0",
+    "llama-index-core>=0.12.0",
     "numpy>=2.5.5",
     "openai>=3.60.0",
-    "sentence-transformers>=6.3.0",
-    "torch>=2.15.0",
-    "torchvision>=0.29.2",
+    "pypdfium2>=4.30.0",
+    "uvicorn>=0.32.0",
 ]
 
 [project.scripts]
@@ -22,8 +26,13 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "docling>=2.154.0",
     "pytest>=9.2.0",
+    "reportlab>=4.2.0",
     "ruff>=0.17.6",
+    "sentence-transformers>=6.3.0",
+    "torch>=2.15.0",
+    "torchvision>=0.29.2",
 ]
 
 [tool.pytest.ini_options]
@@ -37,9 +46,7 @@ src = ["src", "tests"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 
-# CPU-only torch: the dev machine has a 4 GB GPU and limited RAM, and this avoids the CUDA
-# wheels. torch and torchvision are direct dependencies so this source also applies to the
-# versions that docling and the embedding stack pull in.
+# CPU-only torch keeps optional local evaluation compatible with machines without CUDA.
 [tool.uv.sources]
 torch = [{ index = "pytorch-cpu" }]
 torchvision = [{ index = "pytorch-cpu" }]
