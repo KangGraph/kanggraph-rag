@@ -19,6 +19,7 @@ dependencies = [
 
 [project.scripts]
 kanggraph-rag = "kanggraph_rag.cli:main"
+kanggraph-rag-worker = "kanggraph_rag.service:serve"
 
 [build-system]
 requires = ["uv_build>=0.12.7,<0.13.0"]

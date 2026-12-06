@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from kanggraph_rag.llm import LLMResponse
+from kanggraph_rag.object_storage import ObjectNotFound
 
 PAGE_W, PAGE_H = 612.0, 792.0
 
@@ -71,6 +72,28 @@ class FakeEmbedder:
         norms = np.linalg.norm(vectors, axis=1, keepdims=True)
         norms[norms == 0] = 1.0
         return vectors / norms
+
+
+class FakeObjectStore:
+    def __init__(self):
+        self.objects = {}
+        self.content_types = {}
+
+    def size(self, key):
+        return len(self.get(key))
+
+    def get(self, key):
+        try:
+            return self.objects[key]
+        except KeyError:
+            raise ObjectNotFound(key) from None
+
+    def put(self, key, data, *, content_type):
+        self.objects[key] = data
+        self.content_types[key] = content_type
+
+    def list(self, prefix):
+        return sorted(key for key in self.objects if key.startswith(prefix))
 
 
 class FakeLLM:
