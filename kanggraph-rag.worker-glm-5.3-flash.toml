@@ -1,0 +1,42 @@
+# Private worker profile; distinct from kanggraph-rag.example.toml (the evaluation baseline).
+# Load API keys only from the named environment variables. Never commit their values.
+
+[llm]
+base_url = "https://kiyararouter.web.id/v1"
+model = "z-ai/glm-5.3-flash"
+api_key_env = "AI_API_KEY"
+temperature = 1.0
+max_output_tokens = 2048
+timeout_s = 120.0
+extra_body = { thinking = { type = "enabled", clear_thinking = false } }
+
+[embedding]
+provider = "fastembed"
+model = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+version = "fastembed-0.9.1"
+batch_size = 32
+max_seq_length = 128
+
+[retrieval]
+backend = "llamaindex"
+top_k = 5
+
+[chunking]
+max_chars = 1200
+
+[parser]
+provider = "llamaparse"
+tier = "agentic"
+version = "latest"
+api_key_env = "LLAMA_INDEX"
+timeout_s = 1800.0
+
+[paths]
+cache_dir = "/tmp/kanggraph-rag-cache"
+runs_dir = "/tmp/kanggraph-rag-runs"
+
+[worker]
+max_pdf_bytes = 50000000
+max_pages = 200
+max_concurrent_indexes = 1
+heartbeat_interval_s = 10.0

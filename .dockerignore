@@ -1,0 +1,15 @@
+.git
+.venv
+.env
+.env.*
+__pycache__
+.pytest_cache
+.ruff_cache
+.cache
+runs
+data
+tests
+scripts/*
+!scripts/probe_worker_remote.py
+*.pdf
+fastembed_cache
