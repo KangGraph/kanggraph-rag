@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import resource
@@ -41,6 +42,8 @@ _PREFIX = re.compile(
 _STARTED_AT = time.monotonic()
 _GATES: dict[int, threading.BoundedSemaphore] = {}
 _GATE_LOCK = threading.Lock()
+_SAFE_INDEX_STAGES = {"parse", "embed"}
+logger = logging.getLogger(__name__)
 
 bearer = HTTPBearer(auto_error=False, scheme_name="BearerAuth")
 app = FastAPI(
@@ -449,9 +452,23 @@ def _run_index(
             label="worker-index",
             embedding_pricing=run_config.embedding.pricing,
         ) as tracker:
+            index_stage = "parse"
+
+            def report_progress(stage: str, page: int | None, total_pages: int | None) -> None:
+                nonlocal index_stage
+                index_stage = stage if stage in _SAFE_INDEX_STAGES else "index"
+                progress(stage, page, total_pages)
+
             try:
-                index = index_pdf(source_path, run_config, tracker=tracker, progress=progress)
-            except Exception:
+                index = index_pdf(
+                    source_path, run_config, tracker=tracker, progress=report_progress
+                )
+            except Exception as exc:
+                logger.error(
+                    "worker indexing failed stage=%s exception_class=%s",
+                    index_stage,
+                    type(exc).__name__,
+                )
                 raise WorkerFailure("PDF indexing failed. Retry later.") from None
             if index.num_pages > max_pages:
                 raise WorkerFailure("PDF exceeds the configured page limit")

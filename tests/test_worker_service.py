@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 import uuid
 from io import BytesIO
 from pathlib import Path
@@ -130,6 +131,47 @@ def test_worker_auth_health_and_openapi_are_private(monkeypatch, tmp_path):
             assert config_response.status_code == 200
     finally:
         service.app.dependency_overrides.clear()
+
+
+def test_worker_index_failure_logs_only_stage_and_exception_class(monkeypatch, tmp_path, caplog):
+    config = Config(
+        paths=PathsConfig(cache_dir=str(tmp_path / "cache"), runs_dir=str(tmp_path / "runs")),
+        worker=WorkerConfig(max_pdf_bytes=1_000_000, max_pages=10, heartbeat_interval_s=0.05),
+    )
+    source = _pdf_bytes()
+    object_prefix = _prefix(source, config)
+    store = FakeObjectStore()
+    store.put(f"{object_prefix}/source.pdf", source, content_type="application/pdf")
+
+    def fail_index(pdf_path, scoped_config, *, tracker, progress):
+        raise RuntimeError("raw provider error with source text and secret sentinel")
+
+    monkeypatch.setenv(service.SERVICE_TOKEN_ENV, TOKEN)
+    monkeypatch.setattr(service, "index_pdf", fail_index)
+    service.app.dependency_overrides[service.get_runtime] = lambda: config
+    service.app.dependency_overrides[service.get_object_store] = lambda: store
+    caplog.set_level(logging.ERROR, logger="kanggraph_rag.service")
+    try:
+        with TestClient(service.app) as client:
+            response = client.post(
+                "/v1/index",
+                headers={"Authorization": f"Bearer {TOKEN}"},
+                json={"object_prefix": object_prefix, "max_pages": 10},
+            )
+        event = json.loads(response.text.splitlines()[-1])
+    finally:
+        service.app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert event["status"] == "failed"
+    assert event["error"] == "PDF indexing failed. Retry later."
+    assert "stage=parse" in caplog.text
+    assert "exception_class=RuntimeError" in caplog.text
+    assert "raw provider error" not in caplog.text
+    assert "source text" not in caplog.text
+    assert "secret sentinel" not in caplog.text
+    assert TOKEN not in caplog.text
+    assert object_prefix not in caplog.text
 
 
 def test_index_rejects_stale_fingerprint_and_oversized_pdf(monkeypatch, tmp_path):

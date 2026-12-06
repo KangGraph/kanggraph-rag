@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import importlib.metadata
 import json
+import logging
 import os
 import re
 from collections import Counter
@@ -29,6 +30,8 @@ from ..tracker import Tracker
 from ..types import BBox, Chunk, ParsedDocument
 
 FIGURE_LABELS = {"picture", "chart"}
+_LLAMA_JOB_STATUSES = {"pending", "running", "completed", "failed", "cancelled", "canceled"}
+logger = logging.getLogger(__name__)
 
 # Bump when what the parser keeps changes, so old cache entries are never reused.
 FORMAT_VERSION = 2
@@ -290,16 +293,22 @@ def _is_markdown_table(text: str) -> bool:
     return len(lines) > 1 and any(re.fullmatch(r"\s*\|?\s*:?-{3,}.*", line) for line in lines)
 
 
+def _llama_job_status(response: Any) -> str | None:
+    value = getattr(getattr(response, "job", None), "status", None)
+    state = str(getattr(value, "value", value)).lower()
+    return state if state in _LLAMA_JOB_STATUSES else None
+
+
 def _delete_llama_resources(client: Any, file_id: str, job: Any | None) -> BaseException | None:
     cleanup_error = None
     if job is not None:
         try:
-            status = client.parsing.get(job.id)
-            state = str(getattr(status.status, "value", status.status)).lower()
+            state = _llama_job_status(client.parsing.get(job.id))
+            logger.info("LlamaCloud cleanup stage=parse provider_status=%s", state or "unknown")
             if state not in {"completed", "failed", "cancelled", "canceled"}:
                 client.parsing.cancel(job.id)
-                status = client.parsing.get(job.id)
-                state = str(getattr(status.status, "value", status.status)).lower()
+                state = _llama_job_status(client.parsing.get(job.id))
+                logger.info("LlamaCloud cleanup stage=parse provider_status=%s", state or "unknown")
             if state in {"completed", "failed", "cancelled", "canceled"}:
                 client.parsing.delete(job_id=job.id)
             else:
