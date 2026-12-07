@@ -11,7 +11,6 @@ COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --locked --no-dev --no-install-project
 
 COPY src ./src
-COPY scripts/probe_worker_remote.py ./
 COPY kanggraph-rag.worker-glm-5.3-flash.toml ./
 RUN uv sync --locked --no-dev \
     && useradd --create-home --uid 10001 worker

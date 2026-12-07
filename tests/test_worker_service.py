@@ -1,22 +1,24 @@
+import asyncio
+import base64
 import hashlib
 import json
-import logging
-import uuid
 from io import BytesIO
-from pathlib import Path
 
-import numpy as np
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
 
-from fakes import FakeObjectStore
-from kanggraph_rag import service
-from kanggraph_rag.config import Config, ParserConfig, PathsConfig, WorkerConfig
-from kanggraph_rag.indexing.store import save_index
-from kanggraph_rag.types import AskResult, BBox, Chunk, DocIndex
+from fakes import FakeConverter, FakeEmbedder, FakeLLM, item
+from kanggraph_rag import pipeline, service
+from kanggraph_rag.config import (
+    Config,
+    LLMConfig,
+    ParserConfig,
+    PathsConfig,
+    WorkerConfig,
+)
 
 TOKEN = "test-only-worker-token"
 
@@ -25,96 +27,116 @@ def _pdf_bytes(pages: int = 1) -> bytes:
     buffer = BytesIO()
     document = canvas.Canvas(buffer, pagesize=letter)
     for page in range(pages):
-        document.drawString(72, 720, f"Private worker synthetic source {page + 1}")
+        document.drawString(72, 720, f"Synthetic private worker page {page + 1}")
         if page < pages - 1:
             document.showPage()
     document.save()
     return buffer.getvalue()
 
 
-def _prefix(content: bytes, config: Config) -> str:
-    sha256 = hashlib.sha256(content).hexdigest()
-    fingerprint = service.config_fingerprint(config)
-    return f"rag/{uuid.uuid4()}/{sha256}/{fingerprint}/{uuid.uuid4()}"
+def _auth() -> dict[str, str]:
+    return {"Authorization": f"Bearer {TOKEN}"}
 
 
-def test_private_worker_streams_index_and_serves_cited_crop_and_answer(monkeypatch, tmp_path):
+@pytest.fixture
+def worker_config(monkeypatch, tmp_path):
     config = Config(
-        paths=PathsConfig(cache_dir=str(tmp_path / "cache"), runs_dir=str(tmp_path / "runs")),
-        worker=WorkerConfig(max_pdf_bytes=1_000_000, max_pages=10, heartbeat_interval_s=0.05),
+        paths=PathsConfig(str(tmp_path / "cache"), str(tmp_path / "runs")),
+        worker=WorkerConfig(max_pdf_bytes=1_000_000, max_pages=10),
     )
-    source = _pdf_bytes()
-    object_prefix = _prefix(source, config)
-    store = FakeObjectStore()
-    store.put(f"{object_prefix}/source.pdf", source, content_type="application/pdf")
-    chunk_id = f"{hashlib.sha256(source).hexdigest()[:12]}-p1-0"
-
-    def fake_index_pdf(pdf_path, scoped_config, *, tracker, progress):
-        progress("parse", 1, 1)
-        chunk = Chunk(chunk_id, chunk_id[:12], 1, "text", "test", BBox(72, 72, 200, 150))
-        index = DocIndex(chunk_id[:12], Path(pdf_path).name, 1, [chunk], np.zeros((1, 2)), "fake")
-        save_index(Path(scoped_config.paths.cache_dir) / "synthetic-index", index)
-        progress("embed", None, 1)
-        return index
-
-    def fake_ask(index, question, *, config, tracker):
-        chunk = index.chunks[0]
-        return AskResult(
-            question=question,
-            answer="Synthetic answer",
-            cited_chunk_ids=[chunk.id],
-            cited_pages=[chunk.page],
-            retrieved=[],
-            retrieved_pages=[],
-            model_id="fake/model",
-            run_log_path=str(tracker.path),
-        )
-
     monkeypatch.setenv(service.SERVICE_TOKEN_ENV, TOKEN)
-    monkeypatch.setattr(service, "index_pdf", fake_index_pdf)
-    monkeypatch.setattr(service, "ask", fake_ask)
     service.app.dependency_overrides[service.get_runtime] = lambda: config
-    service.app.dependency_overrides[service.get_object_store] = lambda: store
     try:
-        with TestClient(service.app) as client:
-            response = client.post(
-                "/v1/index",
-                headers={"Authorization": f"Bearer {TOKEN}"},
-                json={"object_prefix": object_prefix, "max_pages": 10},
-            )
-            events = [json.loads(line) for line in response.text.splitlines()]
-            assert response.status_code == 200
-            assert response.headers["content-type"].startswith("application/x-ndjson")
-            assert events[-1] == {
-                "status": "ready",
-                "stage": "ready",
-                "page": 1,
-                "total_pages": 1,
-                "error": None,
-            }
-            assert events[0]["status"] == "indexing"
-
-            answer = client.post(
-                "/v1/ask",
-                headers={"Authorization": f"Bearer {TOKEN}"},
-                json={"object_prefix": object_prefix, "question": "What is in the source?"},
-            )
-            assert answer.json() == {
-                "answer": "Synthetic answer",
-                "citations": [{"chunk_id": chunk_id, "page": 1}],
-            }
-
-            crop = client.post(
-                "/v1/crop",
-                headers={"Authorization": f"Bearer {TOKEN}"},
-                json={"object_prefix": object_prefix, "chunk_id": chunk_id},
-            )
-            assert crop.status_code == 200
-            assert crop.headers["content-type"] == "image/png"
-            assert crop.headers["cache-control"] == "private, no-store"
-            assert crop.content.startswith(b"\x89PNG\r\n\x1a\n")
+        yield config
     finally:
         service.app.dependency_overrides.clear()
+
+
+def test_private_worker_roundtrips_index_and_skips_document_parse_and_embedding(
+    worker_config, monkeypatch, caplog
+):
+    source = _pdf_bytes(pages=2)
+    doc_id = hashlib.sha256(source).hexdigest()[:12]
+    first_chunk_id, second_chunk_id = f"{doc_id}-p1-0", f"{doc_id}-p2-0"
+    first_text = "Synthetic facts about photosynthesis and light."
+    second_text = "The shuttle arrives once every hour."
+    converter = FakeConverter(
+        [
+            item("text", first_text, pages=(1,)),
+            item("text", second_text, pages=(2,)),
+        ],
+        pages=2,
+    )
+    embedder = FakeEmbedder()
+    llm = FakeLLM(text=f"Evidence [{first_chunk_id}] [{first_chunk_id}] [{second_chunk_id}].")
+    index_calls = []
+
+    def index_pdf_with_fake_pipeline(pdf_path, config, *, tracker):
+        index_calls.append(pdf_path)
+        return pipeline.index_pdf(
+            pdf_path,
+            config,
+            tracker=tracker,
+            embedder=embedder,
+            converter=converter,
+        )
+
+    def ask_with_fake_provider(index, question, *, config, tracker):
+        return pipeline.ask(
+            index,
+            question,
+            config=config,
+            tracker=tracker,
+            embedder=embedder,
+            llm=llm,
+        )
+
+    monkeypatch.setattr(service, "index_pdf", index_pdf_with_fake_pipeline)
+    monkeypatch.setattr(service, "ask", ask_with_fake_provider)
+    caplog.set_level("INFO", logger="kanggraph_rag.service")
+
+    with TestClient(service.app) as client:
+        first = client.post(
+            "/v1/answer",
+            headers=_auth(),
+            json={"question": "What happens?", "pdf_base64": base64.b64encode(source).decode()},
+        )
+        assert first.status_code == 200
+        first_body = first.json()
+        assert first_body["answer"].startswith("Evidence")
+        assert first_body["citations"] == [{"page": 1}, {"page": 2}]
+        assert isinstance(first_body["index"], str)
+
+        artifact_text = first_body["index"]
+        artifact = json.loads(artifact_text)
+        assert artifact["version"] == 1
+        assert artifact["fingerprint"] == service.config_fingerprint(worker_config)
+        assert "storage_dir" not in artifact["index"]
+        assert "/tmp/" not in artifact_text
+        assert base64.b64encode(source).decode() not in artifact_text
+
+        followup = client.post(
+            "/v1/answer",
+            headers=_auth(),
+            json={"question": "How often?", "index": artifact_text},
+        )
+        assert followup.status_code == 200
+        assert followup.json() == {
+            "answer": first_body["answer"],
+            "citations": [{"page": 1}, {"page": 2}],
+        }
+
+    assert len(index_calls) == 1
+    assert converter.calls == 1
+    assert embedder.texts_seen.count(first_text) == 1
+    assert embedder.texts_seen.count(second_text) == 1
+    assert embedder.calls == 3  # one document embedding plus one query embedding per answer
+    assert len(llm.calls) == 2
+    assert "worker answer input=pdf" in caplog.text
+    assert "worker answer input=index" in caplog.text
+    assert "What happens?" not in caplog.text
+    assert "Synthetic private worker page" not in caplog.text
+    assert TOKEN not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -122,8 +144,9 @@ def test_private_worker_streams_index_and_serves_cited_crop_and_answer(monkeypat
     [
         Config(worker=WorkerConfig(max_pdf_bytes=5 * 1024 * 1024 + 1)),
         Config(worker=WorkerConfig(max_pages=11)),
-        Config(worker=WorkerConfig(max_concurrent_indexes=2)),
-        Config(parser=ParserConfig(timeout_s=120.1)),
+        Config(parser=ParserConfig(timeout_s=float("inf"))),
+        Config(llm=LLMConfig(timeout_s=float("inf"))),
+        Config(llm=LLMConfig(max_output_tokens=2049)),
     ],
 )
 def test_worker_rejects_unsafe_resource_budgets(monkeypatch, config):
@@ -135,158 +158,148 @@ def test_worker_rejects_unsafe_resource_budgets(monkeypatch, config):
     assert error.value.status_code == 503
 
 
-def test_worker_auth_health_and_openapi_are_private(monkeypatch, tmp_path):
-    config = Config(paths=PathsConfig(cache_dir=str(tmp_path / "cache")))
-    monkeypatch.setenv(service.SERVICE_TOKEN_ENV, TOKEN)
-    service.app.dependency_overrides[service.get_runtime] = lambda: config
-    try:
-        with TestClient(service.app) as client:
-            assert client.get("/healthz").json() == {"ok": True}
-            assert client.get("/v1/config").status_code == 401
-            assert client.get("/docs").status_code == 401
-            schema = client.get(
-                "/openapi.json", headers={"Authorization": f"Bearer {TOKEN}"}
-            ).json()
-            index = schema["paths"]["/v1/index"]["post"]
-            assert index["security"] == [{"BearerAuth": []}]
-            assert set(index["responses"]["200"]["content"]) == {"application/x-ndjson"}
-            config_response = client.get("/v1/config", headers={"Authorization": f"Bearer {TOKEN}"})
-            assert config_response.status_code == 200
-    finally:
-        service.app.dependency_overrides.clear()
+def test_worker_auth_health_and_openapi(worker_config):
+    with TestClient(service.app) as client:
+        assert client.get("/healthz").json() == {"ok": True}
+        assert client.get("/v1/config").status_code == 401
+        assert client.get("/openapi.json").status_code == 401
+        assert client.get("/docs").status_code == 404
+
+        schema = client.get("/openapi.json", headers=_auth()).json()
+        assert set(schema["paths"]) == {"/healthz", "/v1/config", "/v1/answer"}
+        assert schema["paths"]["/v1/answer"]["post"]["security"] == [{"BearerAuth": []}]
+        assert client.get("/v1/config", headers=_auth()).json() == {
+            "fingerprint": service.config_fingerprint(worker_config)
+        }
+        assert client.post("/v1/answer", headers=_auth(), json={"question": "q"}).status_code == 422
 
 
-def test_worker_index_failure_logs_only_stage_and_exception_class(monkeypatch, tmp_path, caplog):
-    config = Config(
-        paths=PathsConfig(cache_dir=str(tmp_path / "cache"), runs_dir=str(tmp_path / "runs")),
-        worker=WorkerConfig(max_pdf_bytes=1_000_000, max_pages=10, heartbeat_interval_s=0.05),
-    )
+def test_worker_rejects_oversized_pdf_and_too_many_pages_before_provider(monkeypatch, tmp_path):
+    index_calls = []
+    monkeypatch.setattr(service, "index_pdf", lambda *args, **kwargs: index_calls.append(args))
     source = _pdf_bytes()
-    object_prefix = _prefix(source, config)
-    store = FakeObjectStore()
-    store.put(f"{object_prefix}/source.pdf", source, content_type="application/pdf")
-
-    def fail_index(pdf_path, scoped_config, *, tracker, progress):
-        raise RuntimeError("raw provider error with source text and secret sentinel")
-
-    monkeypatch.setenv(service.SERVICE_TOKEN_ENV, TOKEN)
-    monkeypatch.setattr(service, "index_pdf", fail_index)
-    service.app.dependency_overrides[service.get_runtime] = lambda: config
-    service.app.dependency_overrides[service.get_object_store] = lambda: store
-    caplog.set_level(logging.ERROR, logger="kanggraph_rag.service")
-    try:
-        with TestClient(service.app) as client:
-            response = client.post(
-                "/v1/index",
-                headers={"Authorization": f"Bearer {TOKEN}"},
-                json={"object_prefix": object_prefix, "max_pages": 10},
-            )
-        event = json.loads(response.text.splitlines()[-1])
-    finally:
-        service.app.dependency_overrides.clear()
-
-    assert response.status_code == 200
-    assert event["status"] == "failed"
-    assert event["error"] == "PDF indexing failed. Retry later."
-    assert "stage=parse" in caplog.text
-    assert "exception_class=RuntimeError" in caplog.text
-    assert "raw provider error" not in caplog.text
-    assert "source text" not in caplog.text
-    assert "secret sentinel" not in caplog.text
-    assert TOKEN not in caplog.text
-    assert object_prefix not in caplog.text
-
-
-def test_index_rejects_page_limit_before_parser(monkeypatch, tmp_path):
-    config = Config(
-        paths=PathsConfig(cache_dir=str(tmp_path / "cache")),
-        worker=WorkerConfig(max_pdf_bytes=1_000_000, max_pages=2),
-    )
-    source = _pdf_bytes(pages=3)
-    object_prefix = _prefix(source, config)
-    store = FakeObjectStore()
-    store.put(f"{object_prefix}/source.pdf", source, content_type="application/pdf")
-    parser_calls = []
-
-    monkeypatch.setenv(service.SERVICE_TOKEN_ENV, TOKEN)
-    monkeypatch.setattr(service, "index_pdf", lambda *args, **kwargs: parser_calls.append(args))
-    service.app.dependency_overrides[service.get_runtime] = lambda: config
-    service.app.dependency_overrides[service.get_object_store] = lambda: store
-    try:
-        with TestClient(service.app) as client:
-            response = client.post(
-                "/v1/index",
-                headers={"Authorization": f"Bearer {TOKEN}"},
-                json={"object_prefix": object_prefix, "max_pages": 2},
-            )
-    finally:
-        service.app.dependency_overrides.clear()
-
-    event = json.loads(response.text.splitlines()[-1])
-    assert event["status"] == "failed"
-    assert event["error"] == "PDF exceeds the configured page limit"
-    assert parser_calls == []
-
-
-def test_index_rechecks_download_byte_limit_before_parser(monkeypatch, tmp_path):
-    config = Config(
-        paths=PathsConfig(cache_dir=str(tmp_path / "cache")),
+    byte_config = Config(
+        paths=PathsConfig(str(tmp_path / "cache"), str(tmp_path / "runs")),
         worker=WorkerConfig(max_pdf_bytes=10, max_pages=10),
     )
-    source = _pdf_bytes()
-    object_prefix = _prefix(source, config)
-
-    class MisreportedSizeStore(FakeObjectStore):
-        def size(self, key):
-            return 1
-
-    store = MisreportedSizeStore()
-    store.put(f"{object_prefix}/source.pdf", source, content_type="application/pdf")
-    parser_calls = []
-
+    page_config = Config(
+        paths=PathsConfig(str(tmp_path / "cache"), str(tmp_path / "runs")),
+        worker=WorkerConfig(max_pdf_bytes=1_000_000, max_pages=1),
+    )
     monkeypatch.setenv(service.SERVICE_TOKEN_ENV, TOKEN)
-    monkeypatch.setattr(service, "index_pdf", lambda *args, **kwargs: parser_calls.append(args))
-    service.app.dependency_overrides[service.get_runtime] = lambda: config
-    service.app.dependency_overrides[service.get_object_store] = lambda: store
+
+    def post(client, config, content):
+        service.app.dependency_overrides[service.get_runtime] = lambda: config
+        return client.post(
+            "/v1/answer",
+            headers=_auth(),
+            json={"question": "q", "pdf_base64": base64.b64encode(content).decode()},
+        )
+
+    try:
+        with TestClient(service.app) as client:
+            byte_response = post(client, byte_config, source)
+            page_response = post(client, page_config, _pdf_bytes(pages=2))
+    finally:
+        service.app.dependency_overrides.clear()
+
+    assert byte_response.status_code == 413
+    assert page_response.status_code == 413
+    assert index_calls == []
+
+
+def test_worker_returns_429_without_queueing_another_pdf(worker_config, monkeypatch):
+    index_calls = []
+    monkeypatch.setattr(service, "index_pdf", lambda *args, **kwargs: index_calls.append(args))
+    service._INDEX_GATE.acquire()
     try:
         with TestClient(service.app) as client:
             response = client.post(
-                "/v1/index",
-                headers={"Authorization": f"Bearer {TOKEN}"},
-                json={"object_prefix": object_prefix, "max_pages": 10},
+                "/v1/answer",
+                headers=_auth(),
+                json={
+                    "question": "q",
+                    "pdf_base64": base64.b64encode(_pdf_bytes()).decode(),
+                },
             )
     finally:
-        service.app.dependency_overrides.clear()
+        service._INDEX_GATE.release()
 
-    event = json.loads(response.text.splitlines()[-1])
-    assert event["status"] == "failed"
-    assert event["error"] == "PDF exceeds the configured file-size limit"
-    assert parser_calls == []
+    assert response.status_code == 429
+    assert index_calls == []
 
 
-def test_index_rejects_stale_fingerprint_and_oversized_pdf(monkeypatch, tmp_path):
-    config = Config(
-        paths=PathsConfig(cache_dir=str(tmp_path / "cache")),
-        worker=WorkerConfig(max_pdf_bytes=1, max_pages=2),
-    )
-    source = _pdf_bytes()
-    object_prefix = _prefix(source, config)
-    store = FakeObjectStore()
-    store.put(f"{object_prefix}/source.pdf", source, content_type="application/pdf")
-    monkeypatch.setenv(service.SERVICE_TOKEN_ENV, TOKEN)
-    service.app.dependency_overrides[service.get_runtime] = lambda: config
-    service.app.dependency_overrides[service.get_object_store] = lambda: store
-    try:
-        with TestClient(service.app) as client:
-            auth = {"Authorization": f"Bearer {TOKEN}"}
-            oversized = client.post(
-                "/v1/index", headers=auth, json={"object_prefix": object_prefix, "max_pages": 2}
-            )
-            assert oversized.status_code == 413
-            stale = object_prefix.replace(service.config_fingerprint(config), "0" * 64)
-            stale_response = client.post(
-                "/v1/index", headers=auth, json={"object_prefix": stale, "max_pages": 2}
-            )
-            assert stale_response.status_code == 409
-    finally:
-        service.app.dependency_overrides.clear()
+def test_worker_rejects_stale_and_invalid_index_without_answer_call(worker_config, monkeypatch):
+    answer_calls = []
+    monkeypatch.setattr(service, "ask", lambda *args, **kwargs: answer_calls.append(args))
+    stale = json.dumps({"version": 1, "fingerprint": "0" * 64, "index": {}}, separators=(",", ":"))
+    with TestClient(service.app) as client:
+        stale_response = client.post(
+            "/v1/answer", headers=_auth(), json={"question": "q", "index": stale}
+        )
+        invalid_response = client.post(
+            "/v1/answer", headers=_auth(), json={"question": "q", "index": "{}"}
+        )
+        both_sources = client.post(
+            "/v1/answer",
+            headers=_auth(),
+            json={"question": "q", "index": "{}", "pdf_base64": "JVBERg=="},
+        )
+        blank_question = client.post(
+            "/v1/answer", headers=_auth(), json={"question": " ", "index": "{}"}
+        )
+        invalid_payload = client.post(
+            "/v1/answer",
+            headers=_auth(),
+            json={"question": "q", "pdf_base64": {"sentinel": "private"}},
+        )
+
+    assert stale_response.status_code == 409
+    assert invalid_response.status_code == 422
+    assert both_sources.status_code == 422
+    assert blank_question.status_code == 422
+    assert invalid_payload.status_code == 422
+    assert "private" not in invalid_payload.text
+    assert answer_calls == []
+
+
+def test_answer_body_middleware_bounds_requests_with_and_without_content_length():
+    bounded = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+
+    @bounded.post("/v1/answer")
+    async def read_body(request: Request):
+        return {"size": len(await request.body())}
+
+    bounded.add_middleware(service.BoundedAnswerBodyMiddleware, max_bytes=4)
+    with TestClient(bounded) as client:
+        assert client.post("/v1/answer", content=b"1234").json() == {"size": 4}
+        assert client.post("/v1/answer", content=b"12345").status_code == 413
+
+    async def check_streamed_body():
+        sent = []
+        messages = iter(
+            [
+                {"type": "http.request", "body": b"123", "more_body": True},
+                {"type": "http.request", "body": b"45", "more_body": False},
+            ]
+        )
+
+        async def receive():
+            return next(messages)
+
+        async def send(message):
+            sent.append(message)
+
+        async def inner(_scope, _receive, _send):
+            raise AssertionError("oversized streamed request reached the handler")
+
+        middleware = service.BoundedAnswerBodyMiddleware(inner, max_bytes=4)
+        await middleware(
+            {"type": "http", "path": "/v1/answer", "headers": []},
+            receive,
+            send,
+        )
+        return sent
+
+    response = asyncio.run(check_streamed_body())
+    assert response[0]["status"] == 413

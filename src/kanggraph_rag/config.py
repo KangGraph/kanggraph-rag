@@ -13,6 +13,10 @@ MAX_WORKER_PDF_BYTES = 5 * 1024 * 1024
 MAX_WORKER_PAGES = 10
 MAX_WORKER_CONCURRENT_INDEXES = 1
 MAX_WORKER_PARSE_TIMEOUT_S = 120.0
+MAX_WORKER_LLM_TIMEOUT_S = 120.0
+MAX_WORKER_OUTPUT_TOKENS = 2048
+MAX_WORKER_QUESTION_CHARS = 4000
+MAX_WORKER_INDEX_BYTES = 8 * 1024 * 1024
 
 
 class ConfigError(ValueError):
@@ -100,8 +104,6 @@ class ParserConfig:
 class WorkerConfig:
     max_pdf_bytes: int = MAX_WORKER_PDF_BYTES
     max_pages: int = MAX_WORKER_PAGES
-    max_concurrent_indexes: int = MAX_WORKER_CONCURRENT_INDEXES
-    heartbeat_interval_s: float = 10.0
 
 
 @dataclass(frozen=True)
