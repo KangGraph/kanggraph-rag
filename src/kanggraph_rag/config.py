@@ -48,15 +48,27 @@ class LLMConfig:
 
 @dataclass(frozen=True)
 class EmbeddingConfig:
+    provider: str = "sentence-transformers"
     model: str = "BAAI/bge-m3"
+    version: str | None = None
     device: str = "cpu"
     batch_size: int = 8
     max_seq_length: int = 1024  # longer chunks are truncated for embedding only, never for answers
+    base_url: str = "https://api.openai.com/v1"
+    api_key_env: str = "OPENAI_API_KEY"
+    pricing: Pricing = field(default_factory=Pricing)
+
+    def api_key(self) -> str:
+        key = os.environ.get(self.api_key_env)
+        if not key:
+            raise ConfigError(f"Environment variable {self.api_key_env} is not set")
+        return key
 
 
 @dataclass(frozen=True)
 class RetrievalConfig:
     top_k: int = 5
+    backend: str = "numpy"
 
 
 @dataclass(frozen=True)
@@ -66,7 +78,26 @@ class ChunkingConfig:
 
 @dataclass(frozen=True)
 class ParserConfig:
+    provider: str = "docling"
     ocr: bool = False
+    tier: str = "agentic"
+    version: str = "latest"
+    api_key_env: str = "LLAMA_CLOUD_API_KEY"
+    timeout_s: float = 1800.0
+
+    def api_key(self) -> str:
+        key = os.environ.get(self.api_key_env)
+        if not key:
+            raise ConfigError(f"Environment variable {self.api_key_env} is not set")
+        return key
+
+
+@dataclass(frozen=True)
+class WorkerConfig:
+    max_pdf_bytes: int = 50_000_000
+    max_pages: int = 200
+    max_concurrent_indexes: int = 1
+    heartbeat_interval_s: float = 10.0
 
 
 @dataclass(frozen=True)
@@ -83,6 +114,7 @@ class Config:
     chunking: ChunkingConfig = field(default_factory=ChunkingConfig)
     parser: ParserConfig = field(default_factory=ParserConfig)
     paths: PathsConfig = field(default_factory=PathsConfig)
+    worker: WorkerConfig = field(default_factory=WorkerConfig)
 
 
 def _build(cls: type, data: dict[str, Any], section: str):
@@ -94,20 +126,23 @@ def _build(cls: type, data: dict[str, Any], section: str):
 
 def parse_config(data: dict[str, Any]) -> Config:
     data = dict(data)
-    sections = {"llm", "embedding", "retrieval", "chunking", "parser", "paths"}
+    sections = {"llm", "embedding", "retrieval", "chunking", "parser", "paths", "worker"}
     unknown = set(data) - sections
     if unknown:
         raise ConfigError(f"Unknown section(s): {', '.join(sorted(unknown))}")
 
     llm = dict(data.get("llm", {}))
     pricing = _build(Pricing, dict(llm.pop("pricing", {})), "llm.pricing")
+    embedding = dict(data.get("embedding", {}))
+    embedding_pricing = _build(Pricing, dict(embedding.pop("pricing", {})), "embedding.pricing")
     return Config(
         llm=_build(LLMConfig, {**llm, "pricing": pricing}, "llm"),
-        embedding=_build(EmbeddingConfig, dict(data.get("embedding", {})), "embedding"),
+        embedding=_build(EmbeddingConfig, {**embedding, "pricing": embedding_pricing}, "embedding"),
         retrieval=_build(RetrievalConfig, dict(data.get("retrieval", {})), "retrieval"),
         chunking=_build(ChunkingConfig, dict(data.get("chunking", {})), "chunking"),
         parser=_build(ParserConfig, dict(data.get("parser", {})), "parser"),
         paths=_build(PathsConfig, dict(data.get("paths", {})), "paths"),
+        worker=_build(WorkerConfig, dict(data.get("worker", {})), "worker"),
     )
 
 

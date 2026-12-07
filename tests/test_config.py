@@ -6,10 +6,29 @@ import pytest
 from kanggraph_rag.config import Config, ConfigError, LLMConfig, load_config, parse_config
 
 EXAMPLE = Path(__file__).parents[1] / "kanggraph-rag.example.toml"
+WORKER_PROFILE = Path(__file__).parents[1] / "kanggraph-rag.worker-glm-5.3-flash.toml"
 
 
 def test_default_config_switches_thinking_off_for_the_default_router():
     assert Config().llm.extra_body == {"thinking": {"type": "disabled"}}
+
+
+def test_worker_profile_uses_verified_glm_route_without_changing_eval_defaults():
+    worker = load_config(WORKER_PROFILE)
+
+    assert worker.llm.model == "z-ai/glm-5.3-flash"
+    assert worker.llm.base_url == "https://kiyararouter.web.id/v1"
+    assert worker.llm.api_key_env == "AI_API_KEY"
+    assert worker.llm.extra_body == {"thinking": {"type": "enabled", "clear_thinking": False}}
+    assert worker.parser.provider == "llamaparse"
+    assert worker.parser.api_key_env == "LLAMA_INDEX"
+    assert worker.embedding.provider == "fastembed"
+    assert worker.embedding.model == "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+    assert worker.embedding.version == "fastembed-0.9.1"
+    assert worker.embedding.max_seq_length == 128
+    assert Config().embedding.model == "BAAI/bge-m3"
+    assert worker.retrieval.backend == "llamaindex"
+    assert Config().llm.model == "deepseek-ai/deepseek-v4.1-flash"
 
 
 def test_no_file_gives_defaults(tmp_path, monkeypatch):

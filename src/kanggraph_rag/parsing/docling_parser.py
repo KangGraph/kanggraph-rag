@@ -16,9 +16,11 @@ from __future__ import annotations
 import hashlib
 import importlib.metadata
 import json
+import logging
 import os
+import re
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -28,6 +30,8 @@ from ..tracker import Tracker
 from ..types import BBox, Chunk, ParsedDocument
 
 FIGURE_LABELS = {"picture", "chart"}
+_LLAMA_JOB_STATUSES = {"pending", "running", "completed", "failed", "cancelled", "canceled"}
+logger = logging.getLogger(__name__)
 
 # Bump when what the parser keeps changes, so old cache entries are never reused.
 FORMAT_VERSION = 2
@@ -43,8 +47,23 @@ def pdf_sha256(path: str | Path) -> str:
 
 def parser_signature(config: ParserConfig) -> str:
     """Identifies the parser and its settings. A change must never reuse a stale cache entry."""
-    version = importlib.metadata.version("docling")
-    return f"docling-{version};ocr={config.ocr};format={FORMAT_VERSION}"
+    if config.provider == "docling":
+        version = _installed_version("docling")
+        return f"docling-{version};ocr={config.ocr};format={FORMAT_VERSION}"
+    if config.provider == "llamaparse":
+        version = _installed_version("llama-cloud")
+        return (
+            f"llamaparse-{version};tier={config.tier};version={config.version};"
+            f"format={FORMAT_VERSION}"
+        )
+    raise ValueError(f"Unsupported parser provider: {config.provider}")
+
+
+def _installed_version(package: str) -> str:
+    try:
+        return importlib.metadata.version(package)
+    except importlib.metadata.PackageNotFoundError:
+        return "not-installed"
 
 
 def cache_file(cache_dir: str | Path, sha256: str, signature: str) -> Path:
@@ -53,9 +72,13 @@ def cache_file(cache_dir: str | Path, sha256: str, signature: str) -> Path:
 
 
 def build_converter(config: ParserConfig) -> Any:
-    from docling.datamodel.base_models import InputFormat
-    from docling.datamodel.pipeline_options import PdfPipelineOptions
-    from docling.document_converter import DocumentConverter, PdfFormatOption
+    from importlib import import_module
+
+    InputFormat = import_module("docling.datamodel.base_models").InputFormat
+    PdfPipelineOptions = import_module("docling.datamodel.pipeline_options").PdfPipelineOptions
+    document_converter = import_module("docling.document_converter")
+    DocumentConverter = document_converter.DocumentConverter
+    PdfFormatOption = document_converter.PdfFormatOption
 
     options = PdfPipelineOptions()
     options.do_ocr = config.ocr
@@ -76,6 +99,8 @@ def parse_pdf(
     tracker: Tracker | None = None,
     cache_dir: str | Path | None = None,
     converter: Any | None = None,
+    client: Any | None = None,
+    progress: Callable[[str, int | None, int | None], None] | None = None,
 ) -> ParsedDocument:
     """Parse ``path`` into chunks with 1-based page numbers and top-left-origin bboxes."""
     path = Path(path)
@@ -84,16 +109,37 @@ def parse_pdf(
     signature = parser_signature(config)
     cached = cache_file(cache_dir, sha256, signature) if cache_dir else None
 
-    meta_args = {"file": path.name, "doc_id": doc_id}
+    meta_args = {
+        "file": path.name,
+        "doc_id": doc_id,
+        "provider": config.provider,
+        "tier": config.tier if config.provider == "llamaparse" else None,
+        "provider_version": config.version if config.provider == "llamaparse" else None,
+        "usage_raw": None,
+        "reported_cost": None,
+        "cost_usd": None,
+    }
     stage = tracker.stage("parse", **meta_args) if tracker else _untracked(**meta_args)
     with stage as meta:
         if cached is not None and cached.exists():
-            meta["cache_hit"] = True
-            return ParsedDocument.from_dict(json.loads(cached.read_text(encoding="utf-8")))
+            try:
+                parsed = ParsedDocument.from_dict(json.loads(cached.read_text(encoding="utf-8")))
+            except (OSError, ValueError, KeyError, TypeError):
+                meta["cache_corrupt"] = True
+            else:
+                meta["cache_hit"] = True
+                return parsed
 
         meta["cache_hit"] = False
-        parsed, skipped = _convert(path, sha256, doc_id, signature, config, converter)
+        if config.provider == "docling":
+            parsed, skipped = _convert(path, sha256, doc_id, signature, config, converter)
+        elif config.provider == "llamaparse":
+            parsed, skipped = _convert_llamaparse(path, sha256, doc_id, signature, config, client)
+        else:
+            raise ValueError(f"Unsupported parser provider: {config.provider}")
         meta.update(pages=parsed.num_pages, chunks=len(parsed.chunks), **skipped)
+        if progress:
+            progress("parse", parsed.num_pages, parsed.num_pages)
         if cached is not None:
             cached.parent.mkdir(parents=True, exist_ok=True)
             temporary = cached.with_suffix(f".{os.getpid()}.tmp")
@@ -163,3 +209,114 @@ def _convert(
         parser=signature,
     )
     return parsed, dict(skipped)
+
+
+def _convert_llamaparse(
+    path: Path,
+    sha256: str,
+    doc_id: str,
+    signature: str,
+    config: ParserConfig,
+    client: Any | None,
+) -> tuple[ParsedDocument, dict[str, int]]:
+    if client is None:
+        from llama_cloud import LlamaCloud
+
+        client = LlamaCloud(api_key=config.api_key())
+
+    uploaded = client.files.create(file=str(path), purpose="parse")
+    job = None
+    result = None
+    primary_error: BaseException | None = None
+    try:
+        job = client.parsing.create(
+            file_id=uploaded.id,
+            tier=config.tier,
+            version=config.version,
+            disable_cache=True,
+        )
+        client.parsing.wait_for_completion(job.id, timeout=config.timeout_s)
+        result = client.parsing.get(job.id, expand=["markdown"])
+    except BaseException as exc:
+        primary_error = exc
+    finally:
+        cleanup_error = _delete_llama_resources(client, uploaded.id, job)
+        if cleanup_error is not None:
+            raise RuntimeError("LlamaCloud data cleanup could not be confirmed") from cleanup_error
+    if primary_error is not None:
+        raise RuntimeError("LlamaParse could not parse this PDF") from primary_error
+
+    pages = getattr(getattr(result, "markdown", None), "pages", None) or []
+    if not pages:
+        raise RuntimeError("LlamaParse returned no page text")
+
+    chunks: list[Chunk] = []
+    per_page: Counter[int] = Counter()
+    skipped: Counter[str] = Counter()
+    for position, page_result in enumerate(pages, start=1):
+        reported_page = getattr(page_result, "page_number", None)
+        page = reported_page if isinstance(reported_page, int) and reported_page > 0 else position
+        text = (getattr(page_result, "markdown", None) or "").strip()
+        if not text:
+            skipped["empty"] += 1
+            continue
+        blocks = [part.strip() for part in re.split(r"\n\s*\n", text) if part.strip()]
+        for block in blocks:
+            kind = "table" if _is_markdown_table(block) else "text"
+            index = per_page[page]
+            per_page[page] += 1
+            chunks.append(
+                Chunk(
+                    id=f"{doc_id}-p{page}-{index}",
+                    doc_id=doc_id,
+                    page=page,
+                    kind=kind,
+                    text=block,
+                )
+            )
+
+    return (
+        ParsedDocument(
+            doc_id=doc_id,
+            sha256=sha256,
+            filename=path.name,
+            num_pages=len(pages),
+            chunks=chunks,
+            parser=signature,
+        ),
+        dict(skipped),
+    )
+
+
+def _is_markdown_table(text: str) -> bool:
+    lines = text.splitlines()
+    return len(lines) > 1 and any(re.fullmatch(r"\s*\|?\s*:?-{3,}.*", line) for line in lines)
+
+
+def _llama_job_status(response: Any) -> str | None:
+    value = getattr(getattr(response, "job", None), "status", None)
+    state = str(getattr(value, "value", value)).lower()
+    return state if state in _LLAMA_JOB_STATUSES else None
+
+
+def _delete_llama_resources(client: Any, file_id: str, job: Any | None) -> BaseException | None:
+    cleanup_error = None
+    if job is not None:
+        try:
+            state = _llama_job_status(client.parsing.get(job.id))
+            logger.info("LlamaCloud cleanup stage=parse provider_status=%s", state or "unknown")
+            if state not in {"completed", "failed", "cancelled", "canceled"}:
+                client.parsing.cancel(job.id)
+                state = _llama_job_status(client.parsing.get(job.id))
+                logger.info("LlamaCloud cleanup stage=parse provider_status=%s", state or "unknown")
+            if state in {"completed", "failed", "cancelled", "canceled"}:
+                client.parsing.delete(job_id=job.id)
+            else:
+                cleanup_error = RuntimeError("parse job is still running")
+        except BaseException as exc:
+            cleanup_error = exc
+    try:
+        client.files.delete(file_id=file_id)
+    except BaseException as exc:
+        cleanup_error = cleanup_error or exc
+    return cleanup_error

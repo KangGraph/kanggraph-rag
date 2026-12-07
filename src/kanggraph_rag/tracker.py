@@ -79,22 +79,38 @@ def _max_rss_mb() -> float | None:
 
 
 class Tracker:
-    def __init__(self, path: str | Path, run_id: str, pricing: Pricing | None = None) -> None:
+    def __init__(
+        self,
+        path: str | Path,
+        run_id: str,
+        pricing: Pricing | None = None,
+        embedding_pricing: Pricing | None = None,
+    ) -> None:
         self.path = Path(path)
         self.run_id = run_id
         self.pricing = pricing
+        self.embedding_pricing = embedding_pricing
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._file = self.path.open("a", encoding="utf-8")
         self._lock = threading.Lock()
 
     @classmethod
     def create(
-        cls, runs_dir: str | Path, pricing: Pricing | None = None, label: str | None = None
+        cls,
+        runs_dir: str | Path,
+        pricing: Pricing | None = None,
+        label: str | None = None,
+        embedding_pricing: Pricing | None = None,
     ) -> Tracker:
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         run_id = f"{stamp}-{secrets.token_hex(3)}"
         name = f"{run_id}-{re.sub(r'[^A-Za-z0-9._-]+', '-', label)}" if label else run_id
-        return cls(Path(runs_dir) / f"{name}.jsonl", run_id, pricing)
+        return cls(
+            Path(runs_dir) / f"{name}.jsonl",
+            run_id,
+            pricing,
+            embedding_pricing=embedding_pricing,
+        )
 
     def log(self, event_type: str, **fields: Any) -> dict[str, Any]:
         event = {
@@ -135,6 +151,48 @@ class Tracker:
                 max_rss_mb=_max_rss_mb(),
                 meta=meta,
             )
+
+    def embedding_call(
+        self,
+        *,
+        provider: str,
+        model_requested: str,
+        model_id: str | None,
+        usage_raw: dict[str, Any] | None,
+        latency_s: float,
+        status: str = "ok",
+        error: str | None = None,
+    ) -> dict[str, Any]:
+        usage = parse_usage(usage_raw)
+        cost_usd = None
+        if (
+            self.embedding_pricing is not None
+            and self.embedding_pricing.input is not None
+            and usage.input_tokens is not None
+        ):
+            cached = min(usage.cached_tokens or 0, usage.input_tokens)
+            cached_price = (
+                self.embedding_pricing.cached_input
+                if self.embedding_pricing.cached_input is not None
+                else self.embedding_pricing.input
+            )
+            cost_usd = (
+                (usage.input_tokens - cached) * self.embedding_pricing.input + cached * cached_price
+            ) / 1_000_000
+        return self.log(
+            "embedding_call",
+            provider=provider,
+            status=status,
+            error=error,
+            model_requested=model_requested,
+            model_id=model_id,
+            latency_s=round(latency_s, 4),
+            input_tokens=usage.input_tokens,
+            cached_tokens=usage.cached_tokens,
+            cost_usd=cost_usd,
+            reported_cost=reported_cost(usage_raw),
+            usage_raw=usage_raw,
+        )
 
     def llm_call(
         self,

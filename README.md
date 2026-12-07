@@ -72,3 +72,37 @@ Fields a provider does not report are `null`, never guessed. `cost_usd` is compu
 Copy `kanggraph-rag.example.toml` to `kanggraph-rag.toml`. Provider, model, embedding model, chunk size, top-k and prices live there, not in code. The API key is read from the environment variable named by `llm.api_key_env` (default `AI_API_KEY`). Never put it in a file.
 
 The default config switches model thinking off for the default router. That setting is provider-specific, so set `llm.extra_body` again when you change the provider or model, and check `reasoning_tokens` in the run log.
+
+## Private worker (KAN-27 / KAN-26)
+
+`kanggraph-rag.worker-glm-5.3-flash.toml` is the deploy profile, not the evaluation baseline. It pins the verified Kiyara route `https://kiyararouter.web.id/v1` with model `z-ai/glm-5.3-flash`, thinking enabled, and reads the existing `AI_API_KEY` and `LLAMA_INDEX` environment aliases. Its local CPU embedder is FastEmbed 0.9.1 with the multilingual MiniLM-L12-v2 model (384 dimensions, Apache-2.0, about 0.22 GB per FastEmbed's catalog); it uses ONNX Runtime CPU and needs no embedding key. FastEmbed's model truncates input at 128 tokens, so long chunks can lose late text in retrieval; retrieval quality has not been benchmarked against the BGE-M3 evaluation baseline. BGE-M3 remains unchanged and stays in the eval group. A hosted OpenAI-compatible embedding provider remains available for other profiles.
+
+Before a provider smoke, get coordinator approval and inject the approved environment variables through the local secret manager. The GLM-only probe makes one short answer request without loading a PDF or embeddings:
+
+```sh
+uv run python scripts/smoke_glm.py
+```
+
+A full real index additionally needs `LLAMA_INDEX`; the worker profile does not require an embedding key. The GLM smoke itself needs only `AI_API_KEY`. LlamaParse source uploads may be retained for 48 hours, while job-result retention is not published; do not send shared/user PDFs until the team approves this retention. The parser attempts provider job/file cleanup; the worker does not offer public uploads.
+
+The HTTP app is an internal worker API, not the user-facing `/api/v1` API. It requires `Authorization: Bearer $RAG_SERVICE_TOKEN` on `/v1/*`, `/docs`, and `/openapi.json`; only `/healthz` is unauthenticated. It supports:
+
+- `GET /v1/config` for the stable parser/chunk/embed fingerprint.
+- `POST /v1/index` with `{object_prefix, max_pages}`; it streams NDJSON progress and a terminal `ready`/`failed` event. `source.pdf` is read from the exact validated private object prefix, verified against its SHA-256, and held only in scratch storage while processing.
+- `POST /v1/ask` with `{object_prefix, question}`; it requires a ready index and returns valid chunk IDs with 1-based page citations.
+- `POST /v1/crop` with `{object_prefix, chunk_id}`; it returns a private/no-store PNG, using a full-page image when the source has no honest bbox.
+- `GET /v1/metrics` for measured process uptime and RSS.
+
+Both apps must use the same private S3-compatible store. Prefer `RAG_S3_BUCKET`, `RAG_S3_ACCESS_KEY_ID`, `RAG_S3_SECRET_ACCESS_KEY`, and (when required) `RAG_S3_ENDPOINT_URL` / `RAG_S3_REGION`. Fly/Tigris aliases are accepted only as fallbacks: `BUCKET_NAME`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL_S3`, and `AWS_REGION`; explicit `RAG_S3_*` values take precedence. Scope credentials to `rag/` where supported. The backend owns user authentication, owner scoping, queues, expiry and exact-prefix cleanup. Do not expose this worker publicly or enable public document uploads while provider retention remains unapproved.
+
+The production Docker build uses `uv sync --locked --no-dev`; Docling, Torch, torchvision, sentence-transformers, tests and other eval/dev dependencies stay out of the image. FastEmbed's CPU ONNX runtime is a production dependency; model files are cached under `FASTEMBED_CACHE_PATH` on machine-local scratch storage and may need downloading again after replacement. `fly.toml` is a candidate private Flycast config, not a deployment authorization. The coordinator owns the provisioned private worker app and dedicated temporary Tigris bucket; this worktree has not deployed or modified them. Deploy only with the private Flycast option (`fly deploy --flycast`) and verify `fly ips list` shows no public IP. The 1 GB VM setting is a starting candidate, not a measured capacity claim.
+
+Run the no-network synthetic pipeline/worker probe with:
+
+```sh
+uv run python tests/probe_worker.py
+```
+
+It prints measured in-process TestClient startup/index/ask timings, embedding dimension, model-cache size and current/peak RSS using a synthetic PDF, fake parser/storage/LLM, and the real local ONNX embedder. It makes no LLM or parser API calls. This is a local measurement, not a Fly cold-start or production-capacity claim. It never reads `.env` and needs no provider credentials; the first run downloads the model. See [the exact local and private Flycast probe procedure](docs/worker-probe.md) for container health and synthetic-only S3 steps.
+
+The local run measured a 240.5 MiB unique model cache and 384-dimensional vectors. A cold first index (including download) took 29.7 s with 755.8 MiB process peak RSS; a warm synthetic index took 2.57 s, followed by 34 ms for the fake-LLM ask, with 724.7 MiB peak RSS. The local production-shaped Docker image measured about 748 MB (713 MiB uncompressed), without model weights; this is not a registry-transfer or Fly pull-time measurement. These measurements do not establish Fly capacity or retrieval quality beyond the synthetic page-2 citation check.

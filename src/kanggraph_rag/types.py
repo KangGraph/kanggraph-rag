@@ -87,6 +87,7 @@ class DocIndex:
     chunks: list[Chunk]
     vectors: np.ndarray  # (n_chunks, dim), float32, L2-normalised
     embedding_model: str
+    storage_dir: str | None = field(default=None, repr=False)
 
     def search(self, query: np.ndarray, k: int) -> list[tuple[int, float]]:
         """Indices and cosine scores of the ``k`` best chunks, best first."""

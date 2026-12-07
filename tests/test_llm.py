@@ -88,20 +88,20 @@ def test_extra_body_is_only_sent_when_configured(tracker, make_sdk):
     assert calls[0]["extra_body"] == {"thinking": {"type": "disabled"}}
 
 
-def test_provider_errors_are_logged_and_reraised(tracker, make_sdk):
+def test_provider_errors_are_safely_logged_and_reraised(tracker, make_sdk):
     sdk, _ = make_sdk(error=TimeoutError("slow"))
     client = OpenAICompatibleClient(LLMConfig(), tracker, sdk_client=sdk)
-    with pytest.raises(TimeoutError):
+    with pytest.raises(RuntimeError, match="Answer provider request failed"):
         client.complete(MESSAGES, purpose="answer")
     (event,) = read_events(tracker.path)
     assert event["status"] == "error"
-    assert event["error"] == "TimeoutError: slow"
+    assert event["error"] == "TimeoutError"
     assert event["model_id"] is None
 
 
 def test_empty_choices_are_an_error_not_an_index_error(tracker, make_sdk):
     sdk, _ = make_sdk(choices=False)
     client = OpenAICompatibleClient(LLMConfig(), tracker, sdk_client=sdk)
-    with pytest.raises(RuntimeError, match="no choices"):
+    with pytest.raises(RuntimeError, match="Answer provider request failed"):
         client.complete(MESSAGES, purpose="answer")
     assert read_events(tracker.path)[0]["status"] == "error"
