@@ -5,7 +5,6 @@ description = "KangGraph document-QA pipeline and experiment harness: PDF to pag
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
 dependencies = [
-    "boto3>=1.35.0",
     "fastapi>=0.115.0",
     "fastembed==0.9.1",
     "httpx>=0.28.0",

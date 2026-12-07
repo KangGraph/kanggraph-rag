@@ -25,7 +25,7 @@ app = "kanggraph-rag-worker-private"
   method = "GET"
   path = "/healthz"
 
-# Candidate minimum only; run scripts/probe_worker.py and size from observed peak RSS before launch.
+# Candidate minimum only; verify memory headroom with synthetic local runs before release.
 [[vm]]
   cpu_kind = "shared"
   cpus = 1

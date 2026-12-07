@@ -38,5 +38,3 @@ runs_dir = "/tmp/kanggraph-rag-runs"
 [worker]
 max_pdf_bytes = 5242880
 max_pages = 10
-max_concurrent_indexes = 1
-heartbeat_interval_s = 10.0
