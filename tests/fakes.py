@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from kanggraph_rag.llm import LLMResponse
-from kanggraph_rag.object_storage import ObjectNotFound
+from kanggraph_rag.object_storage import ObjectNotFound, ObjectTooLarge
 
 PAGE_W, PAGE_H = 612.0, 792.0
 
@@ -87,6 +87,12 @@ class FakeObjectStore:
             return self.objects[key]
         except KeyError:
             raise ObjectNotFound(key) from None
+
+    def get_limited(self, key, max_bytes):
+        content = self.get(key)
+        if len(content) > max_bytes:
+            raise ObjectTooLarge(key)
+        return content
 
     def put(self, key, data, *, content_type):
         self.objects[key] = data

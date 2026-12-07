@@ -222,7 +222,8 @@ def _convert_llamaparse(
     if client is None:
         from llama_cloud import LlamaCloud
 
-        client = LlamaCloud(api_key=config.api_key())
+        # Bound individual requests and retries around the 120s parse-poll deadline.
+        client = LlamaCloud(api_key=config.api_key(), timeout=10.0, max_retries=0)
 
     uploaded = client.files.create(file=str(path), purpose="parse")
     job = None

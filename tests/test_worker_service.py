@@ -6,23 +6,28 @@ from io import BytesIO
 from pathlib import Path
 
 import numpy as np
+import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
 
 from fakes import FakeObjectStore
 from kanggraph_rag import service
-from kanggraph_rag.config import Config, PathsConfig, WorkerConfig
+from kanggraph_rag.config import Config, ParserConfig, PathsConfig, WorkerConfig
 from kanggraph_rag.indexing.store import save_index
 from kanggraph_rag.types import AskResult, BBox, Chunk, DocIndex
 
 TOKEN = "test-only-worker-token"
 
 
-def _pdf_bytes() -> bytes:
+def _pdf_bytes(pages: int = 1) -> bytes:
     buffer = BytesIO()
     document = canvas.Canvas(buffer, pagesize=letter)
-    document.drawString(72, 720, "Private worker synthetic source")
+    for page in range(pages):
+        document.drawString(72, 720, f"Private worker synthetic source {page + 1}")
+        if page < pages - 1:
+            document.showPage()
     document.save()
     return buffer.getvalue()
 
@@ -112,6 +117,24 @@ def test_private_worker_streams_index_and_serves_cited_crop_and_answer(monkeypat
         service.app.dependency_overrides.clear()
 
 
+@pytest.mark.parametrize(
+    "config",
+    [
+        Config(worker=WorkerConfig(max_pdf_bytes=5 * 1024 * 1024 + 1)),
+        Config(worker=WorkerConfig(max_pages=11)),
+        Config(worker=WorkerConfig(max_concurrent_indexes=2)),
+        Config(parser=ParserConfig(timeout_s=120.1)),
+    ],
+)
+def test_worker_rejects_unsafe_resource_budgets(monkeypatch, config):
+    monkeypatch.setattr(service, "load_config", lambda _path: config)
+
+    with pytest.raises(HTTPException) as error:
+        service.get_runtime()
+
+    assert error.value.status_code == 503
+
+
 def test_worker_auth_health_and_openapi_are_private(monkeypatch, tmp_path):
     config = Config(paths=PathsConfig(cache_dir=str(tmp_path / "cache")))
     monkeypatch.setenv(service.SERVICE_TOKEN_ENV, TOKEN)
@@ -172,6 +195,73 @@ def test_worker_index_failure_logs_only_stage_and_exception_class(monkeypatch, t
     assert "secret sentinel" not in caplog.text
     assert TOKEN not in caplog.text
     assert object_prefix not in caplog.text
+
+
+def test_index_rejects_page_limit_before_parser(monkeypatch, tmp_path):
+    config = Config(
+        paths=PathsConfig(cache_dir=str(tmp_path / "cache")),
+        worker=WorkerConfig(max_pdf_bytes=1_000_000, max_pages=2),
+    )
+    source = _pdf_bytes(pages=3)
+    object_prefix = _prefix(source, config)
+    store = FakeObjectStore()
+    store.put(f"{object_prefix}/source.pdf", source, content_type="application/pdf")
+    parser_calls = []
+
+    monkeypatch.setenv(service.SERVICE_TOKEN_ENV, TOKEN)
+    monkeypatch.setattr(service, "index_pdf", lambda *args, **kwargs: parser_calls.append(args))
+    service.app.dependency_overrides[service.get_runtime] = lambda: config
+    service.app.dependency_overrides[service.get_object_store] = lambda: store
+    try:
+        with TestClient(service.app) as client:
+            response = client.post(
+                "/v1/index",
+                headers={"Authorization": f"Bearer {TOKEN}"},
+                json={"object_prefix": object_prefix, "max_pages": 2},
+            )
+    finally:
+        service.app.dependency_overrides.clear()
+
+    event = json.loads(response.text.splitlines()[-1])
+    assert event["status"] == "failed"
+    assert event["error"] == "PDF exceeds the configured page limit"
+    assert parser_calls == []
+
+
+def test_index_rechecks_download_byte_limit_before_parser(monkeypatch, tmp_path):
+    config = Config(
+        paths=PathsConfig(cache_dir=str(tmp_path / "cache")),
+        worker=WorkerConfig(max_pdf_bytes=10, max_pages=10),
+    )
+    source = _pdf_bytes()
+    object_prefix = _prefix(source, config)
+
+    class MisreportedSizeStore(FakeObjectStore):
+        def size(self, key):
+            return 1
+
+    store = MisreportedSizeStore()
+    store.put(f"{object_prefix}/source.pdf", source, content_type="application/pdf")
+    parser_calls = []
+
+    monkeypatch.setenv(service.SERVICE_TOKEN_ENV, TOKEN)
+    monkeypatch.setattr(service, "index_pdf", lambda *args, **kwargs: parser_calls.append(args))
+    service.app.dependency_overrides[service.get_runtime] = lambda: config
+    service.app.dependency_overrides[service.get_object_store] = lambda: store
+    try:
+        with TestClient(service.app) as client:
+            response = client.post(
+                "/v1/index",
+                headers={"Authorization": f"Bearer {TOKEN}"},
+                json={"object_prefix": object_prefix, "max_pages": 10},
+            )
+    finally:
+        service.app.dependency_overrides.clear()
+
+    event = json.loads(response.text.splitlines()[-1])
+    assert event["status"] == "failed"
+    assert event["error"] == "PDF exceeds the configured file-size limit"
+    assert parser_calls == []
 
 
 def test_index_rejects_stale_fingerprint_and_oversized_pdf(monkeypatch, tmp_path):

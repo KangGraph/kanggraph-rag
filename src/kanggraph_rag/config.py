@@ -9,6 +9,10 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_CONFIG_NAME = "kanggraph-rag.toml"
+MAX_WORKER_PDF_BYTES = 5 * 1024 * 1024
+MAX_WORKER_PAGES = 10
+MAX_WORKER_CONCURRENT_INDEXES = 1
+MAX_WORKER_PARSE_TIMEOUT_S = 120.0
 
 
 class ConfigError(ValueError):
@@ -83,7 +87,7 @@ class ParserConfig:
     tier: str = "agentic"
     version: str = "latest"
     api_key_env: str = "LLAMA_CLOUD_API_KEY"
-    timeout_s: float = 1800.0
+    timeout_s: float = MAX_WORKER_PARSE_TIMEOUT_S
 
     def api_key(self) -> str:
         key = os.environ.get(self.api_key_env)
@@ -94,9 +98,9 @@ class ParserConfig:
 
 @dataclass(frozen=True)
 class WorkerConfig:
-    max_pdf_bytes: int = 50_000_000
-    max_pages: int = 200
-    max_concurrent_indexes: int = 1
+    max_pdf_bytes: int = MAX_WORKER_PDF_BYTES
+    max_pages: int = MAX_WORKER_PAGES
+    max_concurrent_indexes: int = MAX_WORKER_CONCURRENT_INDEXES
     heartbeat_interval_s: float = 10.0
 
 

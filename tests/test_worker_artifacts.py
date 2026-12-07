@@ -9,9 +9,11 @@ from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
 
 from fakes import FakeObjectStore
+from kanggraph_rag import worker_artifacts
 from kanggraph_rag.types import BBox, Chunk, DocIndex
 from kanggraph_rag.worker_artifacts import (
     MAX_RENDER_PIXELS,
+    MAX_RENDER_SIDE,
     _render_page,
     get_chunk_crop,
     load_index_directory,
@@ -47,16 +49,30 @@ def test_stores_real_bbox_crop_and_page_fallback(tmp_path):
     assert get_chunk_crop(store, prefix, index, page_chunk.id) == store.get(page_key)
 
 
+def test_crop_output_respects_document_pixel_budget(tmp_path, monkeypatch):
+    pdf_path = tmp_path / "source.pdf"
+    _pdf(pdf_path)
+    chunk = Chunk("a" * 12 + "-p1-0", "a" * 12, 1, "text", "text", BBox(72, 72, 200, 150))
+    index = DocIndex("a" * 12, "source.pdf", 1, [chunk], np.zeros((1, 2)), "fake")
+    store = FakeObjectStore()
+    monkeypatch.setattr(worker_artifacts, "MAX_DOCUMENT_CROP_PIXELS", 1)
+
+    with pytest.raises(RuntimeError, match="document crop pixel limit"):
+        store_page_crops(store, "rag/owner/hash/fingerprint/document", pdf_path, index)
+
+    assert not store.objects
+
+
 def test_render_page_caps_pixel_count():
     class Page:
         def __init__(self):
             self.scale = 0.0
 
         def get_width(self):
-            return 10_000
+            return 1_000_000
 
         def get_height(self):
-            return 10_000
+            return 10
 
         def render(self, *, scale):
             self.scale = scale
@@ -65,19 +81,36 @@ def test_render_page_caps_pixel_count():
     page = Page()
     _, size = _render_page(page)
 
-    assert size == (10_000, 10_000)
+    assert size == (1_000_000, 10)
+    assert page.scale * max(size) <= MAX_RENDER_SIDE
     assert page.scale**2 * size[0] * size[1] <= MAX_RENDER_PIXELS
 
 
-def test_render_page_rejects_invalid_dimensions():
+@pytest.mark.parametrize("width", [0, float("inf")])
+def test_render_page_rejects_invalid_dimensions(width):
     class Page:
         def get_width(self):
-            return 0
+            return width
 
         def get_height(self):
             return 100
 
     with pytest.raises(RuntimeError, match="invalid page size"):
+        _render_page(Page())
+
+
+def test_render_page_rejects_rendered_side_above_limit():
+    class Page:
+        def get_width(self):
+            return 100
+
+        def get_height(self):
+            return 100
+
+        def render(self, *, scale):
+            return SimpleNamespace(to_pil=lambda: Image.new("RGB", (MAX_RENDER_SIDE + 1, 1)))
+
+    with pytest.raises(RuntimeError, match="exceeds the render limits"):
         _render_page(Page())
 
 
