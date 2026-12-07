@@ -22,6 +22,10 @@ def test_worker_profile_uses_verified_glm_route_without_changing_eval_defaults()
     assert worker.llm.extra_body == {"thinking": {"type": "enabled", "clear_thinking": False}}
     assert worker.parser.provider == "llamaparse"
     assert worker.parser.api_key_env == "LLAMA_INDEX"
+    assert worker.parser.timeout_s == 120.0
+    assert worker.worker.max_pdf_bytes == 5 * 1024 * 1024
+    assert worker.worker.max_pages == 10
+    assert worker.worker.max_concurrent_indexes == 1
     assert worker.embedding.provider == "fastembed"
     assert worker.embedding.model == "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
     assert worker.embedding.version == "fastembed-0.9.1"

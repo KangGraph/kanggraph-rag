@@ -1,6 +1,7 @@
 import logging
 from types import SimpleNamespace
 
+import llama_cloud
 import pytest
 from llama_cloud.types.parsing_create_response import ParsingCreateResponse
 from llama_cloud.types.parsing_get_response import Job, ParsingGetResponse
@@ -106,6 +107,29 @@ def test_llamaparse_maps_pages_and_deletes_provider_file_and_job(tmp_path):
     assert client.deleted_files == ["file-id"]
     assert client.deleted_jobs == ["job-id"]
     assert "tier=agentic;version=latest" in parser_signature(config)
+
+
+def test_sdk_client_bounds_request_timeout_and_retries(tmp_path, monkeypatch):
+    client = FakeLlamaClient()
+    client_options = {}
+
+    def build_client(**kwargs):
+        client_options.update(kwargs)
+        return client
+
+    monkeypatch.setattr(llama_cloud, "LlamaCloud", build_client)
+    monkeypatch.setenv("LLAMA_TEST_KEY", "test-only-key")
+
+    parse_pdf(
+        make_pdf(tmp_path),
+        ParserConfig(provider="llamaparse", api_key_env="LLAMA_TEST_KEY", timeout_s=30),
+    )
+
+    assert client_options == {
+        "api_key": "test-only-key",
+        "timeout": 10.0,
+        "max_retries": 0,
+    }
 
 
 def test_parse_errors_are_safe_and_provider_artifacts_are_deleted(tmp_path, caplog):

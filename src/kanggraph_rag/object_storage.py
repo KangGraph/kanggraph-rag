@@ -19,10 +19,16 @@ class ObjectStoreError(RuntimeError):
     pass
 
 
+class ObjectTooLarge(ObjectStoreError):
+    pass
+
+
 class ObjectStore(Protocol):
     def size(self, key: str) -> int: ...
 
     def get(self, key: str) -> bytes: ...
+
+    def get_limited(self, key: str, max_bytes: int) -> bytes: ...
 
     def put(self, key: str, data: bytes, *, content_type: str) -> None: ...
 
@@ -36,20 +42,19 @@ class S3ObjectStore:
 
     @classmethod
     def from_env(cls) -> S3ObjectStore:
-        bucket = os.environ.get("RAG_S3_BUCKET") or os.environ.get("BUCKET_NAME")
-        access_key = os.environ.get("RAG_S3_ACCESS_KEY_ID") or os.environ.get("AWS_ACCESS_KEY_ID")
-        secret_key = os.environ.get("RAG_S3_SECRET_ACCESS_KEY") or os.environ.get(
-            "AWS_SECRET_ACCESS_KEY"
-        )
-        if not bucket or not access_key or not secret_key:
-            raise ConfigError("RAG S3 storage is not configured")
+        bucket = os.environ.get("RAG_S3_BUCKET")
+        access_key = os.environ.get("RAG_S3_ACCESS_KEY_ID")
+        secret_key = os.environ.get("RAG_S3_SECRET_ACCESS_KEY")
+        endpoint = os.environ.get("RAG_S3_ENDPOINT_URL")
+        region = os.environ.get("RAG_S3_REGION")
+        if not bucket or not access_key or not secret_key or not endpoint or not region:
+            raise ConfigError("RAG_S3_* storage settings are not fully configured")
         import boto3
 
-        endpoint = os.environ.get("RAG_S3_ENDPOINT_URL") or os.environ.get("AWS_ENDPOINT_URL_S3")
         client = boto3.client(
             "s3",
-            endpoint_url=endpoint or None,
-            region_name=os.environ.get("RAG_S3_REGION") or os.environ.get("AWS_REGION", "auto"),
+            endpoint_url=endpoint,
+            region_name=region,
             aws_access_key_id=access_key,
             aws_secret_access_key=secret_key,
         )
@@ -62,6 +67,27 @@ class S3ObjectStore:
     def get(self, key: str) -> bytes:
         response = self._call(lambda: self._client.get_object(Bucket=self.bucket, Key=key), key)
         return response["Body"].read()
+
+    def get_limited(self, key: str, max_bytes: int) -> bytes:
+        response = self._call(lambda: self._client.get_object(Bucket=self.bucket, Key=key), key)
+        body = response["Body"]
+        try:
+            if response.get("ContentLength", 0) > max_bytes:
+                raise ObjectTooLarge(key)
+            chunks = []
+            total = 0
+            while chunk := body.read(min(64 * 1024, max_bytes - total + 1)):
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ObjectTooLarge(key)
+                chunks.append(chunk)
+            return b"".join(chunks)
+        except ObjectTooLarge:
+            raise
+        except Exception as exc:
+            raise ObjectStoreError("Private object storage is unavailable") from exc
+        finally:
+            body.close()
 
     def put(self, key: str, data: bytes, *, content_type: str) -> None:
         self._call(

@@ -1,4 +1,6 @@
 app = "kanggraph-rag-worker-private"
+# Private endpoint: http://kanggraph-rag-worker-private.flycast (internal port 8080).
+# Assign no public IPs; the index semaphore is process-local, so keep one worker machine.
 
 [build]
   dockerfile = "Dockerfile"

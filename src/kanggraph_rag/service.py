@@ -23,9 +23,24 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
-from .config import Config, ConfigError, PathsConfig, load_config
+from .config import (
+    MAX_WORKER_CONCURRENT_INDEXES,
+    MAX_WORKER_PAGES,
+    MAX_WORKER_PARSE_TIMEOUT_S,
+    MAX_WORKER_PDF_BYTES,
+    Config,
+    ConfigError,
+    PathsConfig,
+    load_config,
+)
 from .indexing.store import load_index
-from .object_storage import ObjectNotFound, ObjectStore, ObjectStoreError, S3ObjectStore
+from .object_storage import (
+    ObjectNotFound,
+    ObjectStore,
+    ObjectStoreError,
+    ObjectTooLarge,
+    S3ObjectStore,
+)
 from .parsing.docling_parser import parser_signature
 from .pipeline import ask, index_pdf
 from .tracker import Tracker
@@ -120,8 +135,12 @@ def get_runtime() -> Config:
         raise HTTPException(status_code=503, detail="Worker configuration is unavailable") from None
     if (
         config.worker.max_pdf_bytes <= 0
+        or config.worker.max_pdf_bytes > MAX_WORKER_PDF_BYTES
         or config.worker.max_pages <= 0
-        or config.worker.max_concurrent_indexes <= 0
+        or config.worker.max_pages > MAX_WORKER_PAGES
+        or config.worker.max_concurrent_indexes != MAX_WORKER_CONCURRENT_INDEXES
+        or config.parser.timeout_s <= 0
+        or config.parser.timeout_s > MAX_WORKER_PARSE_TIMEOUT_S
         or config.worker.heartbeat_interval_s <= 0
     ):
         raise HTTPException(status_code=503, detail="Worker configuration is invalid")
@@ -421,7 +440,9 @@ def _run_index(
         source_path = root / SOURCE_FILENAME
         source_key = f"{object_prefix}/{SOURCE_FILENAME}"
         try:
-            content = store.get(source_key)
+            content = store.get_limited(source_key, config.worker.max_pdf_bytes)
+        except ObjectTooLarge:
+            raise WorkerFailure("PDF exceeds the configured file-size limit") from None
         except ObjectNotFound:
             raise WorkerFailure("Source PDF was not found") from None
         except ObjectStoreError:

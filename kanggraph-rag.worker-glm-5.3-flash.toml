@@ -29,14 +29,14 @@ provider = "llamaparse"
 tier = "agentic"
 version = "latest"
 api_key_env = "LLAMA_INDEX"
-timeout_s = 1800.0
+timeout_s = 120.0
 
 [paths]
 cache_dir = "/tmp/kanggraph-rag-cache"
 runs_dir = "/tmp/kanggraph-rag-runs"
 
 [worker]
-max_pdf_bytes = 50000000
-max_pages = 200
+max_pdf_bytes = 5242880
+max_pages = 10
 max_concurrent_indexes = 1
 heartbeat_interval_s = 10.0
