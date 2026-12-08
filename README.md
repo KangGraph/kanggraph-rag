@@ -21,7 +21,7 @@ uv run --env-file .env kanggraph-rag ask paper.pdf "What does the paper conclude
 ## Evaluation
 
 Dataset loaders, reproducible subsets, scoring, run tracking and the optional backend smoke
-adapter live in [`eval/`](eval/README.md). Scored evaluation calls `index_pdf`/`ask` directly,
+adapter live in `src/kanggraph_rag/eval/`; see the [evaluation guide](eval/README.md). Scored evaluation calls `index_pdf`/`ask` directly,
 using retrieved pages and pipeline telemetry in one evaluator journal. Real-model validation
 and extractor calibration remain pending. The tools share the root uv development environment:
 
@@ -29,7 +29,7 @@ and extractor calibration remain pending. The tools share the root uv developmen
 uv run kg-eval run --config eval/configs/offline-smoke.yaml --run-id fixture-check
 ```
 
-`uv run pytest` includes evaluator tests. The production `--no-dev` install excludes the evaluator.
+`uv run pytest` includes evaluator tests. The production `--no-dev` install excludes evaluation-only dependencies.
 
 ## Python API
 

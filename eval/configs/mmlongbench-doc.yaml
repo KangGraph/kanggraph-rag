@@ -1,6 +1,6 @@
 workspace: ..
 dataset:
-  factory: kg_eval.loaders.mmlongbench_doc:MMLongBenchDocLoader
+  factory: kanggraph_rag.eval.loaders.mmlongbench_doc:MMLongBenchDocLoader
   options:
     revision: d73f0dc0be7e0a2ff6a403d5fe65fcd96461f384
     cache_dir: data/cache/mmlongbench-doc

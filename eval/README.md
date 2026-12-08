@@ -1,6 +1,6 @@
 # KangGraph evaluation foundation
 
-Dataset-independent document QA evaluation in `kanggraph-rag/eval/`, migrated from
+Dataset-independent document QA evaluation in `src/kanggraph_rag/eval/`, migrated from
 backend branch `feature/evaluation-backend-integration` at `49a587a`.
 
 Available: pinned MMLongBench-Doc loader, reproducible proportional subsets, official answer
@@ -21,9 +21,23 @@ uv sync
 uv run kg-eval --help
 ```
 
-The root `uv.lock` covers the evaluator and pipeline. Evaluation dependencies are in the
+The root Python package and `uv.lock` cover the evaluator and pipeline. Evaluation dependencies are in the
 development group and excluded by `uv sync --no-dev` in the production worker.
 All commands below run from the repository root.
+
+```text
+src/kanggraph_rag/eval/  # loaders, metrics, runner, adapters and extraction prompt
+tests/eval/              # evaluator tests alongside other stage tests
+eval/                    # configs, examples, snapshots, docs and ignored local data/runs
+```
+
+There is one `pyproject.toml` and one package; `kg-eval` remains the CLI command.
+Plugin factories now use `kanggraph_rag.eval.*` (update any private YAML configs).
+Existing frozen schema-1 manifests with `kg_eval.*` loader metadata remain readable without
+changing their content hash or sample selection. Fresh manifests use the new module name,
+so their hash differs from the historical snapshot even with the same selected questions.
+Existing run logs remain on disk; changed code/config fingerprints require a new run ID.
+
 
 ## Prepare the real dataset without model inference
 
@@ -73,7 +87,7 @@ Resume checks configuration, manifest, code, and plugin resource fingerprints. A
 - **Latencies** report mean, p50 and p95, with active invocation wall time separate. Checkpointed stage times and retry/backoff times are retained on resume. Time spent offline between invocations is excluded.
 - **Breakdowns** cover evidence type, page scope, and answerability. Counts and recall denominators accompany metrics; evidence groups overlap, so their counts/costs are not additive. Standard page scope uses unique valid pages and does not pretend to reproduce the upstream raw-list scope breakdown.
 
-The official extraction prompt is pinned in `src/kg_eval/resources/extraction_prompt.md`. `OpenAICompatibleExtractor` implements the HTTP contract and is tested with a mock transport, including usage retention on parse failure. It has not made paid calls. An inexpensive extractor must be configured, calibrated, and identified in live reports; no cheap model is silently substituted for the original GPT-4o protocol. Operational errors are scored zero and never treated as successful abstention.
+The official extraction prompt is pinned in `../src/kanggraph_rag/eval/resources/extraction_prompt.md`. `OpenAICompatibleExtractor` implements the HTTP contract and is tested with a mock transport, including usage retention on parse failure. It has not made paid calls. An inexpensive extractor must be configured, calibrated, and identified in live reports; no cheap model is silently substituted for the original GPT-4o protocol. Operational errors are scored zero and never treated as successful abstention.
 
 ## Extend and integrate
 
@@ -163,7 +177,7 @@ Outputs are `runs/backend-check-01/tracker.jsonl` and `result.json`. The result 
 
 **HTTP smoke limitations:** accuracy/F1, retrieval recall and cost remain `null`, with explicit reasons in `metric_availability`. Backend smoke deliberately omits extraction/scoring. Scored evaluation uses the Python runner above. Recall@k requires the ranked pages retrieved before generation, which the API does not expose. Cost requires model usage/provider costs, also absent from the API. Citations cannot substitute for retrieval rankings, and absent usage cannot be reported as zero cost. Internal indexing/retrieval/generation durations are unavailable; client request timing combines these stages with backend and network overhead. See [the Python/HTTP distinction and optional API handoff](docs/metrics-handoff.md).
 
-The one-question integration run refuses an existing run ID and has no resume; inspect its result directly, rather than using the fixture `report` command. Optional adapter settings use `pipeline.factory: kg_eval.pipelines.backend:BackendPipeline` and `pipeline.options`: `base_url_env`, `session_env`, `model_id`, `request_timeout_seconds`, and `answer_timeout_seconds` (default 300 seconds, to allow indexing before stream headers). Without `model_id`, the adapter uses the newly created chat's model. HTTP timeouts bound individual blocking operations; the stream parser additionally checks an elapsed deadline between received chunks. Removed options `poll_seconds` and `indexing_timeout_seconds` now fail configuration validation.
+The one-question integration run refuses an existing run ID and has no resume; inspect its result directly, rather than using the fixture `report` command. Optional adapter settings use `pipeline.factory: kanggraph_rag.eval.pipelines.backend:BackendPipeline` and `pipeline.options`: `base_url_env`, `session_env`, `model_id`, `request_timeout_seconds`, and `answer_timeout_seconds` (default 300 seconds, to allow indexing before stream headers). Without `model_id`, the adapter uses the newly created chat's model. HTTP timeouts bound individual blocking operations; the stream parser additionally checks an elapsed deadline between received chunks. Removed options `poll_seconds` and `indexing_timeout_seconds` now fail configuration validation.
 
 Store only environment variable names, never credentials, in YAML. `--accept-processing` is required for every backend-smoke invocation. The fixture evaluator and its resume behavior remain available through `run`. Verification uses HTTP mocks; a successful real-service smoke has not yet been claimed. Full B/C experiments remain separate.
 

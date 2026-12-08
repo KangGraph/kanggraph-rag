@@ -12,12 +12,6 @@ resolution-markers = [
     "python_full_version < '3.13' and sys_platform == 'darwin'",
 ]
 
-[manifest]
-members = [
-    "kanggraph-eval",
-    "kanggraph-rag",
-]
-
 [[package]]
 name = "accelerate"
 version = "1.16.0"
@@ -977,25 +971,6 @@ wheels = [
 ]
 
 [[package]]
-name = "kanggraph-eval"
-version = "0.1.0"
-source = { editable = "eval" }
-dependencies = [
-    { name = "httpx" },
-    { name = "pydantic" },
-    { name = "pypdf" },
-    { name = "pyyaml" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "httpx", specifier = ">=0.28.1,<1" },
-    { name = "pydantic", specifier = ">=2.12.5,<3" },
-    { name = "pypdf", specifier = ">=6.9.2,<7" },
-    { name = "pyyaml", specifier = ">=6.0.2,<7" },
-]
-
-[[package]]
 name = "kanggraph-rag"
 version = "0.1.0"
 source = { editable = "." }
@@ -1014,8 +989,11 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "docling" },
-    { name = "kanggraph-eval" },
+    { name = "httpx" },
+    { name = "pydantic" },
+    { name = "pypdf" },
     { name = "pytest" },
+    { name = "pyyaml" },
     { name = "reportlab" },
     { name = "ruff" },
     { name = "sentence-transformers" },
@@ -1041,8 +1019,11 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "docling", specifier = ">=2.154.0" },
-    { name = "kanggraph-eval", editable = "eval" },
+    { name = "httpx", specifier = ">=0.28.1,<1" },
+    { name = "pydantic", specifier = ">=2.12.5,<3" },
+    { name = "pypdf", specifier = ">=6.9.2,<7" },
     { name = "pytest", specifier = ">=9.2.0" },
+    { name = "pyyaml", specifier = ">=6.0.2,<7" },
     { name = "reportlab", specifier = ">=4.2.0" },
     { name = "ruff", specifier = ">=0.17.6" },
     { name = "sentence-transformers", specifier = ">=6.3.0" },

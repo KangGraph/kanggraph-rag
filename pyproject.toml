@@ -19,6 +19,7 @@ dependencies = [
 [project.scripts]
 kanggraph-rag = "kanggraph_rag.cli:main"
 kanggraph-rag-worker = "kanggraph_rag.service:serve"
+kg-eval = "kanggraph_rag.eval.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.12.7,<0.13.0"]
@@ -26,7 +27,10 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
-    "kanggraph-eval",
+    "pydantic>=2.12.5,<3",
+    "PyYAML>=6.0.2,<7",
+    "httpx>=0.28.1,<1",
+    "pypdf>=6.9.2,<7",
     "docling>=2.154.0",
     "pytest>=9.2.0",
     "reportlab>=4.2.0",
@@ -37,8 +41,8 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "eval/tests"]
-pythonpath = ["tests", "eval/tests"]
+testpaths = ["tests"]
+pythonpath = ["tests", "tests/eval"]
 addopts = "--import-mode=importlib"
 
 [tool.ruff]
@@ -51,12 +55,8 @@ select = ["E", "F", "I", "UP", "B"]
 
 # CPU-only torch keeps optional local evaluation compatible with machines without CUDA.
 [tool.uv.sources]
-kanggraph-eval = { workspace = true }
 torch = [{ index = "pytorch-cpu" }]
 torchvision = [{ index = "pytorch-cpu" }]
-
-[tool.uv.workspace]
-members = ["eval"]
 
 [[tool.uv.index]]
 name = "pytorch-cpu"

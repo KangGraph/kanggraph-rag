@@ -2,7 +2,7 @@
 
 Diperbarui 8 Desember 2026. Acuan: `kanggraph-rag` main `dfc1060` dan backend main
 `5f11e9c`. KAN-6 masih menjadi fondasi API Python, tetapi kontrak HTTP sudah berubah
-melalui PR #2-#4. Evaluator sekarang berada di `kanggraph-rag/eval/`.
+melalui PR #2-#4. Evaluator sekarang berada di `kanggraph-rag/src/kanggraph_rag/eval/`.
 
 ## Jalur yang dipakai evaluator
 
@@ -59,7 +59,7 @@ sitasi satu halaman, cache hit, dan kegagalan setelah call berbayar.
 
 ## Pesan untuk tim
 
-> Evaluator dipindah ke kanggraph-rag/eval dan memakai index_pdf/ask langsung. Retrieved
+> Evaluator dipindah ke kanggraph-rag/src/kanggraph_rag/eval dan memakai index_pdf/ask langsung. Retrieved
 > pages dan usage bisa dibaca dari API Python/tracker, jadi perubahan telemetry backend
 > bukan blocker jalur evaluasi ini. HTTP chat tetap belum mengekspos ranking dan usage;
 > itu baru perlu dikerjakan jika kita ingin evaluasi end-to-end melalui aplikasi. Kita

@@ -2,7 +2,7 @@
 workspace: ..
 strategy: vector
 dataset:
-  factory: kg_eval.loaders.mmlongbench_doc:MMLongBenchDocLoader
+  factory: kanggraph_rag.eval.loaders.mmlongbench_doc:MMLongBenchDocLoader
   options:
     revision: d73f0dc0be7e0a2ff6a403d5fe65fcd96461f384
     cache_dir: data/cache/mmlongbench-doc
@@ -12,12 +12,12 @@ sampling:
   seed: 42
   tolerance_fraction: 0.02
 pipeline:
-  factory: kg_eval.pipelines.rag:RagPipeline
+  factory: kanggraph_rag.eval.pipelines.rag:RagPipeline
   options:
     rag_config_path: configs/rag-eval.toml
     context_max_chars: 12000
 extractor:
-  factory: kg_eval.extraction:OpenAICompatibleExtractor
+  factory: kanggraph_rag.eval.extraction:OpenAICompatibleExtractor
   options:
     provider: evaluation-extractor
     model: REPLACE_WITH_APPROVED_CHEAP_MODEL_ID

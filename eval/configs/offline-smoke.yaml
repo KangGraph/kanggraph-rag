@@ -1,7 +1,7 @@
 workspace: ..
 strategy: fixture
 dataset:
-  factory: kg_eval.loaders.canonical:CanonicalLoader
+  factory: kanggraph_rag.eval.loaders.canonical:CanonicalLoader
   options:
     source_path: examples/dataset.json
 manifest_dir: data/manifests/offline-smoke
@@ -9,11 +9,11 @@ sampling:
   size: 8
   seed: 42
 pipeline:
-  factory: kg_eval.pipelines.fixture:FixturePipeline
+  factory: kanggraph_rag.eval.pipelines.fixture:FixturePipeline
   options:
     responses_path: examples/responses.json
 extractor:
-  factory: kg_eval.extraction:FixtureExtractor
+  factory: kanggraph_rag.eval.extraction:FixtureExtractor
 recall_k: [1, 3, 5, 10]
 run:
   mode: fixture

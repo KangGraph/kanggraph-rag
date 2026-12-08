@@ -1,7 +1,21 @@
+# Package layout update
+
+Evaluator code now lives in `src/kanggraph_rag/eval/`, and tests in `tests/eval/`.
+Top-level `eval/` retains experiment files. The separate workspace package and Docker
+workspace-manifest copy have been removed. Production still includes package source, but
+omits evaluation-only dependencies with `--no-dev`. The `kg-eval` command is unchanged.
+The verification history below records earlier layouts; current factory imports use
+`kanggraph_rag.eval.*`. Existing manifests retain their historical hash and loader metadata.
+
+Layout verification: 203 tests pass, Ruff lint/format pass, and the wheel contains the
+extraction prompt. The CLI prepare/run/resume/report checks pass in the new layout;
+the existing 200-question manifest hash is unchanged, and the fixture still has eight
+unique results after resume. No paid model calls were made.
+
 # Verifikasi evaluator setelah migrasi
 
 Pembaruan 8 Desember 2026: kode berada di `kanggraph-rag/eval/`, branch
-`feature/evaluation-harness`, berbasis RAG main `dfc1060`. Paket `kg_eval` dan snapshot
+`feature/evaluation-harness`, berbasis RAG main `dfc1060`. Paket `kanggraph_rag.eval` dan snapshot
 200 pertanyaan dipertahankan. Root `uv.lock` dipakai bersama; dependencies runtime worker
 dipertahankan, dan evaluator tidak dipasang pada `--no-dev`.
 
@@ -96,9 +110,9 @@ Untuk mereproduksi di checkout baru, jalankan perintah `prepare` pada README. Lo
 Perintah smoke yang dijalankan:
 
 ```powershell
-.\.venv\Scripts\python -m kg_eval run --config configs/offline-smoke.yaml --run-id offline-final
-.\.venv\Scripts\python -m kg_eval run --config configs/offline-smoke.yaml --resume offline-final
-.\.venv\Scripts\python -m kg_eval report --run runs/offline-final
+.\.venv\Scripts\python -m kanggraph_rag.eval run --config configs/offline-smoke.yaml --run-id offline-final
+.\.venv\Scripts\python -m kanggraph_rag.eval run --config configs/offline-smoke.yaml --resume offline-final
+.\.venv\Scripts\python -m kanggraph_rag.eval report --run runs/offline-final
 ```
 
 Ketiganya berhasil. Hasil tetap **8 pertanyaan unik, 0 kegagalan operasional** setelah resume. Respons sintetis sengaja mencakup jawaban salah dan retrieval tidak lengkap. Laporan memuat accuracy/F1, recall@1/3/5/10, latensi dan breakdown; biaya ditandai `synthetic` dengan total `null`.

@@ -1,0 +1,72 @@
+import pytest
+
+from kanggraph_rag.eval.metrics import costs, page_recall, usage_cost
+from kanggraph_rag.eval.schemas import Page, Usage
+
+
+def test_recall_uses_unique_pages_and_document_identity(dataset):
+    sample = dataset.samples[2]
+    ranking = [
+        Page(document_id="other", page_number=1),
+        Page(document_id="demo", page_number=1),
+        Page(document_id="demo", page_number=1),
+        Page(document_id="demo", page_number=3),
+    ]
+    values, reason = page_recall(sample, ranking, [1, 2, 3, 10])
+    assert values == {"1": 0, "2": 0.5, "3": 1, "10": 1}
+    assert reason is None
+
+
+def test_missing_unsupported_empty_and_failure_are_distinct(dataset):
+    sample = dataset.samples[0]
+    assert page_recall(sample, [], [1])[0]["1"] == 0
+    assert page_recall(sample, None, [1])[1] == "unsupported"
+    assert page_recall(sample, None, [1], pipeline_failed=True)[0]["1"] == 0
+    assert page_recall(dataset.samples[6], [], [1])[1] == "unanswerable"
+    invalid = sample.model_copy(update={"evidence_status": "invalid"})
+    assert page_recall(invalid, sample.gold_pages, [1])[0]["1"] is None
+
+
+def test_cost_handles_cache_and_reasoning_without_double_counting():
+    usage = Usage(
+        call_id="one",
+        stage="generation",
+        provider="p",
+        model="m",
+        input_tokens=1000,
+        cached_input_tokens=200,
+        output_tokens=400,
+        reasoning_tokens=300,
+    )
+    pricing = {
+        "p/m": {
+            "as_of": "2026-12-01",
+            "input_per_million": 1,
+            "cached_input_per_million": 0.5,
+            "output_per_million": 2,
+        }
+    }
+    assert usage_cost(usage, pricing) == pytest.approx(0.0017)
+    assert usage_cost(usage, {}) is None
+    usage.cost_usd = 0.003
+    assert usage_cost(usage, pricing) == 0.003
+
+
+def test_retry_costs_sum_but_duplicate_events_do_not():
+    def event(call_id, cost):
+        return {
+            "event": "generation_done",
+            "data": {
+                "usage": [
+                    Usage(
+                        call_id=call_id, stage="generation", provider="p", model="m", cost_usd=cost
+                    ).model_dump()
+                ]
+            },
+        }
+
+    result = costs([event("a", 0.1), event("a", 0.1), event("b", 0.2)], {}, "live")
+    assert result["total_cost_usd"] == pytest.approx(0.3)
+    assert costs([], {}, "fixture")["total_cost_usd"] is None
+    unknown = {"event": "attempt_outcome_unknown", "data": {}}
+    assert costs([event("a", 0.1), unknown], {}, "live")["status"] == "incomplete"

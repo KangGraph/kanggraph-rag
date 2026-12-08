@@ -9,7 +9,7 @@ Instantiate the class given by `dataset.factory` with `(options: dict, root: pat
 - `load() -> Dataset`: return the entire metadata population, stable unique sample IDs, and document references.
 - `materialize(document_ids: list[str]) -> Dataset`: obtain/verify the specified PDFs and return the updated population with checksum/page counts and revised evidence validation. Preserve previously materialized documents across calls.
 
-The public Pydantic schemas live in `kg_eval.schemas`. Source adapters map to five evidence labels (`text`, `table`, `chart`, `image`, `layout`); an empty list explicitly means unknown. Multiple labels are allowed. Answer kinds are `integer`, `float`, `string`, `list`, and `unanswerable`. For unanswerable samples the reference sentinel is exactly `Not answerable`; absence of gold pages alone does not imply abstention.
+The public Pydantic schemas live in `kanggraph_rag.eval.schemas`. Source adapters map to five evidence labels (`text`, `table`, `chart`, `image`, `layout`); an empty list explicitly means unknown. Multiple labels are allowed. Answer kinds are `integer`, `float`, `string`, `list`, and `unanswerable`. For unanswerable samples the reference sentinel is exactly `Not answerable`; absence of gold pages alone does not imply abstention.
 
 Use source-native IDs, or a stable source-row identifier plus a content hash and revision. A list answer is one structured answer, not a collection of alternative references. Missing or corrupt page labels must be reported in `evidence_status` and `validation_issues`; do not silently shrink an invalid gold set to make recall easier.
 
@@ -17,7 +17,7 @@ All PDF paths are relative to the configured workspace. Gold pages use physical 
 
 ## Pipeline adapter
 
-Instantiate the class given by `pipeline.factory` with `(options, root)`. Implement the `Pipeline` protocol in `kg_eval.pipelines.protocol`:
+Instantiate the class given by `pipeline.factory` with `(options, root)`. Implement the `Pipeline` protocol in `kanggraph_rag.eval.pipelines.protocol`:
 
 - `mode`: `fixture` or `live`; it must agree with the runner and extractor. Live requires a benchmark-mode dataset.
 - `supports_retrieval`: whether ranked page retrieval is implemented.
