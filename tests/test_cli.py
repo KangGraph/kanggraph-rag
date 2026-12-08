@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -6,7 +7,7 @@ import pytest
 from kanggraph_rag import cli
 from kanggraph_rag.cli import build_parser, main
 from kanggraph_rag.config import ConfigError
-from kanggraph_rag.types import AskResult
+from kanggraph_rag.types import AskResult, DocumentInventory, InventoryPage
 
 
 def test_ask_parses_pdf_question_and_flags():
@@ -22,6 +23,30 @@ def test_ask_parses_pdf_question_and_flags():
 def test_a_command_is_required():
     with pytest.raises(SystemExit):
         build_parser().parse_args([])
+
+
+def test_assets_command_parses_owner_and_prints_the_inventory(monkeypatch, tmp_path, capsys):
+    monkeypatch.chdir(tmp_path)
+    inventory = DocumentInventory(
+        doc_id="a" * 12,
+        sha256="a" * 64,
+        filename="paper.pdf",
+        num_pages=1,
+        parser_identity="parser-v1",
+        expires_at=datetime.now(UTC) + timedelta(hours=24),
+        pages=[InventoryPage(page_number=1)],
+    )
+
+    def process(pdf, user_id, config, *, tracker):
+        assert (pdf, user_id) == ("paper.pdf", "user-a")
+        return inventory
+
+    monkeypatch.setattr(cli, "process_document", process)
+
+    assert main(["assets", "paper.pdf", "--user-id", "user-a"]) == 0
+    out, err = capsys.readouterr()
+    assert json.loads(out)["sha256"] == "a" * 64
+    assert "Run log:" in err
 
 
 @pytest.fixture

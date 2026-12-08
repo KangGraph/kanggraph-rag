@@ -1,4 +1,4 @@
-"""KangGraph document-QA pipeline and experiment harness (KAN-6)."""
+"""KangGraph document-QA pipeline and experiment harness."""
 
 from .types import NOT_ANSWERABLE, AskResult, BBox, Chunk, RetrievedChunk, ranked_pages
 

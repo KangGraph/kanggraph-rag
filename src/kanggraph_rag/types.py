@@ -1,4 +1,4 @@
-"""Result contract shared by the CLI, the experiment harness (KAN-11) and later configs (B, C).
+"""Result contract shared by the CLI, the experiment harness and later configs (B, C).
 
 Conventions every consumer can rely on:
 
@@ -14,9 +14,11 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
-from typing import Any, Protocol
+from datetime import datetime
+from typing import Any, Literal, Protocol
 
 import numpy as np
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 NOT_ANSWERABLE = "Not answerable"
 """Literal answer for questions the document cannot answer (MMLongBench-Doc has these)."""
@@ -40,7 +42,7 @@ class Chunk:
     id: str
     doc_id: str
     page: int
-    kind: str  # "text" | "table" | "figure"; a figure has no text until KAN-25 captions it
+    kind: str  # "text" | "table" | "figure"; a figure has no text until captioned
     text: str
     bbox: BBox | None = None
     page_width: float | None = None
@@ -115,6 +117,122 @@ class ParsedDocument:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ParsedDocument:
         return cls(**{**data, "chunks": [Chunk.from_dict(c) for c in data["chunks"]]})
+
+
+class InventoryBBox(BaseModel):
+    """Top-left-origin coordinates in PDF points."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+
+    @model_validator(mode="after")
+    def validate_bounds(self) -> InventoryBBox:
+        values = (self.x0, self.y0, self.x1, self.y1)
+        invalid = not all(np.isfinite(value) for value in values)
+        invalid |= self.x0 >= self.x1 or self.y0 >= self.y1
+        if invalid:
+            raise ValueError("bbox must contain finite, positive PDF-point bounds")
+        return self
+
+
+class InventoryTextBlock(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: str
+    text: str
+    bbox: InventoryBBox | None = None
+
+
+class InventoryPage(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    page_number: int = Field(ge=1)
+    width_points: float | None = Field(default=None, gt=0)
+    height_points: float | None = Field(default=None, gt=0)
+    markdown: str = ""
+    blocks: list[InventoryTextBlock] = Field(default_factory=list)
+
+
+class InventorySection(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    title: str
+    level: int = Field(ge=1)
+    page_number: int = Field(ge=1)
+    bbox: InventoryBBox | None = None
+    content: str = ""
+
+
+class StructuredTable(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    rows: list[list[str | int | float | None]] = Field(default_factory=list)
+    csv: str | None = None
+    html: str | None = None
+    markdown: str | None = None
+
+
+class DocumentAsset(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    asset_id: str = Field(pattern=r"^asset-[0-9]{4,}$")
+    type: Literal["figure", "image", "chart", "diagram", "table"]
+    page_number: int = Field(ge=1)
+    bbox: InventoryBBox | None = None
+    caption: str | None = None
+    source_caption: str | None = None
+    table: StructuredTable | None = None
+    object_key: str | None = None
+    content_type: str | None = None
+    image_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    image_size_bytes: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def validate_table_content(self) -> DocumentAsset:
+        if (self.type == "table") != (self.table is not None):
+            raise ValueError("table assets must contain structured table content only")
+        if self.table is not None and not (
+            self.table.rows or self.table.csv or self.table.html or self.table.markdown
+        ):
+            raise ValueError("table assets must preserve structured content")
+        if self.image_sha256 is not None and self.object_key is None:
+            raise ValueError("stored image digests require an object key")
+        return self
+
+
+class DocumentInventory(BaseModel):
+    """Parser-independent document structure and the shared multimodal asset inventory."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: int = Field(default=1, ge=1)
+    doc_id: str
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    filename: str
+    num_pages: int = Field(ge=1)
+    parser_identity: str
+    expires_at: datetime
+    pages: list[InventoryPage]
+    sections: list[InventorySection] = Field(default_factory=list)
+    assets: list[DocumentAsset] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_page_references(self) -> DocumentInventory:
+        if self.expires_at.tzinfo is None or self.expires_at.utcoffset() is None:
+            raise ValueError("inventory expiry must include a timezone")
+        if [page.page_number for page in self.pages] != list(range(1, self.num_pages + 1)):
+            raise ValueError("inventory pages must be contiguous and 1-based")
+        if any(asset.page_number > self.num_pages for asset in self.assets) or any(
+            section.page_number > self.num_pages for section in self.sections
+        ):
+            raise ValueError("inventory content references a page outside the document")
+        if len({asset.asset_id for asset in self.assets}) != len(self.assets):
+            raise ValueError("asset identifiers must be unique")
+        return self
 
 
 @dataclass

@@ -1,12 +1,14 @@
-"""Configuration. Provider and model live in a TOML file, never in code (KAN-5, KAN-6)."""
+"""Configuration. Provider and model live in a TOML file, never in code."""
 
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 DEFAULT_CONFIG_NAME = "kanggraph-rag.toml"
 MAX_WORKER_PDF_BYTES = 5 * 1024 * 1024
@@ -101,6 +103,51 @@ class ParserConfig:
 
 
 @dataclass(frozen=True)
+class AssetCaptionConfig:
+    extra_body: dict[str, Any] = field(default_factory=lambda: {"thinking": {"type": "disabled"}})
+
+
+@dataclass(frozen=True)
+class AssetStorageConfig:
+    endpoint_url_env: str = "RAG_ASSET_S3_ENDPOINT_URL"
+    bucket_env: str = "RAG_ASSET_S3_BUCKET"
+    access_key_env: str = "RAG_ASSET_S3_ACCESS_KEY_ID"
+    secret_key_env: str = "RAG_ASSET_S3_SECRET_ACCESS_KEY"
+    region_env: str = "RAG_ASSET_S3_REGION"
+
+    def settings(self) -> tuple[str, str, str, str, str]:
+        names = (
+            self.endpoint_url_env,
+            self.bucket_env,
+            self.access_key_env,
+            self.secret_key_env,
+            self.region_env,
+        )
+        values = tuple(os.environ.get(name, "") for name in names)
+        if not all(values):
+            missing = [name for name, value in zip(names, values, strict=True) if not value]
+            raise ConfigError(
+                f"Asset storage environment variable(s) not set: {', '.join(missing)}"
+            )
+        endpoint, bucket, access_key, secret_key, region = values
+        parsed = urlsplit(endpoint)
+        if (
+            parsed.scheme not in {"https", "http"}
+            or not parsed.hostname
+            or parsed.query
+            or parsed.fragment
+            or parsed.username
+            or parsed.password
+        ):
+            raise ConfigError("Asset storage endpoint URL is invalid")
+        if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+            raise ConfigError("Asset storage requires HTTPS except for local endpoints")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", bucket):
+            raise ConfigError("Asset storage bucket name is invalid")
+        return endpoint, bucket, access_key, secret_key, region
+
+
+@dataclass(frozen=True)
 class WorkerConfig:
     max_pdf_bytes: int = MAX_WORKER_PDF_BYTES
     max_pages: int = MAX_WORKER_PAGES
@@ -121,6 +168,8 @@ class Config:
     parser: ParserConfig = field(default_factory=ParserConfig)
     paths: PathsConfig = field(default_factory=PathsConfig)
     worker: WorkerConfig = field(default_factory=WorkerConfig)
+    asset_caption: AssetCaptionConfig = field(default_factory=AssetCaptionConfig)
+    asset_storage: AssetStorageConfig = field(default_factory=AssetStorageConfig)
 
 
 def _build(cls: type, data: dict[str, Any], section: str):
@@ -132,7 +181,17 @@ def _build(cls: type, data: dict[str, Any], section: str):
 
 def parse_config(data: dict[str, Any]) -> Config:
     data = dict(data)
-    sections = {"llm", "embedding", "retrieval", "chunking", "parser", "paths", "worker"}
+    sections = {
+        "llm",
+        "embedding",
+        "retrieval",
+        "chunking",
+        "parser",
+        "paths",
+        "worker",
+        "asset_caption",
+        "asset_storage",
+    }
     unknown = set(data) - sections
     if unknown:
         raise ConfigError(f"Unknown section(s): {', '.join(sorted(unknown))}")
@@ -149,6 +208,12 @@ def parse_config(data: dict[str, Any]) -> Config:
         parser=_build(ParserConfig, dict(data.get("parser", {})), "parser"),
         paths=_build(PathsConfig, dict(data.get("paths", {})), "paths"),
         worker=_build(WorkerConfig, dict(data.get("worker", {})), "worker"),
+        asset_caption=_build(
+            AssetCaptionConfig, dict(data.get("asset_caption", {})), "asset_caption"
+        ),
+        asset_storage=_build(
+            AssetStorageConfig, dict(data.get("asset_storage", {})), "asset_storage"
+        ),
     )
 
 
