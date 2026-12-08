@@ -1,0 +1,38 @@
+# Run from the repository root. Configure models/credentials before using live mode.
+workspace: ..
+strategy: vector
+dataset:
+  factory: kg_eval.loaders.mmlongbench_doc:MMLongBenchDocLoader
+  options:
+    revision: d73f0dc0be7e0a2ff6a403d5fe65fcd96461f384
+    cache_dir: data/cache/mmlongbench-doc
+manifest_dir: data/manifests/mmlongbench-doc-200
+sampling:
+  size: 200
+  seed: 42
+  tolerance_fraction: 0.02
+pipeline:
+  factory: kg_eval.pipelines.rag:RagPipeline
+  options:
+    rag_config_path: configs/rag-eval.toml
+    context_max_chars: 12000
+extractor:
+  factory: kg_eval.extraction:OpenAICompatibleExtractor
+  options:
+    provider: evaluation-extractor
+    model: REPLACE_WITH_APPROVED_CHEAP_MODEL_ID
+    base_url_env: KG_EVAL_EXTRACTOR_URL
+    api_key_env: KG_EVAL_EXTRACTOR_KEY
+    request_parameters:
+      temperature: 0
+      max_tokens: 256
+recall_k: [1, 3, 5, 10]
+run:
+  mode: live
+  output_dir: runs
+  # First two questions of the frozen subset; the report is intentionally partial.
+  max_questions: 2
+  max_attempts_per_stage: 1
+# Set dated per-million rates for evaluation-extractor/<actual response model>.
+# Unknown prices remain null/incomplete; do not put credentials in this file.
+pricing: {}

@@ -1,0 +1,39 @@
+# Evaluation baseline copied from kanggraph-rag.example.toml at dfc1060.
+# Paths are relative to eval/ (the evaluation workspace). Do not put API keys here.
+
+[llm]
+base_url = "https://kiyararouter.web.id/v1"
+model = "deepseek-ai/deepseek-v4.1-flash"
+api_key_env = "AI_API_KEY"   # name of the environment variable that holds the key
+temperature = 0.0
+max_output_tokens = 1024
+timeout_s = 120.0
+# Provider-specific passthrough. This switches thinking off for the default router and model
+# (measured: 17-39 reasoning tokens per call without it, 0 with it). When you change base_url
+# or model, set it to {} or the right switch, and check reasoning_tokens in the run log.
+extra_body = { thinking = { type = "disabled" } }
+
+# USD per 1M tokens. Leave unset while unknown: cost is then logged as null, not 0.
+# [llm.pricing]
+# input = 0.0
+# output = 0.0
+# cached_input = 0.0
+
+[embedding]
+model = "BAAI/bge-m3"
+device = "cpu"
+batch_size = 8
+max_seq_length = 1024   # longer chunks are truncated for embedding only, never for answers
+
+[retrieval]
+top_k = 5
+
+[chunking]
+max_chars = 1200   # consecutive same-page text items are merged up to this size
+
+[parser]
+ocr = false
+
+[paths]
+cache_dir = ".cache"
+runs_dir = "runs"
