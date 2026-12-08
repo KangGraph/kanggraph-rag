@@ -1,0 +1,124 @@
+{
+  "status": "passed",
+  "tool": {
+    "name": "Neon CLI",
+    "version": "9.9.6",
+    "auth_mode": "Neon CLI account session; not an S3 SDK credential test"
+  },
+  "target": {
+    "project_name": "kanggraph-rag-prod-sg",
+    "project_id": "dark-surf-44257809",
+    "region": "aws-ap-southeast-1",
+    "branch_name": "main",
+    "branch_id": "br-small-shadow-bibk63rq",
+    "bucket_name": "kanggraph-rag-documents",
+    "bucket_access": "private"
+  },
+  "safety": {
+    "authorization_basis": "Coordinator-provided provisioning and handoff record identifies this private bucket as a dedicated, not-yet-connected RAG target.",
+    "source_review": "No exact bucket-name reference found in checked-out application source; production environment values were not inspected.",
+    "objects_listed": false,
+    "existing_objects_read": false,
+    "credentials_created_or_changed": false,
+    "secrets_read_or_recorded": false,
+    "synthetic_object_deleted": false
+  },
+  "credential_metadata": {
+    "branch_scoped_credentials_before": {
+      "count": 2,
+      "scope_sets": [
+        ["ai_gateway:invoke"],
+        ["storage:read", "storage:write"]
+      ]
+    },
+    "branch_scoped_credentials_after": {
+      "count": 2,
+      "scope_sets": [
+        ["ai_gateway:invoke"],
+        ["storage:read", "storage:write"]
+      ]
+    },
+    "documented_scope": {
+      "storage:read": "GetObject, HeadObject, ListObjects, and ListBuckets",
+      "storage:write": "All read operations plus PutObject and DeleteObject",
+      "branch_anchor": "The credential works on its anchor branch and descendants, not sibling branches"
+    },
+    "test_classification": "The successful round trip used Neon CLI account-authenticated object commands. The existing scoped credential metadata was not used or revealed; this does not establish an S3 client test with branch-scoped credentials."
+  },
+  "round_trip": {
+    "operation_count": {
+      "put": 1,
+      "get": 1,
+      "list": 0,
+      "delete": 0
+    },
+    "synthetic_user_id": "kan30-synthetic-b31e2cbb72144e8aa9d98f3555434e66",
+    "object_key": "docs/kan30-synthetic-b31e2cbb72144e8aa9d98f3555434e66/2693ea0f08a0543f5e6e13cb25c3832890dc4598e258fdc90d56a8bb5a1f2291/probe.txt",
+    "content_type": "text/plain",
+    "bytes_written": 42,
+    "bytes_read": 42,
+    "source_sha256": "2693ea0f08a0543f5e6e13cb25c3832890dc4598e258fdc90d56a8bb5a1f2291",
+    "readback_sha256": "2693ea0f08a0543f5e6e13cb25c3832890dc4598e258fdc90d56a8bb5a1f2291",
+    "byte_for_byte_match": true,
+    "put_exit_code": 0,
+    "get_exit_code": 0,
+    "put_wall_ms": 6511.692,
+    "get_wall_ms": 2339.435,
+    "object_retained": true
+  },
+  "limits": {
+    "documented": {
+      "single_request_object_size_max": "5 GiB",
+      "multipart_object_size_max": "10 GiB",
+      "free_plan_storage": "5 GB per project",
+      "rate": "Heavy use may be throttled with 503 SlowDown; no numeric threshold stated in the cited docs",
+      "timeout": "No numeric Object Storage request timeout found in the cited docs",
+      "unsupported_s3_operations": [
+        "ACL or bucket/object policy writes",
+        "Bucket notification configuration",
+        "Server-side logging configuration",
+        "Encryption configuration",
+        "Cross-region replication",
+        "Static website hosting",
+        "Transfer acceleration",
+        "S3 Select",
+        "Glacier restore",
+        "BitTorrent object retrieval"
+      ]
+    },
+    "configured": {
+      "object_bytes": 42,
+      "requests": "One put and one get; no rate or timeout option set",
+      "cli_timeout": "No explicit timeout set; internal CLI timeout not inspected"
+    },
+    "observed": {
+      "object_bytes": 42,
+      "put_ms": 6511.692,
+      "get_ms": 2339.435,
+      "rate_tested": false,
+      "timeout_tested": false
+    }
+  },
+  "sources": [
+    {
+      "title": "Neon Object Storage is generally available",
+      "url": "https://neon.com/blog/building-neon-object-storage"
+    },
+    {
+      "title": "Neon CLI bucket/object commands",
+      "url": "https://neon.com/docs/cli/buckets"
+    },
+    {
+      "title": "Scoped credential scopes and branch anchors",
+      "url": "https://neon.com/docs/storage/authentication"
+    },
+    {
+      "title": "Object Storage size, storage, and throttling limits",
+      "url": "https://neon.com/docs/storage/overview#limits"
+    },
+    {
+      "title": "S3 compatibility and unsupported operations",
+      "url": "https://neon.com/docs/storage/s3-compatibility#known-limitations"
+    }
+  ]
+}

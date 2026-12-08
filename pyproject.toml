@@ -27,6 +27,7 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "docling>=2.154.0",
+    "pyoxigraph==0.5.13",
     "pytest>=9.2.0",
     "reportlab>=4.2.0",
     "ruff>=0.17.6",

@@ -1,0 +1,77 @@
+{
+  "status": "passed",
+  "profile": "kanggraph-rag.worker-glm-5.3-flash.toml",
+  "router_base_url": "https://kiyararouter.web.id/v1",
+  "requested_model": "z-ai/glm-5.3-flash",
+  "configured_timeout_seconds": 120.0,
+  "configured_max_output_tokens": 2048,
+  "openai_sdk_version": "3.60.0",
+  "openai_sdk_max_retries": 2,
+  "application_completion_calls": 2,
+  "requests": {
+    "image": {
+      "status": "passed",
+      "response_model": "zai/glm-5.3-flash",
+      "latency_seconds": 27.7452,
+      "response_text": "orange",
+      "usage": {
+        "completion_tokens": 115,
+        "prompt_tokens": 134,
+        "total_tokens": 249
+      },
+      "image_content_verified": true,
+      "requested_input": "one synthetic raster image with one orange circle",
+      "image_png_bytes": 1324,
+      "image_data_uri_bytes": 1790
+    },
+    "json_mode": {
+      "status": "passed",
+      "response_model": "cb/glm-5.3-flash",
+      "latency_seconds": 4.7343,
+      "response_text": "{\"marker\": \"KAN30-SYNTHETIC\", \"count\": 3}",
+      "usage": {
+        "completion_tokens": 24,
+        "prompt_tokens": 55,
+        "total_tokens": 138
+      },
+      "local_json_validation": {
+        "valid": true,
+        "parsed_value": {
+          "marker": "KAN30-SYNTHETIC",
+          "count": 3
+        }
+      },
+      "response_format": {
+        "type": "json_object"
+      },
+      "schema_mode": "unknown: not requested from the worker router"
+    }
+  },
+  "limits": {
+    "documented": {
+      "request_size": "No official numeric limit verified for this configured router/model",
+      "rate": "No numeric limit verified; no load test performed",
+      "timeout": "No provider timeout limit verified"
+    },
+    "configured": {
+      "request_timeout_seconds": 120.0,
+      "max_output_tokens": 2048,
+      "sdk_max_retries": 2
+    },
+    "observed": {
+      "image_png_bytes": 1324,
+      "image_data_uri_bytes": 1790,
+      "application_completion_calls": 2,
+      "http_attempt_count": "not exposed by the router",
+      "rate_tested": false
+    }
+  },
+  "sources": {
+    "zai_chat_completion": "https://docs.z.ai/api-reference/llm/chat-completion"
+  },
+  "notes": {
+    "routing": "Both requests used the checked-in router/model; internal router selection is opaque. Exact response model IDs are recorded per request.",
+    "json_mode": "response_format=json_object was explicitly passed and locally validated; Z.AI docs list GLM-5.3-Flash as supporting it",
+    "json_schema": "not requested; official Z.AI chat docs list only text/json_object response_format types, and router passthrough was not established"
+  }
+}
