@@ -26,6 +26,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "kanggraph-eval",
     "docling>=2.154.0",
     "pytest>=9.2.0",
     "reportlab>=4.2.0",
@@ -36,7 +37,9 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "eval/tests"]
+pythonpath = ["tests", "eval/tests"]
+addopts = "--import-mode=importlib"
 
 [tool.ruff]
 line-length = 100
@@ -48,8 +51,12 @@ select = ["E", "F", "I", "UP", "B"]
 
 # CPU-only torch keeps optional local evaluation compatible with machines without CUDA.
 [tool.uv.sources]
+kanggraph-eval = { workspace = true }
 torch = [{ index = "pytorch-cpu" }]
 torchvision = [{ index = "pytorch-cpu" }]
+
+[tool.uv.workspace]
+members = ["eval"]
 
 [[tool.uv.index]]
 name = "pytorch-cpu"

@@ -1,0 +1,205 @@
+{
+  "dataset_id": "synthetic-demo",
+  "revision": "v1",
+  "source_sha256": "filled-by-loader",
+  "mode": "fixture",
+  "samples": [
+    {
+      "sample_id": "demo-0",
+      "dataset_id": "synthetic-demo",
+      "dataset_revision": "v1",
+      "source_row_id": "0",
+      "document_ids": [
+        "demo"
+      ],
+      "question": "Synthetic contract example 0; this is not a PDF comprehension task.",
+      "reference_answer": "8",
+      "answer_kind": "integer",
+      "is_unanswerable": false,
+      "gold_pages": [
+        {
+          "document_id": "demo",
+          "page_number": 1
+        }
+      ],
+      "evidence_types": [
+        "text"
+      ],
+      "evidence_status": "valid",
+      "page_scope": "single"
+    },
+    {
+      "sample_id": "demo-1",
+      "dataset_id": "synthetic-demo",
+      "dataset_revision": "v1",
+      "source_row_id": "1",
+      "document_ids": [
+        "demo"
+      ],
+      "question": "Synthetic contract example 1; this is not a PDF comprehension task.",
+      "reference_answer": "12.5%",
+      "answer_kind": "float",
+      "is_unanswerable": false,
+      "gold_pages": [
+        {
+          "document_id": "demo",
+          "page_number": 2
+        }
+      ],
+      "evidence_types": [
+        "table"
+      ],
+      "evidence_status": "valid",
+      "page_scope": "single"
+    },
+    {
+      "sample_id": "demo-2",
+      "dataset_id": "synthetic-demo",
+      "dataset_revision": "v1",
+      "source_row_id": "2",
+      "document_ids": [
+        "demo"
+      ],
+      "question": "Synthetic contract example 2; this is not a PDF comprehension task.",
+      "reference_answer": "Revenue",
+      "answer_kind": "string",
+      "is_unanswerable": false,
+      "gold_pages": [
+        {
+          "document_id": "demo",
+          "page_number": 1
+        },
+        {
+          "document_id": "demo",
+          "page_number": 3
+        }
+      ],
+      "evidence_types": [
+        "chart"
+      ],
+      "evidence_status": "valid",
+      "page_scope": "cross"
+    },
+    {
+      "sample_id": "demo-3",
+      "dataset_id": "synthetic-demo",
+      "dataset_revision": "v1",
+      "source_row_id": "3",
+      "document_ids": [
+        "demo"
+      ],
+      "question": "Synthetic contract example 3; this is not a PDF comprehension task.",
+      "reference_answer": [
+        "blue",
+        "green"
+      ],
+      "answer_kind": "list",
+      "is_unanswerable": false,
+      "gold_pages": [
+        {
+          "document_id": "demo",
+          "page_number": 3
+        }
+      ],
+      "evidence_types": [
+        "image"
+      ],
+      "evidence_status": "valid",
+      "page_scope": "single"
+    },
+    {
+      "sample_id": "demo-4",
+      "dataset_id": "synthetic-demo",
+      "dataset_revision": "v1",
+      "source_row_id": "4",
+      "document_ids": [
+        "demo"
+      ],
+      "question": "Synthetic contract example 4; this is not a PDF comprehension task.",
+      "reference_answer": "Overview",
+      "answer_kind": "string",
+      "is_unanswerable": false,
+      "gold_pages": [
+        {
+          "document_id": "demo",
+          "page_number": 2
+        }
+      ],
+      "evidence_types": [
+        "layout"
+      ],
+      "evidence_status": "valid",
+      "page_scope": "single"
+    },
+    {
+      "sample_id": "demo-5",
+      "dataset_id": "synthetic-demo",
+      "dataset_revision": "v1",
+      "source_row_id": "5",
+      "document_ids": [
+        "demo"
+      ],
+      "question": "Synthetic contract example 5; this is not a PDF comprehension task.",
+      "reference_answer": "2",
+      "answer_kind": "integer",
+      "is_unanswerable": false,
+      "gold_pages": [
+        {
+          "document_id": "demo",
+          "page_number": 2
+        },
+        {
+          "document_id": "demo",
+          "page_number": 3
+        }
+      ],
+      "evidence_types": [
+        "text",
+        "table"
+      ],
+      "evidence_status": "valid",
+      "page_scope": "cross"
+    },
+    {
+      "sample_id": "demo-6",
+      "dataset_id": "synthetic-demo",
+      "dataset_revision": "v1",
+      "source_row_id": "6",
+      "document_ids": [
+        "demo"
+      ],
+      "question": "Synthetic contract example 6; this is not a PDF comprehension task.",
+      "reference_answer": "Not answerable",
+      "answer_kind": "unanswerable",
+      "is_unanswerable": true,
+      "gold_pages": [],
+      "evidence_types": [],
+      "evidence_status": "not_applicable",
+      "page_scope": "unanswerable"
+    },
+    {
+      "sample_id": "demo-7",
+      "dataset_id": "synthetic-demo",
+      "dataset_revision": "v1",
+      "source_row_id": "7",
+      "document_ids": [
+        "demo"
+      ],
+      "question": "Synthetic contract example 7; this is not a PDF comprehension task.",
+      "reference_answer": "Not answerable",
+      "answer_kind": "unanswerable",
+      "is_unanswerable": true,
+      "gold_pages": [],
+      "evidence_types": [],
+      "evidence_status": "not_applicable",
+      "page_scope": "unanswerable"
+    }
+  ],
+  "documents": [
+    {
+      "document_id": "demo",
+      "pdf_path": "examples/demo.pdf",
+      "source_revision": "v1"
+    }
+  ]
+}

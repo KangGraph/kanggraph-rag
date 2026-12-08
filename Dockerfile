@@ -8,6 +8,7 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
     PYTHONUNBUFFERED=1
 
 COPY pyproject.toml uv.lock README.md ./
+COPY eval/pyproject.toml ./eval/pyproject.toml
 RUN uv sync --locked --no-dev --no-install-project
 
 COPY src ./src

@@ -1,0 +1,124 @@
+"""Official output parser, fixture extractor, and a transport-tested LLM adapter."""
+
+import os
+import re
+import uuid
+from pathlib import Path
+
+import httpx
+
+from kg_eval.pipelines.protocol import StageError
+from kg_eval.schemas import Extraction, Usage
+
+
+def parse_extraction(text: str) -> Extraction:
+    match = re.fullmatch(
+        r"\s*Extracted answer:\s*(.+?)\s*\nAnswer format:\s*(Integer|Float|String|List)\s*",
+        text,
+        flags=re.DOTALL,
+    )
+    if not match:
+        raise ValueError("invalid extractor output; expected official two-field format")
+    return Extraction(answer=match[1].strip(), answer_format=match[2], raw_response=text)
+
+
+class FixtureExtractor:
+    """Only parses deliberately preformatted synthetic responses. Never an LLM judge."""
+
+    mode = "fixture"
+
+    def __init__(self, options: dict, root: Path):
+        if options:
+            raise ValueError("fixture extractor takes no options")
+
+    def extract(self, question: str, response: str) -> Extraction:
+        return parse_extraction(response)
+
+
+class OpenAICompatibleExtractor:
+    """Extract answers with the pinned benchmark prompt, then score them by rules.
+
+    Select an inexpensive exact model ID explicitly. There is no model fallback.
+    Tests inject MockTransport; this adapter has not been exercised with paid calls.
+    """
+
+    mode = "live"
+
+    def __init__(self, options: dict, root: Path, *, client=None):
+        allowed = {"model", "provider", "base_url_env", "api_key_env", "request_parameters"}
+        if set(options) - allowed:
+            raise ValueError("unknown extractor option")
+        self.model = options["model"]
+        self.provider = options["provider"]
+        self.base_url = os.environ[options["base_url_env"]].rstrip("/")
+        self.key = os.environ[options["api_key_env"]]
+        if not self.key or not self.model:
+            raise ValueError("extractor model and API key are required")
+        if self.model.startswith("REPLACE_"):
+            raise ValueError("replace the extractor model placeholder with an approved exact ID")
+        self.parameters = options.get("request_parameters", {"max_tokens": 256, "temperature": 0})
+        if set(self.parameters) - {
+            "max_tokens",
+            "max_completion_tokens",
+            "temperature",
+            "top_p",
+            "reasoning_effort",
+        }:
+            raise ValueError("unsupported generation parameter")
+        self.client = client
+        self.prompt = (Path(__file__).parent / "resources/extraction_prompt.md").read_text(
+            encoding="utf-8"
+        )
+
+    def extract(self, question: str, response: str) -> Extraction:
+        payload = {
+            "model": self.model,
+            "messages": [
+                {"role": "user", "content": self.prompt},
+                {"role": "assistant", "content": f"\n\nQuestion:{question}\nAnalysis:{response}\n"},
+            ],
+            **self.parameters,
+        }
+        headers = {"Authorization": f"Bearer {self.key}"}
+        url = self.base_url + "/chat/completions"
+        try:
+            if self.client is not None:
+                result = self.client.post(url, headers=headers, json=payload)
+            else:
+                with httpx.Client(timeout=60) as client:
+                    result = client.post(url, headers=headers, json=payload)
+            result.raise_for_status()
+            body = result.json()
+            if not isinstance(body, dict):
+                raise ValueError("expected a response object")
+        except (httpx.HTTPError, ValueError) as error:
+            raise StageError(
+                "Extraction provider request failed; usage is unknown",
+                usage=[
+                    Usage(
+                        call_id=f"{self.provider}:{uuid.uuid4().hex}",
+                        stage="extraction",
+                        provider=self.provider,
+                        model=None,
+                    )
+                ],
+            ) from error
+        raw_usage = body.get("usage") or {}
+        record = Usage(
+            call_id=f"{self.provider}:{body.get('id') or uuid.uuid4().hex}",
+            stage="extraction",
+            provider=self.provider,
+            model=body.get("model"),
+            input_tokens=raw_usage.get("prompt_tokens"),
+            output_tokens=raw_usage.get("completion_tokens"),
+            cached_input_tokens=(raw_usage.get("prompt_tokens_details") or {}).get("cached_tokens"),
+            reasoning_tokens=(raw_usage.get("completion_tokens_details") or {}).get(
+                "reasoning_tokens"
+            ),
+        )
+        try:
+            parsed = parse_extraction(body["choices"][0]["message"]["content"])
+        except (ValueError, KeyError, IndexError, TypeError) as error:
+            raise StageError("LLM extraction output was not parseable", usage=[record]) from error
+        parsed.usage = [record]
+        return parsed

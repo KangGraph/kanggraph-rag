@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.pdf binary
+# Keep the vendored prompt byte-for-byte, including upstream trailing spaces.
+src/kg_eval/resources/extraction_prompt.md whitespace=-blank-at-eol

@@ -1,0 +1,11 @@
+workspace: ..
+dataset:
+  factory: kg_eval.loaders.mmlongbench_doc:MMLongBenchDocLoader
+  options:
+    revision: d73f0dc0be7e0a2ff6a403d5fe65fcd96461f384
+    cache_dir: data/cache/mmlongbench-doc
+manifest_dir: data/manifests/mmlongbench-doc-200
+sampling:
+  size: 200
+  seed: 42
+  tolerance_fraction: 0.02

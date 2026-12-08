@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kanggraph-eval"
+version = "0.1.0"
+description = "Dataset-independent document QA evaluation for KangGraph"
+requires-python = ">=3.12,<3.14"
+dependencies = ["pydantic>=2.12.5,<3", "PyYAML>=6.0.2,<7", "httpx>=0.28.1,<1", "pypdf>=6.9.2,<7"]
+
+[project.scripts]
+kg-eval = "kg_eval.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+kg_eval = ["resources/*.md"]
+
+[tool.ruff]
+extend = "../pyproject.toml"

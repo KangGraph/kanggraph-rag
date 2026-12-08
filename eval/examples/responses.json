@@ -1,0 +1,165 @@
+{
+  "demo-0": {
+    "response_text": "Extracted answer: 8\nAnswer format: Integer",
+    "retrieved_pages": [
+      {
+        "document_id": "demo",
+        "page_number": 1
+      }
+    ],
+    "citations": [],
+    "usage": [
+      {
+        "call_id": "synthetic-0",
+        "stage": "generation",
+        "provider": "fixture",
+        "model": "canned-v1",
+        "status": "synthetic"
+      }
+    ]
+  },
+  "demo-1": {
+    "response_text": "Extracted answer: 0.125\nAnswer format: Float",
+    "retrieved_pages": [
+      {
+        "document_id": "demo",
+        "page_number": 2
+      }
+    ],
+    "citations": [],
+    "usage": [
+      {
+        "call_id": "synthetic-1",
+        "stage": "generation",
+        "provider": "fixture",
+        "model": "canned-v1",
+        "status": "synthetic"
+      }
+    ]
+  },
+  "demo-2": {
+    "response_text": "Extracted answer: Revenue\nAnswer format: String",
+    "retrieved_pages": [
+      {
+        "document_id": "demo",
+        "page_number": 1
+      },
+      {
+        "document_id": "demo",
+        "page_number": 2
+      },
+      {
+        "document_id": "demo",
+        "page_number": 3
+      }
+    ],
+    "citations": [],
+    "usage": [
+      {
+        "call_id": "synthetic-2",
+        "stage": "generation",
+        "provider": "fixture",
+        "model": "canned-v1",
+        "status": "synthetic"
+      }
+    ]
+  },
+  "demo-3": {
+    "response_text": "Extracted answer: ['green', 'blue']\nAnswer format: List",
+    "retrieved_pages": [
+      {
+        "document_id": "demo",
+        "page_number": 2
+      },
+      {
+        "document_id": "demo",
+        "page_number": 3
+      }
+    ],
+    "citations": [],
+    "usage": [
+      {
+        "call_id": "synthetic-3",
+        "stage": "generation",
+        "provider": "fixture",
+        "model": "canned-v1",
+        "status": "synthetic"
+      }
+    ]
+  },
+  "demo-4": {
+    "response_text": "Extracted answer: Overview\nAnswer format: String",
+    "retrieved_pages": [
+      {
+        "document_id": "demo",
+        "page_number": 2
+      }
+    ],
+    "citations": [],
+    "usage": [
+      {
+        "call_id": "synthetic-4",
+        "stage": "generation",
+        "provider": "fixture",
+        "model": "canned-v1",
+        "status": "synthetic"
+      }
+    ]
+  },
+  "demo-5": {
+    "response_text": "Extracted answer: 3\nAnswer format: Integer",
+    "retrieved_pages": [
+      {
+        "document_id": "demo",
+        "page_number": 1
+      },
+      {
+        "document_id": "demo",
+        "page_number": 2
+      }
+    ],
+    "citations": [],
+    "usage": [
+      {
+        "call_id": "synthetic-5",
+        "stage": "generation",
+        "provider": "fixture",
+        "model": "canned-v1",
+        "status": "synthetic"
+      }
+    ]
+  },
+  "demo-6": {
+    "response_text": "Extracted answer: Not answerable\nAnswer format: String",
+    "retrieved_pages": [],
+    "citations": [],
+    "usage": [
+      {
+        "call_id": "synthetic-6",
+        "stage": "generation",
+        "provider": "fixture",
+        "model": "canned-v1",
+        "status": "synthetic"
+      }
+    ]
+  },
+  "demo-7": {
+    "response_text": "Extracted answer: 42\nAnswer format: Integer",
+    "retrieved_pages": [
+      {
+        "document_id": "demo",
+        "page_number": 1
+      }
+    ],
+    "citations": [],
+    "usage": [
+      {
+        "call_id": "synthetic-7",
+        "stage": "generation",
+        "provider": "fixture",
+        "model": "canned-v1",
+        "status": "synthetic"
+      }
+    ]
+  }
+}
