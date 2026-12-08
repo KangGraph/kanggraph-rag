@@ -73,7 +73,7 @@ Copy `kanggraph-rag.example.toml` to `kanggraph-rag.toml`. Provider, model, embe
 
 The default config switches model thinking off for the default router. That setting is provider-specific, so set `llm.extra_body` again when you change the provider or model, and check `reasoning_tokens` in the run log.
 
-## Private worker (KAN-27 / KAN-26)
+## Private worker
 
 `kanggraph-rag.worker-glm-5.3-flash.toml` is the private worker profile; it does not change the evaluation baseline. It requests `z-ai/glm-5.3-flash` from `https://kiyararouter.web.id/v1`, uses FastEmbed 0.9.1 with the multilingual MiniLM-L12-v2 CPU model, and reads provider keys from `AI_API_KEY` and `LLAMA_INDEX`. The user-approved `cb/glm-5.3-flash` identifier remains a manual alternative only; the worker never fails over automatically. BGE-M3 remains unchanged for evaluation. FastEmbed truncates embedding input at 128 tokens, so long chunks may lose late text during retrieval; retrieval quality has not been benchmarked against the evaluation baseline.
 
@@ -88,3 +88,19 @@ The LlamaParse polling deadline is 120 seconds with 10-second SDK request timeou
 The production Docker build uses `uv sync --locked --no-dev`; Docling, Torch, sentence-transformers, tests, and evaluation dependencies stay out of the image. FastEmbed uses ONNX Runtime CPU and stores model files under `FASTEMBED_CACHE_PATH` on machine-local scratch storage. `fly.toml` names the private app `kanggraph-rag-worker-private`, serves port 8080 with `force_https = false`, and health-checks `/healthz`; its private Flycast endpoint is `http://kanggraph-rag-worker-private.flycast`. No deploy or provider call is part of local implementation checks.
 
 Tests use synthetic PDFs and fakes; they need no API keys, network, or model downloads. Check the local worker API contract with `uv run pytest tests/test_worker_service.py`.
+
+## Shared document asset inventory
+
+`DocumentInventory` in `kanggraph_rag.types` is the parser-independent Pydantic output for text, sections, 1-based pages, PDF-point bboxes, tables, and visual assets. `kanggraph_rag.parsing.inventory.process_document` returns this same inventory regardless of whether LlamaParse or the local Docling evaluation parser is configured. LlamaParse structured items and saved-image metadata are used together; actual crop bytes are captioned through the configured LLM route, and structured table rows are preserved.
+
+Run the standalone inventory command with the private worker profile and environment-provided provider/storage settings:
+
+```sh
+uv run --env-file .env kanggraph-rag assets paper.pdf --user-id <opaque-user-id> --config kanggraph-rag.worker-glm-5.3-flash.toml
+```
+
+The command prints the inventory as JSON, including captions and object keys, and writes its run-log path to stderr. Configure only environment-variable names in TOML; set `RAG_ASSET_S3_ENDPOINT_URL`, `RAG_ASSET_S3_BUCKET`, `RAG_ASSET_S3_ACCESS_KEY_ID`, `RAG_ASSET_S3_SECRET_ACCESS_KEY`, and `RAG_ASSET_S3_REGION` in the environment. Use a private S3-compatible bucket; local HTTP endpoints are accepted only for loopback storage tests. Presigned parser image URLs are downloaded in memory and never included in the inventory or object keys.
+
+Objects live below `docs/{userId}/{sha256}/parsers/{parser-identity-hash}/`. Cache reuse is isolated by owner, the PDF's computed SHA-256, and parser identity/version. A complete manifest is written last, and cache reads validate every image object's digest and size, so incomplete writes are misses. Completed inventory cache entries expire logically after 24 hours, and expired entries are never reused. This CLI and Neon lifecycle rules do not provide physical object deletion; integrate S3 deletion with the document owner's retention path before enabling this storage path for production user uploads.
+
+The `asset_inventory` tracker stage records document processing time, cache status, parser-reported cost when provided, and caption cost from configured prices/provider usage. Missing prices or provider-reported values remain `null`; no cost is estimated. Production worker request limits and HTTP contracts are unchanged.

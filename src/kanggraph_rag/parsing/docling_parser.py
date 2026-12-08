@@ -5,9 +5,9 @@ Heavy imports (torch, Docling) happen inside functions, so importing the package
 What becomes a chunk:
 
 * text-bearing items (text, headers, list items, code, captions, ...) become ``kind="text"``;
-* tables become ``kind="table"`` with markdown text (structured tables are KAN-25);
-* pictures and charts become ``kind="figure"`` with their page and bbox but no text, so KAN-25
-  can crop and caption them later. They are not indexed until they have text;
+* tables become ``kind="table"`` with markdown text;
+* pictures and charts become ``kind="figure"`` with their page and bbox but no text, so they can
+  be cropped and captioned separately. They are not indexed until they have text;
 * an item that spans pages is attributed to its first page and counted in the stage meta.
 """
 
@@ -211,14 +211,13 @@ def _convert(
     return parsed, dict(skipped)
 
 
-def _convert_llamaparse(
+def _fetch_llamaparse_result(
     path: Path,
-    sha256: str,
-    doc_id: str,
-    signature: str,
     config: ParserConfig,
     client: Any | None,
-) -> tuple[ParsedDocument, dict[str, int]]:
+    *,
+    expand: list[str],
+) -> Any:
     if client is None:
         from llama_cloud import LlamaCloud
 
@@ -237,7 +236,7 @@ def _convert_llamaparse(
             disable_cache=True,
         )
         client.parsing.wait_for_completion(job.id, timeout=config.timeout_s)
-        result = client.parsing.get(job.id, expand=["markdown"])
+        result = client.parsing.get(job.id, expand=expand)
     except BaseException as exc:
         primary_error = exc
     finally:
@@ -246,7 +245,18 @@ def _convert_llamaparse(
             raise RuntimeError("LlamaCloud data cleanup could not be confirmed") from cleanup_error
     if primary_error is not None:
         raise RuntimeError("LlamaParse could not parse this PDF") from primary_error
+    return result
 
+
+def _convert_llamaparse(
+    path: Path,
+    sha256: str,
+    doc_id: str,
+    signature: str,
+    config: ParserConfig,
+    client: Any | None,
+) -> tuple[ParsedDocument, dict[str, int]]:
+    result = _fetch_llamaparse_result(path, config, client, expand=["markdown"])
     pages = getattr(getattr(result, "markdown", None), "pages", None) or []
     if not pages:
         raise RuntimeError("LlamaParse returned no page text")
