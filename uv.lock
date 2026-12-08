@@ -1022,6 +1022,7 @@ dependencies = [
     { name = "numpy" },
     { name = "openai" },
     { name = "pydantic" },
+    { name = "pyoxigraph" },
     { name = "pypdfium2" },
     { name = "uvicorn" },
 ]
@@ -1029,7 +1030,6 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "docling" },
-    { name = "pyoxigraph" },
     { name = "pytest" },
     { name = "reportlab" },
     { name = "ruff" },
@@ -1052,6 +1052,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=2.5.5" },
     { name = "openai", specifier = ">=3.60.0" },
     { name = "pydantic", specifier = ">=2.0.0" },
+    { name = "pyoxigraph", specifier = "==0.5.13" },
     { name = "pypdfium2", specifier = ">=4.30.0" },
     { name = "uvicorn", specifier = ">=0.32.0" },
 ]
@@ -1059,7 +1060,6 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "docling", specifier = ">=2.154.0" },
-    { name = "pyoxigraph", specifier = "==0.5.13" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "reportlab", specifier = ">=4.2.0" },
     { name = "ruff", specifier = ">=0.17.6" },
