@@ -19,7 +19,7 @@ from kanggraph_rag.tracker import Tracker
 
 ROOT = Path(__file__).parents[1]
 CONFIG = ROOT / "kanggraph-rag.worker-glm-5.3-flash.toml"
-DEFAULT_OUTPUT = ROOT / "evidence/kan-30/llamaparse.json"
+DEFAULT_OUTPUT = ROOT / "runs/kan-30/llamaparse.json"
 TEXT_MARKER = "KAN30-TEXT-ALPHA"
 TABLE_MARKERS = {"Metric", "Synthetic sample", "17", "Visible circles", "1"}
 SYNTHETIC_RASTER_BOUNDS = (72, 144, 200, 272)

@@ -18,7 +18,7 @@ EXPECTED_TRIPLES = ASSETS * TRIPLES_PER_ASSET
 EX = "https://example.invalid/kan30#"
 RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
 XSD_INTEGER = "http://www.w3.org/2001/XMLSchema#integer"
-OUTPUT = Path(__file__).parents[1] / "evidence/kan-30/oxigraph.json"
+OUTPUT = Path(__file__).parents[1] / "runs/kan-30/oxigraph.json"
 
 
 def serialize_graph() -> bytes:

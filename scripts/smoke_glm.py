@@ -19,7 +19,7 @@ from kanggraph_rag.tracker import Tracker
 
 ROOT = Path(__file__).parents[1]
 CONFIG = ROOT / "kanggraph-rag.worker-glm-5.3-flash.toml"
-OUTPUT = ROOT / "evidence/kan-30/glm.json"
+OUTPUT = ROOT / "runs/kan-30/glm.json"
 IMAGE_PROMPT = (
     "Name the color of the single large circle in this synthetic image. "
     "Reply with only the color name."
