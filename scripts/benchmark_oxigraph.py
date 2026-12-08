@@ -1,4 +1,4 @@
-"""Benchmark a small in-process Oxigraph graph for KAN-30."""
+"""Benchmark a small synthetic in-process Oxigraph graph."""
 
 from __future__ import annotations
 
@@ -15,10 +15,10 @@ from pyoxigraph import NamedNode, QuerySolutions, RdfFormat, Store, Variable
 ASSETS = 5_000
 TRIPLES_PER_ASSET = 10
 EXPECTED_TRIPLES = ASSETS * TRIPLES_PER_ASSET
-EX = "https://example.invalid/kan30#"
+EX = "https://example.invalid/synthetic-graph#"
 RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
 XSD_INTEGER = "http://www.w3.org/2001/XMLSchema#integer"
-OUTPUT = Path(__file__).parents[1] / "runs/kan-30/oxigraph.json"
+OUTPUT = Path(__file__).parents[1] / "runs/managed-service-probes/oxigraph.json"
 
 
 def serialize_graph() -> bytes:
@@ -62,7 +62,7 @@ def run() -> dict[str, object]:
     started = time.perf_counter()
     solutions = store.query(
         """
-        PREFIX ex: <https://example.invalid/kan30#>
+        PREFIX ex: <https://example.invalid/synthetic-graph#>
         PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
         SELECT ?target ?page ?snippet ?bbox WHERE {
           ?asset rdf:type ex:Asset ;
@@ -75,7 +75,9 @@ def run() -> dict[str, object]:
                     ex:snippet ?snippet .
         }
         """,
-        substitutions={Variable("target"): NamedNode("https://example.invalid/kan30#TargetBlue")},
+        substitutions={
+            Variable("target"): NamedNode("https://example.invalid/synthetic-graph#TargetBlue")
+        },
     )
     if not isinstance(solutions, QuerySolutions):
         raise RuntimeError("SPARQL query did not return SELECT solutions")

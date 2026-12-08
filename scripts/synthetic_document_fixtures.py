@@ -1,4 +1,4 @@
-"""Deterministic synthetic raster and PDF fixtures for the KAN-30 spike."""
+"""Deterministic synthetic raster and PDF fixtures for managed-service probes."""
 
 from __future__ import annotations
 
@@ -39,11 +39,11 @@ def make_multimodal_pdf(path: Path) -> None:
     from reportlab.platypus import Table, TableStyle
 
     canvas = Canvas(str(path), pagesize=letter)
-    canvas.setTitle("KAN-30 synthetic multimodal fixture")
+    canvas.setTitle("Synthetic multimodal fixture")
     canvas.setFont("Helvetica-Bold", 16)
-    canvas.drawString(72, 720, "KAN-30 synthetic multimodal fixture")
+    canvas.drawString(72, 720, "Synthetic multimodal fixture")
     canvas.setFont("Helvetica", 11)
-    canvas.drawString(72, 694, "Text marker KAN30-TEXT-ALPHA; all content is synthetic.")
+    canvas.drawString(72, 694, "Text marker SYNTHETIC-TEXT-ALPHA; all content is synthetic.")
     canvas.drawImage(ImageReader(io.BytesIO(synthetic_image_png())), 72, 520, 128, 128)
     canvas.drawString(216, 580, "Raster marker: one orange circle on white.")
 

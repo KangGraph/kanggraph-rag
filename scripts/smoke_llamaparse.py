@@ -1,4 +1,4 @@
-"""Run the KAN-30 LlamaParse verification on a generated synthetic PDF."""
+"""Verify LlamaParse against a generated synthetic PDF."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from kan30_fixtures import make_multimodal_pdf
 from llama_cloud import LlamaCloud
+from synthetic_document_fixtures import make_multimodal_pdf
 
 from kanggraph_rag.config import load_config
 from kanggraph_rag.parsing.docling_parser import parse_pdf, parser_signature, pdf_sha256
@@ -19,8 +19,8 @@ from kanggraph_rag.tracker import Tracker
 
 ROOT = Path(__file__).parents[1]
 CONFIG = ROOT / "kanggraph-rag.worker-glm-5.3-flash.toml"
-DEFAULT_OUTPUT = ROOT / "runs/kan-30/llamaparse.json"
-TEXT_MARKER = "KAN30-TEXT-ALPHA"
+DEFAULT_OUTPUT = ROOT / "runs/managed-service-probes/llamaparse.json"
+TEXT_MARKER = "SYNTHETIC-TEXT-ALPHA"
 TABLE_MARKERS = {"Metric", "Synthetic sample", "17", "Visible circles", "1"}
 SYNTHETIC_RASTER_BOUNDS = (72, 144, 200, 272)
 
@@ -199,18 +199,18 @@ def run() -> dict[str, Any]:
         config.parser.provider != "llamaparse"
         or config.llm.base_url != "https://kiyararouter.web.id/v1"
     ):
-        raise RuntimeError("KAN-30 probes require the checked-in worker profile")
+        raise RuntimeError("Expected the checked-in worker profile")
 
     DEFAULT_OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="kan30-synthetic-") as temporary:
-        pdf = Path(temporary) / "kan30-synthetic-multimodal.pdf"
+    with tempfile.TemporaryDirectory(prefix="managed-service-probe-") as temporary:
+        pdf = Path(temporary) / "synthetic-multimodal.pdf"
         make_multimodal_pdf(pdf)
         digest = pdf_sha256(pdf)
         capture = _LlamaCapture(config)
         with Tracker.create(
             config.paths.runs_dir,
             pricing=config.llm.pricing,
-            label="kan30-llamaparse-verification",
+            label="managed-service-llamaparse-verification",
             embedding_pricing=config.embedding.pricing,
         ) as tracker:
             started = time.perf_counter()

@@ -10,8 +10,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from kan30_fixtures import synthetic_image_png
 from openai import OpenAI
+from synthetic_document_fixtures import synthetic_image_png
 
 from kanggraph_rag.config import load_config
 from kanggraph_rag.llm import OpenAICompatibleClient
@@ -19,7 +19,7 @@ from kanggraph_rag.tracker import Tracker
 
 ROOT = Path(__file__).parents[1]
 CONFIG = ROOT / "kanggraph-rag.worker-glm-5.3-flash.toml"
-OUTPUT = ROOT / "runs/kan-30/glm.json"
+OUTPUT = ROOT / "runs/managed-service-probes/glm.json"
 IMAGE_PROMPT = (
     "Name the color of the single large circle in this synthetic image. "
     "Reply with only the color name."
@@ -28,7 +28,7 @@ JSON_SYSTEM_PROMPT = (
     'Return one JSON object with exactly these keys: "marker" (string) and "count" (integer). '
     "Use the supplied values exactly; do not add prose."
 )
-JSON_USER_PROMPT = "marker=KAN30-SYNTHETIC; count=3. Return those values."
+JSON_USER_PROMPT = "marker=SYNTHETIC-MARKER; count=3. Return those values."
 
 
 class _JsonModeSDK:
@@ -92,13 +92,13 @@ def run() -> dict[str, Any]:
         config.llm.base_url != "https://kiyararouter.web.id/v1"
         or config.llm.model != "z-ai/glm-5.3-flash"
     ):
-        raise RuntimeError("KAN-30 requires the checked-in worker router profile")
+        raise RuntimeError("Expected the checked-in worker router profile")
     image_png = synthetic_image_png()
     image_url = "data:image/png;base64," + base64.b64encode(image_png).decode("ascii")
     with Tracker.create(
         config.paths.runs_dir,
         pricing=config.llm.pricing,
-        label="kan30-glm-verification",
+        label="managed-service-glm-verification",
         embedding_pricing=config.embedding.pricing,
     ) as tracker:
         image_result = _record_call(
@@ -112,7 +112,7 @@ def run() -> dict[str, Any]:
                     ],
                 }
             ],
-            "kan30_glm_synthetic_image",
+            "managed_service_glm_synthetic_image",
             expected="ORANGE",
         )
         json_result = _record_call(
@@ -121,8 +121,8 @@ def run() -> dict[str, Any]:
                 {"role": "system", "content": JSON_SYSTEM_PROMPT},
                 {"role": "user", "content": JSON_USER_PROMPT},
             ],
-            "kan30_glm_json_mode",
-            expected="KAN30-SYNTHETIC",
+            "managed_service_glm_json_mode",
+            expected="SYNTHETIC-MARKER",
         )
 
     try:
@@ -133,7 +133,7 @@ def run() -> dict[str, Any]:
         "valid": (
             type(parsed_json) is dict
             and set(parsed_json) == {"marker", "count"}
-            and parsed_json.get("marker") == "KAN30-SYNTHETIC"
+            and parsed_json.get("marker") == "SYNTHETIC-MARKER"
             and type(parsed_json.get("count")) is int
             and parsed_json.get("count") == 3
         ),
