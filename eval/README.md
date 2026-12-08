@@ -1,0 +1,178 @@
+# KangGraph evaluation foundation
+
+Dataset-independent document QA evaluation in `kanggraph-rag/eval/`, migrated from
+backend branch `feature/evaluation-backend-integration` at `49a587a`.
+
+Available: pinned MMLongBench-Doc loader, reproducible proportional subsets, official answer
+extraction/rule scoring, page recall, cost/latency reports, evidence breakdowns and resumable runs.
+`RagPipeline` calls this repository's **`index_pdf` and `ask` Python API**. It does not use the
+backend chat API for benchmark measurements. The optional `backend-smoke` command remains an
+application integration check.
+
+Verification uses fakes and HTTP mocks. A real-model smoke and calibrated cheap extractor are
+still pending; full B/C runs belong to their final-run tickets. See [verification](docs/verification.md).
+
+## Setup
+
+From the repository root (Python 3.12 or 3.13):
+
+```sh
+uv sync
+uv run kg-eval --help
+```
+
+The root `uv.lock` covers the evaluator and pipeline. Evaluation dependencies are in the
+development group and excluded by `uv sync --no-dev` in the production worker.
+All commands below run from the repository root.
+
+## Prepare the real dataset without model inference
+
+```powershell
+uv run kg-eval prepare --config eval/configs/mmlongbench-doc.yaml
+```
+
+This downloads the pinned official annotations and PDFs needed for a 200-question subset (seed 42), validates PDF bytes against Git blob IDs, counts pages, and freezes:
+
+```text
+data/manifests/mmlongbench-doc-200/
+  manifest.json
+  questions.jsonl
+  documents.jsonl
+  distribution.json
+  validation.json
+```
+
+The manifest is the authoritative source and includes the selected samples, document paths, SHA-256 hashes, dataset revision, sampler parameters, distribution and validation. The other files are convenient exports. All selected PDFs must exist and pass checksum validation before the manifest is written. Cached files are reused; a different subset configuration needs a different `manifest_dir`. Paths are relative to `workspace`, which is resolved relative to the YAML file.
+
+The source is `mayubo2333/MMLongBench-Doc` at revision `d73f0dc0be7e0a2ff6a403d5fe65fcd96461f384`: 1,082 questions over 135 PDFs. It is deliberately not mixed with the 1,091-row Hugging Face variant. The annotations SHA-256 is checked before parsing. PDFs and generated results are gitignored; preserve/copy the manifest together with the PDFs for an exact experiment snapshot.
+
+Selection uses exact largest-remainder quotas for single-page, cross-page, unknown-page and unanswerable questions, then deterministic swaps to match overlapping evidence-type marginals and scope/type pairs. Tolerance is `max(1, ceil(0.02 * N))` questions per marginal. Missing evidence types have an explicit `unknown` group. Insufficient coverage or excessive deviation causes prepare to fail with a diagnostic distribution instead of claiming a representative subset.
+
+Only selected PDFs and any PDFs inspected during sampling convergence are downloaded. The population profile uses raw annotations plus those inspected PDFs; the validation report explicitly states whether every population PDF has been checked. This is not a claim that all benchmark annotations have been corrected. Pages with missing/invalid labels remain answer-evaluable and are excluded from page recall. Source metadata is preserved; no automatic repairs to page `0` or `1418` are made.
+
+## Run the offline smoke demonstration
+
+```powershell
+uv run kg-eval run --config eval/configs/offline-smoke.yaml --run-id offline-demo
+uv run kg-eval run --config eval/configs/offline-smoke.yaml --resume offline-demo
+uv run kg-eval report --run eval/runs/offline-demo
+```
+
+The first command also prepares the fixture manifest if absent. It processes eight synthetic questions with independently canned pipeline outputs and an official-format parser, without API credentials or network inference. There are deliberately incorrect answers and incomplete retrievals. `examples/demo.pdf` is a blank synthetic PDF; these examples test the contract, not document understanding.
+
+Run outputs: `config.resolved.yaml`, `manifest.json`, **one `tracker.jsonl`**, `results.jsonl`, `metrics.json`, `breakdown.csv`, and `report.md`. Synthetic costs are `null`/`synthetic`, never represented as actual zero-cost inference. Latencies describe fixture execution. A question limit below manifest size yields a partial run, and the CLI returns nonzero for partial/failed runs.
+
+Resume checks configuration, manifest, code, and plugin resource fingerprints. A stored pipeline response is reused after an interruption before extraction; a stored extraction is reused before scoring. Completed/terminal-failed questions are skipped. Retrying a terminal failure requires a new run in this version. Each question contributes one final result; unique call IDs retain all known retry costs. An interrupted in-flight call is recorded as having an unknown outcome. Exactly-once external billing is not promised. Only one process can write a run tracker; an incomplete last line can be recovered, but corruption in a complete line is rejected.
+
+## Metrics and provenance
+
+- **Accuracy and F1** follow the [official MMLongBench-Doc scorer](https://github.com/mayubo2333/MMLongBench-Doc/blob/d73f0dc0be7e0a2ff6a403d5fe65fcd96461f384/eval/eval_score.py). Accuracy averages per-answer scores, including fractional ANLS scores. F1 uses correct answer credit and abstention-aware denominators, not token overlap. Numerical tolerance and list handling are retained. Safe literal parsing replaces `eval`; malformed/empty lists score zero.
+- **Page recall@k** is the intersection of unique retrieved `(document_id, physical_page_number)` pairs with gold pages, divided by the gold count, then averaged over eligible questions. This is an added retrieval diagnostic, not the benchmark's answer F1. Missing labels and unsupported ranking yield `null` with reasons; an actual empty retrieval yields zero.
+- **Costs** use explicit USD amounts or configured prices. The Python tracker estimates from
+  TOML token rates (record their source/date with the experiment); extraction uses a dated price table, including cached token accounting. Missing usage/prices produce incomplete costs. Retrieval/generation, extraction and preparation are separate. Reasoning tokens are included in output totals, not added twice.
+- **Latencies** report mean, p50 and p95, with active invocation wall time separate. Checkpointed stage times and retry/backoff times are retained on resume. Time spent offline between invocations is excluded.
+- **Breakdowns** cover evidence type, page scope, and answerability. Counts and recall denominators accompany metrics; evidence groups overlap, so their counts/costs are not additive. Standard page scope uses unique valid pages and does not pretend to reproduce the upstream raw-list scope breakdown.
+
+The official extraction prompt is pinned in `src/kg_eval/resources/extraction_prompt.md`. `OpenAICompatibleExtractor` implements the HTTP contract and is tested with a mock transport, including usage retention on parse failure. It has not made paid calls. An inexpensive extractor must be configured, calibrated, and identified in live reports; no cheap model is silently substituted for the original GPT-4o protocol. Operational errors are scored zero and never treated as successful abstention.
+
+## Extend and integrate
+
+See [the pipeline/loader contract](docs/contracts.md). Add a loader class and point `dataset.factory` at its `module:Class`; the CLI and metric code do not branch on dataset names. The tests demonstrate a second input format and a second adapter through the same command.
+
+## Run a small evaluation through the Python pipeline
+
+1. Prepare the frozen subset using the command above. The current source remains the pinned
+   **GitHub 1,082-row** revision; it has not silently switched to Hugging Face's 1,091 rows.
+2. Review `eval/configs/rag-eval.toml`: answer provider/model, parser, embedding, chunk limit and
+   prices. This starts from the evaluation baseline, not the production worker profile.
+3. In `eval/configs/mmlongbench-doc-live.yaml`, replace the extractor model placeholder with the
+   team's approved inexpensive exact model ID. Set `KG_EVAL_EXTRACTOR_URL`,
+   `KG_EVAL_EXTRACTOR_KEY`, and the answer key named in the TOML in your process environment.
+   Add dated extraction prices for `evaluation-extractor/<actual response model>` when known.
+4. Run from the repository root:
+
+```sh
+uv run kg-eval run --config eval/configs/mmlongbench-doc-live.yaml --run-id python-smoke-01
+uv run kg-eval run --config eval/configs/mmlongbench-doc-live.yaml --resume python-smoke-01
+uv run kg-eval report --run eval/runs/python-smoke-01
+```
+
+The example evaluates **two questions** from the same frozen 200-question subset, so the report
+is intentionally `partial` and the CLI exits 2. It indexes only documents needed by those two
+questions. Preparing the manifest may download/validate all selected PDFs; it does not embed them.
+The question limit and one stage attempt bound work, **not USD spending**. Unknown prices prevent
+complete cost reporting; there is no hard monetary cap. Configure and approve actual providers
+before running. A live run sends question/context and answer-extraction prompts to those providers;
+a remote parser also receives PDFs. No live run has been executed as part of migration.
+
+One answer client is reused across questions. Pipeline stages and provider calls are written into
+**the same `tracker.jsonl`** as evaluator checkpoints, nested under `pipeline_event`. The journal
+records actual response model IDs, ranked retrieved pages/chunks, citations, cache events, usage,
+and per-stage latency. The run config separately records requested models.
+
+On resume, completed answers/extractions are reused. For remaining questions the adapter reopens
+prepared indexes from the cache; a missing cache fails explicitly instead of silently repeating
+preparation. Keep `eval/.cache` with the run. Terminal failures are not retried on resume. Live
+runs require `max_attempts_per_stage: 1`; this controls evaluator attempts, not SDK retry policies.
+
+### Strategies and comparability
+
+`strategy: vector` uses the shared vector retriever. For KG or hybrid, set `strategy` and
+`pipeline.options.retriever_factory: your_module:factory`. The factory receives
+`index`, `config`, `tracker`, and `options`, and returns the existing
+`kanggraph_rag.retrieval.base.Retriever` interface. There is **no vector fallback** for a non-vector
+strategy. KG/hybrid implementations themselves are outside this migration.
+
+Every strategy goes through the same `ask` function, answer prompt and context limiter.
+`context_max_chars` caps formatted excerpts including IDs/page labels and separators, excluding
+the system prompt and question; it is not a token budget. Whole chunks are admitted in rank order
+until the first chunk would exceed the limit. `retrieval.top_k` additionally limits chunk count.
+`comparison_hash` covers the manifest, question limit, extraction config, answer/embedding/parser/
+chunk settings, prompt hash and context limits. It excludes strategy. Check it together with
+recorded implementation hashes and actual model IDs before comparing runs; it is not proof of
+identical provider internals.
+
+**Recall k means unique retrieved pages**, ranked by first occurrence in chunk rank order, after
+the shared context limit. Five chunks can yield four pages. `recall@5` then uses those four;
+the adapter does not retrieve extra chunks to reach five pages. This is a documented convention
+for the harness, not a claim that `top_k=5` requests five pages. Counts and chunk limits are logged.
+
+Current limitations: one PDF per question; no figure captioning/image embedding in the baseline
+(`caption_model: null`); supplied custom retrievers must return chunks for that PDF and log any
+provider calls through the tracker. Unknown LlamaParse charges remain incomplete. Cached indexes
+are not charged again; historical preparation cost and local CPU/RAM costs are not included.
+The production HTTP limits of 5 MiB/10 pages do not apply to the direct Python interface.
+
+## Backend upload, indexing and question smoke
+
+This command requires the configured backend and its real RAG service, database and file storage. It sends one PDF and one question, which may incur server-side processing costs. It performs no answer extraction or benchmark scoring. Authentication uses an existing signed-in user's `kg_session` cookie supplied through an environment variable; the adapter validates it through `GET /api/v1/auth/session`. It does not register accounts or persist credentials.
+
+From the repository root, set `KG_EVAL_BACKEND_URL` to the backend origin (for example `http://localhost:3001`, without `/api/v1`), and supply `KG_EVAL_BACKEND_SESSION` securely in the process environment. Remote origins require HTTPS. Then select a question ID from `data/manifests/mmlongbench-doc-200/questions.jsonl`:
+
+```powershell
+uv run kg-eval backend-smoke --config eval/configs/mmlongbench-doc.yaml --sample-id '<selected sample_id>' --run-id backend-check-01 --accept-processing
+```
+
+Use the actual sample ID in place of the placeholder. The command checks the existing manifest/PDF hashes, authenticates, reads `/documents/config`, and rejects disabled RAG or a PDF over the configured byte/page limits before uploading. It does not truncate the PDF or silently replace the selected question. The current backend caps uploads at 5 MiB and pages at 10 (configuration can lower either limit). Many MMLongBench-Doc PDFs therefore remain ineligible for this API.
+
+The adapter uploads with multipart processing consent, receives `{id, name}`, creates a fresh chat, then posts one user message to `/chats/:id/stream` with `ragDocumentId`, `modelId`, and `acceptProcessing: true`. The current API has no status-polling or direct document-question endpoint. Indexing happens during the first question; the backend may reuse an index on subsequent requests. The adapter parses UI-message SSE text and source URL events, verifies citation document/page identities, and requires a successful finish plus `[DONE]`. Incomplete, errored, oversized or invalid streams fail the run.
+
+No upload or question is automatically retried. Upload idempotency and automatic expiry are not guaranteed by the current API. PDFs and created chats remain in backend storage; their IDs are recorded in the tracker for follow-up. A timeout may leave server processing running. Each smoke command sends only one PDF/question; it is not a cost cap.
+
+Outputs are `runs/backend-check-01/tracker.jsonl` and `result.json`. The result includes the answer, citations mapped to manifest document IDs and physical pages, backend document/chat IDs, selected chat model ID, upload duration, combined indexing/answer request duration and total elapsed time. The selected chat model is not evidence of which model the external RAG worker actually used.
+
+**HTTP smoke limitations:** accuracy/F1, retrieval recall and cost remain `null`, with explicit reasons in `metric_availability`. Backend smoke deliberately omits extraction/scoring. Scored evaluation uses the Python runner above. Recall@k requires the ranked pages retrieved before generation, which the API does not expose. Cost requires model usage/provider costs, also absent from the API. Citations cannot substitute for retrieval rankings, and absent usage cannot be reported as zero cost. Internal indexing/retrieval/generation durations are unavailable; client request timing combines these stages with backend and network overhead. See [the Python/HTTP distinction and optional API handoff](docs/metrics-handoff.md).
+
+The one-question integration run refuses an existing run ID and has no resume; inspect its result directly, rather than using the fixture `report` command. Optional adapter settings use `pipeline.factory: kg_eval.pipelines.backend:BackendPipeline` and `pipeline.options`: `base_url_env`, `session_env`, `model_id`, `request_timeout_seconds`, and `answer_timeout_seconds` (default 300 seconds, to allow indexing before stream headers). Without `model_id`, the adapter uses the newly created chat's model. HTTP timeouts bound individual blocking operations; the stream parser additionally checks an elapsed deadline between received chunks. Removed options `poll_seconds` and `indexing_timeout_seconds` now fail configuration validation.
+
+Store only environment variable names, never credentials, in YAML. `--accept-processing` is required for every backend-smoke invocation. The fixture evaluator and its resume behavior remain available through `run`. Verification uses HTTP mocks; a successful real-service smoke has not yet been claimed. Full B/C experiments remain separate.
+
+## Checks
+
+```powershell
+uv run ruff check .
+uv run ruff format --check .
+uv run pytest
+```
+
+Tests are offline. They cover official scorer golden cases, annotation defects, proportional sampling, recall edge cases, tracker locking/recovery, retries, interruption/resume, fingerprint mismatches, and loader-only extension. Golden scorer cases identify the upstream revision and file hash. See [third-party attribution](THIRD_PARTY_NOTICES.md).

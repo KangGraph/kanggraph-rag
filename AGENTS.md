@@ -31,7 +31,11 @@ tests/fakes.py                            shared fakes (converter, embedder, LLM
 
 The `types.py` leaf also holds the `Embedder` protocol and `DocIndex`, so stages never import each other. Only `pipeline.py` composes them.
 
-Planned, not created yet: `graph/` (KAN-12, 15, 17), `eval/` (KAN-11, location to agree with its owner), and an HTTP wrapper for the backend (KAN-19). Add a folder when its ticket starts, not before. Test file names must be unique across `tests/`.
+Evaluation (KAN-11) lives in `eval/`, a uv workspace member with package `kg_eval`.
+Its development dependencies are installed by the root `uv sync` and excluded from worker
+`--no-dev` installs. `uv run pytest` includes `eval/tests`; test names are unique across both
+suites. Evaluation calls the shared Python pipeline, not the private worker HTTP interface.
+Planned: `graph/` (KAN-12, 15, 17). Add a folder when its ticket starts, not before.
 
 ## Rules
 

@@ -18,6 +18,19 @@ uv run --env-file .env kanggraph-rag ask paper.pdf "What does the paper conclude
 4. **Retrieve.** The question is embedded the same way and the `retrieval.top_k` closest chunks are taken.
 5. **Answer.** The LLM sees those chunks tagged with their IDs and cites the IDs it used. Cited pages come only from IDs that were really in the context.
 
+## Evaluation
+
+Dataset loaders, reproducible subsets, scoring, run tracking and the optional backend smoke
+adapter live in [`eval/`](eval/README.md). Scored evaluation calls `index_pdf`/`ask` directly,
+using retrieved pages and pipeline telemetry in one evaluator journal. Real-model validation
+and extractor calibration remain pending. The tools share the root uv development environment:
+
+```sh
+uv run kg-eval run --config eval/configs/offline-smoke.yaml --run-id fixture-check
+```
+
+`uv run pytest` includes evaluator tests. The production `--no-dev` install excludes the evaluator.
+
 ## Python API
 
 The CLI is a thin wrapper over a Python API, so the eval harness can import it or shell out to it.
