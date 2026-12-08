@@ -10,15 +10,17 @@ import json
 import logging
 import math
 import os
+import re
 import tempfile
 import threading
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Security
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -43,14 +45,34 @@ from .indexing.store import (
     deserialize_index,
     serialize_index,
 )
+from .parsing.asset_storage import AssetStorageError
 from .parsing.docling_parser import parser_signature
+from .parsing.inventory import _inventory_parser_identity, process_document
 from .pipeline import ask, index_pdf
 from .tracker import Tracker
 from .types import DocIndex
+from .worker_retrieval import (
+    KnowledgeGraphStrategyStub,
+    RetrievalStrategy,
+    WorkerAnswer,
+    WorkerCitation,
+)
+from .worker_storage import (
+    S3WorkerStore,
+    WorkerArtifactError,
+    WorkerArtifactExpired,
+    WorkerDocument,
+    WorkerObjectStore,
+    chunks_from_inventory,
+)
 
 SERVICE_TOKEN_ENV = "RAG_SERVICE_TOKEN"
 MAX_ANSWER_REQUEST_BYTES = MAX_WORKER_INDEX_BYTES * 2 + 64 * 1024
+MAX_INDEX_REQUEST_BYTES = MAX_WORKER_PDF_BYTES * 2 + 64 * 1024
+MAX_ASK_REQUEST_BYTES = 64 * 1024
+_PRIVATE_ROUTES = {"/v1/index", "/v1/ask"}
 logger = logging.getLogger(__name__)
+_RETRIEVAL_STRATEGIES: dict[str, RetrievalStrategy] = {"kg": KnowledgeGraphStrategyStub()}
 _INDEX_GATE = threading.BoundedSemaphore(MAX_WORKER_CONCURRENT_INDEXES)
 
 bearer = HTTPBearer(auto_error=False, scheme_name="BearerAuth")
@@ -61,6 +83,18 @@ app = FastAPI(
     redoc_url=None,
     openapi_url=None,
 )
+
+
+class WorkerAPIError(Exception):
+    def __init__(self, status_code: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+
+
+class NDJSONResponse(StreamingResponse):
+    media_type = "application/x-ndjson"
 
 
 class AnswerRequest(BaseModel):
@@ -94,21 +128,151 @@ class AnswerResponse(BaseModel):
     index: str | None = None
 
 
+class PrivateIndexRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    owner_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+    document_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+    strategy: str = Field(min_length=1, max_length=32)
+    pdf_base64: str = Field(min_length=1)
+
+
+class PrivateAskRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    owner_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+    document_ids: list[str] = Field(min_length=1, max_length=32)
+    strategy: str = Field(min_length=1, max_length=32)
+    question: str = Field(min_length=1, max_length=MAX_WORKER_QUESTION_CHARS)
+
+    @field_validator("document_ids")
+    @classmethod
+    def validate_document_ids(cls, values: list[str]) -> list[str]:
+        if any(re.fullmatch(r"[0-9a-f]{64}", value) is None for value in values):
+            raise ValueError("document identifiers must be lowercase SHA-256 digests")
+        if len(set(values)) != len(values):
+            raise ValueError("document identifiers must be unique")
+        return values
+
+    @field_validator("question")
+    @classmethod
+    def question_must_not_be_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("question must not be blank")
+        return value
+
+
+class PrivateCitation(BaseModel):
+    document_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+    page: int = Field(ge=1, le=MAX_WORKER_PAGES)
+    chunk_id: str
+    asset_id: str | None = None
+
+
+class PrivateAnswer(BaseModel):
+    strategy: Literal["kg"]
+    document_ids: list[str]
+    answer: str
+    citations: list[PrivateCitation]
+
+
+class AnswerEvent(BaseModel):
+    type: Literal["answer"] = "answer"
+    data: PrivateAnswer
+
+
+class StreamError(BaseModel):
+    code: str
+    message: str
+
+
+class ErrorEvent(BaseModel):
+    type: Literal["error"] = "error"
+    error: StreamError
+
+
+class WorkerErrorBody(BaseModel):
+    code: str
+    message: str
+
+
+class WorkerErrorResponse(BaseModel):
+    error: WorkerErrorBody
+
+
+class PrivateIndexResponse(BaseModel):
+    strategy: Literal["kg"]
+    owner_id: str
+    document_id: str
+    pages: int
+    indexed: bool
+    cached: bool
+
+
 class ConfigResponse(BaseModel):
     fingerprint: str
+
+
+def _replace_schema_refs(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _replace_schema_refs(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_replace_schema_refs(item) for item in value]
+    if isinstance(value, str):
+        return value.replace("#/$defs/", "#/components/schemas/")
+    return value
+
+
+def _add_schema_component(components: dict[str, Any], model: type[BaseModel]) -> None:
+    model_schema = model.model_json_schema()
+    definitions = model_schema.pop("$defs", {})
+    for name, definition in definitions.items():
+        components[name] = _replace_schema_refs(definition)
+    components[model.__name__] = _replace_schema_refs(model_schema)
+
+
+def _worker_openapi():
+    from fastapi.openapi.utils import get_openapi
+
+    schema = get_openapi(title=app.title, version=app.version, routes=app.routes)
+    components = schema.setdefault("components", {}).setdefault("schemas", {})
+    for model in (PrivateCitation, PrivateAnswer, AnswerEvent, StreamError, ErrorEvent):
+        _add_schema_component(components, model)
+    schema["paths"]["/v1/ask"]["post"]["responses"]["200"] = {
+        "description": (
+            "One typed event per NDJSON line; an error event is used only after streaming starts."
+        ),
+        "content": {
+            "application/x-ndjson": {
+                "schema": {
+                    "oneOf": [
+                        {"$ref": "#/components/schemas/AnswerEvent"},
+                        {"$ref": "#/components/schemas/ErrorEvent"},
+                    ]
+                }
+            }
+        },
+    }
+    return schema
+
+
+app.openapi = _worker_openapi
 
 
 class BoundedAnswerBodyMiddleware:
     """Buffer only the answer endpoint body, rejecting oversized fixed or streamed requests."""
 
-    def __init__(self, app, max_bytes: int) -> None:
+    def __init__(self, app, max_bytes: int, path_limits: dict[str, int] | None = None) -> None:
         self.app = app
         self.max_bytes = max_bytes
+        self.path_limits = {"/v1/answer": max_bytes, **(path_limits or {})}
 
     async def __call__(self, scope, receive, send) -> None:
-        if scope["type"] != "http" or scope.get("path") != "/v1/answer":
+        path = scope.get("path")
+        if scope["type"] != "http" or path not in self.path_limits:
             await self.app(scope, receive, send)
             return
+        max_bytes = self.path_limits[path]
 
         content_length = next(
             (value for key, value in scope.get("headers", []) if key.lower() == b"content-length"),
@@ -119,11 +283,23 @@ class BoundedAnswerBodyMiddleware:
                 length = int(content_length)
                 if length < 0:
                     raise ValueError
-                if length > self.max_bytes:
-                    await self._reject(send, 413, "Request body exceeds the allowed size")
+                if length > max_bytes:
+                    await self._reject(
+                        send,
+                        413,
+                        "Request body exceeds the allowed size",
+                        structured=path in _PRIVATE_ROUTES,
+                        code="request_too_large",
+                    )
                     return
             except ValueError:
-                await self._reject(send, 400, "Content-Length is invalid")
+                await self._reject(
+                    send,
+                    400,
+                    "Content-Length is invalid",
+                    structured=path in _PRIVATE_ROUTES,
+                    code="invalid_content_length",
+                )
                 return
 
         body = bytearray()
@@ -133,8 +309,14 @@ class BoundedAnswerBodyMiddleware:
             if message["type"] == "http.disconnect":
                 return
             body.extend(message.get("body", b""))
-            if len(body) > self.max_bytes:
-                await self._reject(send, 413, "Request body exceeds the allowed size")
+            if len(body) > max_bytes:
+                await self._reject(
+                    send,
+                    413,
+                    "Request body exceeds the allowed size",
+                    structured=path in _PRIVATE_ROUTES,
+                    code="request_too_large",
+                )
                 return
             more_body = message.get("more_body", False)
 
@@ -151,8 +333,18 @@ class BoundedAnswerBodyMiddleware:
         await self.app(scope, replay_body, send)
 
     @staticmethod
-    async def _reject(send, status_code: int, message: str) -> None:
-        body = json.dumps({"detail": message}, separators=(",", ":")).encode()
+    async def _reject(
+        send,
+        status_code: int,
+        message: str,
+        *,
+        structured: bool = False,
+        code: str = "request_failed",
+    ) -> None:
+        payload = (
+            {"error": {"code": code, "message": message}} if structured else {"detail": message}
+        )
+        body = json.dumps(payload, separators=(",", ":")).encode()
         await send(
             {
                 "type": "http.response.start",
@@ -167,7 +359,14 @@ class BoundedAnswerBodyMiddleware:
         await send({"type": "http.response.body", "body": body})
 
 
-app.add_middleware(BoundedAnswerBodyMiddleware, max_bytes=MAX_ANSWER_REQUEST_BYTES)
+app.add_middleware(
+    BoundedAnswerBodyMiddleware,
+    max_bytes=MAX_ANSWER_REQUEST_BYTES,
+    path_limits={
+        "/v1/index": MAX_INDEX_REQUEST_BYTES,
+        "/v1/ask": MAX_ASK_REQUEST_BYTES,
+    },
+)
 
 
 def require_service_token(
@@ -237,13 +436,50 @@ async def private_no_store(request, call_next):
     return response
 
 
+@app.exception_handler(WorkerAPIError)
+async def safe_worker_error(_request, exc: WorkerAPIError):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"error": {"code": exc.code, "message": exc.message}},
+        headers={"WWW-Authenticate": "Bearer"} if exc.status_code == 401 else None,
+    )
+
+
 @app.exception_handler(RequestValidationError)
-async def safe_validation_error(_request, _exc):
+async def safe_validation_error(request, _exc):
+    if request.url.path in _PRIVATE_ROUTES:
+        return JSONResponse(
+            status_code=422,
+            content={"error": {"code": "invalid_request", "message": "Request is invalid"}},
+        )
     return JSONResponse(status_code=422, content={"detail": "Request is invalid"})
 
 
+@app.exception_handler(HTTPException)
+async def safe_http_error(request, exc: HTTPException):
+    if request.url.path in _PRIVATE_ROUTES:
+        code, message = {
+            401: ("unauthorized", "Not authenticated"),
+            413: ("request_too_large", "Request body exceeds the allowed size"),
+            422: ("invalid_request", "Request is invalid"),
+            429: ("worker_busy", "Worker is busy; retry later"),
+            503: ("worker_unavailable", "Worker configuration is unavailable"),
+        }.get(exc.status_code, ("request_failed", "Worker request failed"))
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"error": {"code": code, "message": message}},
+            headers=exc.headers,
+        )
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+
 @app.exception_handler(Exception)
-async def safe_unexpected_error(_request, _exc):
+async def safe_unexpected_error(request, _exc):
+    if request.url.path in _PRIVATE_ROUTES:
+        return JSONResponse(
+            status_code=500,
+            content={"error": {"code": "worker_failure", "message": "Worker request failed"}},
+        )
     return JSONResponse(status_code=500, content={"detail": "Worker request failed"})
 
 
@@ -260,6 +496,319 @@ def healthz() -> dict[str, bool]:
 )
 def read_config(config: Annotated[Config, Depends(get_runtime)]) -> ConfigResponse:
     return ConfigResponse(fingerprint=config_fingerprint(config))
+
+
+def _require_kg(strategy: str) -> RetrievalStrategy:
+    if strategy not in {"kg", "vector", "hybrid"}:
+        raise WorkerAPIError(422, "unsupported_strategy", "Retrieval strategy is not supported")
+    if strategy != "kg":
+        raise WorkerAPIError(501, "strategy_unavailable", "Retrieval strategy is not available")
+    return _RETRIEVAL_STRATEGIES["kg"]
+
+
+def _private_error_responses() -> dict[int | str, dict[str, Any]]:
+    return {
+        status: {"model": WorkerErrorResponse, "description": description}
+        for status, description in {
+            401: "Authentication failed",
+            404: "Document artifacts were not found",
+            410: "Stored artifacts have expired",
+            413: "Input exceeds a configured limit",
+            422: "Request is invalid",
+            429: "Worker is busy",
+            500: "Worker request failed",
+            501: "Strategy is not available",
+            502: "Processing failed",
+            503: "Worker configuration is unavailable",
+        }.items()
+    }
+
+
+def _private_run_config(config: Config, root: Path) -> Config:
+    return replace(config, paths=PathsConfig(str(root / "cache"), str(root / "runs")))
+
+
+def _worker_store(config: Config) -> WorkerObjectStore:
+    try:
+        return S3WorkerStore.from_config(config.asset_storage)
+    except (ConfigError, AssetStorageError):
+        raise WorkerAPIError(
+            503, "storage_unavailable", "Private artifact storage is unavailable"
+        ) from None
+
+
+def _worker_artifact_error(exc: Exception) -> WorkerAPIError:
+    if isinstance(exc, WorkerArtifactExpired):
+        return WorkerAPIError(410, "document_expired", "Document artifacts have expired")
+    if isinstance(exc, ConfigError):
+        return WorkerAPIError(
+            503, "provider_unavailable", "Document processing provider is unavailable"
+        )
+    if isinstance(exc, WorkerArtifactError):
+        return WorkerAPIError(502, "artifact_invalid", "Stored document artifacts are invalid")
+    if isinstance(exc, AssetStorageError):
+        return WorkerAPIError(503, "storage_unavailable", "Private artifact storage is unavailable")
+    return WorkerAPIError(502, "processing_failed", "Document processing failed")
+
+
+def _decode_private_pdf(encoded: str, config: Config) -> bytes:
+    encoded_limit = 4 * ((config.worker.max_pdf_bytes + 2) // 3)
+    if len(encoded) > encoded_limit:
+        raise WorkerAPIError(413, "pdf_too_large", "PDF exceeds the configured file-size limit")
+    try:
+        content = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        raise WorkerAPIError(422, "invalid_pdf_base64", "PDF payload is not valid base64") from None
+    if len(content) > config.worker.max_pdf_bytes:
+        raise WorkerAPIError(413, "pdf_too_large", "PDF exceeds the configured file-size limit")
+    if not content.startswith(b"%PDF-"):
+        raise WorkerAPIError(422, "invalid_pdf", "Uploaded content is not a valid PDF")
+    return content
+
+
+@app.post(
+    "/v1/index",
+    response_model=PrivateIndexResponse,
+    tags=["worker"],
+    dependencies=[Depends(require_service_token)],
+    responses=_private_error_responses(),
+)
+def index_private_document(
+    request: PrivateIndexRequest,
+    config: Annotated[Config, Depends(get_runtime)],
+) -> PrivateIndexResponse:
+    _require_kg(request.strategy)
+    if config.parser.provider != "llamaparse":
+        raise WorkerAPIError(
+            503,
+            "hosted_parser_required",
+            "Private indexing requires the configured hosted parser",
+        )
+    content = _decode_private_pdf(request.pdf_base64, config)
+    digest = hashlib.sha256(content).hexdigest()
+    if digest != request.document_id:
+        raise WorkerAPIError(
+            422, "document_id_mismatch", "Document identifier does not match the PDF"
+        )
+    if not _INDEX_GATE.acquire(blocking=False):
+        raise WorkerAPIError(429, "worker_busy", "Worker is busy; retry later")
+    try:
+        with tempfile.TemporaryDirectory(prefix="kanggraph-rag-private-index-") as temporary:
+            root = Path(temporary)
+            source_path = root / "source.pdf"
+            source_path.write_bytes(content)
+            try:
+                page_count = _page_count(source_path, config.worker.max_pages)
+            except HTTPException:
+                raise WorkerAPIError(
+                    422, "invalid_pdf", "Uploaded content is not a readable PDF"
+                ) from None
+            if page_count > config.worker.max_pages:
+                raise WorkerAPIError(413, "too_many_pages", "PDF exceeds the configured page limit")
+            run_config = _private_run_config(config, root)
+            with Tracker.create(
+                run_config.paths.runs_dir,
+                pricing=run_config.llm.pricing,
+                label="worker-private-index",
+                embedding_pricing=run_config.embedding.pricing,
+            ) as tracker:
+                store = _worker_store(config)
+                try:
+                    with tracker.stage("worker_artifact_lookup"):
+                        cached = store.load_document(
+                            request.owner_id,
+                            request.document_id,
+                            _inventory_parser_identity(config),
+                        )
+                except WorkerArtifactExpired:
+                    cached = None
+                except (WorkerArtifactError, AssetStorageError) as exc:
+                    raise _worker_artifact_error(exc) from None
+                if cached is not None:
+                    return PrivateIndexResponse(
+                        strategy="kg",
+                        owner_id=request.owner_id,
+                        document_id=request.document_id,
+                        pages=cached.num_pages,
+                        indexed=True,
+                        cached=True,
+                    )
+                try:
+                    inventory = process_document(
+                        source_path,
+                        request.owner_id,
+                        run_config,
+                        tracker=tracker,
+                        store=store,
+                    )
+                    chunks = chunks_from_inventory(inventory)
+                    with tracker.stage("worker_artifact_store"):
+                        stored = store.save_document(
+                            request.owner_id,
+                            request.document_id,
+                            content,
+                            inventory,
+                            chunks,
+                        )
+                except (ConfigError, AssetStorageError, WorkerArtifactError) as exc:
+                    raise _worker_artifact_error(exc) from None
+                except Exception as exc:
+                    logger.warning(
+                        "worker private indexing failed exception_class=%s", type(exc).__name__
+                    )
+                    raise WorkerAPIError(
+                        502, "processing_failed", "PDF could not be processed"
+                    ) from None
+                return PrivateIndexResponse(
+                    strategy="kg",
+                    owner_id=request.owner_id,
+                    document_id=request.document_id,
+                    pages=stored.num_pages,
+                    indexed=True,
+                    cached=False,
+                )
+    finally:
+        _INDEX_GATE.release()
+
+
+def _validated_worker_citations(value: object) -> list[WorkerCitation]:
+    if not isinstance(value, list):
+        raise WorkerAPIError(502, "invalid_strategy_result", "Retrieval returned invalid citations")
+    citations: list[WorkerCitation] = []
+    for citation in value:
+        if not isinstance(citation, WorkerCitation) or (
+            not isinstance(citation.document_id, str)
+            or type(citation.page) is not int
+            or not isinstance(citation.chunk_id, str)
+            or (citation.asset_id is not None and not isinstance(citation.asset_id, str))
+        ):
+            raise WorkerAPIError(
+                502, "invalid_strategy_result", "Retrieval returned invalid citations"
+            )
+        citations.append(citation)
+    return citations
+
+
+def _validate_worker_answer(
+    result: WorkerAnswer, documents: Sequence[WorkerDocument], document_ids: list[str]
+) -> PrivateAnswer:
+    if not isinstance(result, WorkerAnswer) or not isinstance(result.answer, str):
+        raise WorkerAPIError(502, "invalid_strategy_result", "Retrieval returned an invalid answer")
+    worker_citations = _validated_worker_citations(result.citations)
+    answer = result.answer.strip()
+    if not answer or len(answer) > 32_000:
+        raise WorkerAPIError(502, "invalid_strategy_result", "Retrieval returned an invalid answer")
+    by_id = {document.document_id: document for document in documents}
+    citations: list[PrivateCitation] = []
+    seen: set[tuple[str, str]] = set()
+    for citation in worker_citations:
+        document = by_id.get(citation.document_id)
+        chunk = (
+            next((item for item in document.chunks if item.id == citation.chunk_id), None)
+            if document
+            else None
+        )
+        if (
+            chunk is None
+            or citation.page != chunk.page
+            or (citation.asset_id is not None and citation.asset_id != chunk.asset_id)
+        ):
+            raise WorkerAPIError(
+                502, "invalid_strategy_result", "Retrieval returned invalid citations"
+            )
+        key = (citation.document_id, citation.chunk_id)
+        if key not in seen:
+            citations.append(
+                PrivateCitation(
+                    document_id=citation.document_id,
+                    page=citation.page,
+                    chunk_id=citation.chunk_id,
+                    asset_id=citation.asset_id,
+                )
+            )
+            seen.add(key)
+    if answer == "Not answerable":
+        if citations:
+            raise WorkerAPIError(
+                502, "invalid_strategy_result", "Retrieval returned invalid citations"
+            )
+    elif not citations:
+        raise WorkerAPIError(
+            502, "ungrounded_answer", "Retrieval returned an answer without evidence"
+        )
+    return PrivateAnswer(
+        strategy="kg",
+        document_ids=document_ids,
+        answer=answer,
+        citations=citations,
+    )
+
+
+def _stream_answer(answer: PrivateAnswer) -> Iterator[bytes]:
+    try:
+        yield (AnswerEvent(data=answer).model_dump_json() + "\n").encode("utf-8")
+    except Exception:
+        yield (
+            ErrorEvent(
+                error=StreamError(code="stream_failed", message="Answer stream failed")
+            ).model_dump_json()
+            + "\n"
+        ).encode("utf-8")
+
+
+@app.post(
+    "/v1/ask",
+    response_class=NDJSONResponse,
+    response_model=AnswerEvent | ErrorEvent,
+    tags=["worker"],
+    dependencies=[Depends(require_service_token)],
+    responses=_private_error_responses(),
+)
+def ask_private_documents(
+    request: PrivateAskRequest,
+    config: Annotated[Config, Depends(get_runtime)],
+) -> StreamingResponse:
+    strategy = _require_kg(request.strategy)
+    if not _INDEX_GATE.acquire(blocking=False):
+        raise WorkerAPIError(429, "worker_busy", "Worker is busy; retry later")
+    try:
+        with tempfile.TemporaryDirectory(prefix="kanggraph-rag-private-ask-") as temporary:
+            run_config = _private_run_config(config, Path(temporary))
+            with Tracker.create(
+                run_config.paths.runs_dir,
+                pricing=run_config.llm.pricing,
+                label="worker-private-ask",
+                embedding_pricing=run_config.embedding.pricing,
+            ) as tracker:
+                store = _worker_store(config)
+                documents: list[WorkerDocument] = []
+                try:
+                    with tracker.stage("worker_artifact_load", documents=len(request.document_ids)):
+                        for document_id in request.document_ids:
+                            document = store.load_document(request.owner_id, document_id)
+                            if document is None:
+                                raise WorkerAPIError(
+                                    404, "document_not_found", "Document artifacts were not found"
+                                )
+                            graph = store.load_graph(request.owner_id, document_id)
+                            documents.append(replace(document, graph=graph))
+                    with tracker.stage("worker_retrieve", strategy="kg"):
+                        result = strategy.answer(request.question, documents)
+                except WorkerAPIError:
+                    raise
+                except (WorkerArtifactError, AssetStorageError) as exc:
+                    raise _worker_artifact_error(exc) from None
+                except Exception as exc:
+                    logger.warning(
+                        "worker private retrieval failed exception_class=%s", type(exc).__name__
+                    )
+                    raise WorkerAPIError(
+                        502, "retrieval_failed", "Question could not be answered"
+                    ) from None
+                answer = _validate_worker_answer(result, documents, request.document_ids)
+        return NDJSONResponse(_stream_answer(answer))
+    finally:
+        _INDEX_GATE.release()
 
 
 @app.post(
