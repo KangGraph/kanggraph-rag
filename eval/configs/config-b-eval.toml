@@ -1,0 +1,70 @@
+# Configuration B evaluation profile: shared multimodal inventory + native Cloudflare vectors.
+# The answer and caption profile mirrors the private worker profile
+# (kanggraph-rag.worker-glm-5.3-flash.toml) so Configs B and C share one measured model,
+# temperature, output cap and thinking setting. The parser stays the local evaluation one.
+# Paths are relative to eval/. Do not put API keys here.
+
+[llm]
+base_url = "https://kiyararouter.web.id/v1"
+model = "z-ai/glm-5.3-flash"
+api_key_env = "AI_API_KEY"   # name of the environment variable that holds the key
+temperature = 1.0
+max_output_tokens = 2048
+timeout_s = 120.0
+extra_body = { thinking = { type = "enabled", clear_thinking = false } }
+
+# USD per 1M tokens. Leave unset while unknown: cost is then logged as null, not 0.
+# [llm.pricing]
+# input = 0.0
+# output = 0.0
+
+[embedding]
+# Legacy profile. Configuration B fails closed instead of loading it: there is no local fallback.
+model = "BAAI/bge-m3"
+device = "cpu"
+batch_size = 8
+max_seq_length = 1024
+
+# Configuration B reads only this hosted stanza. Add CLOUDFLARE_ACCOUNT_ID and the token named
+# by api_key_env to the process environment (or a gitignored .env); no credential goes in a file.
+[vector_embedding]
+provider = "cloudflare"
+model = "@cf/google/embeddinggemma-2"
+api_key_env = "CLOUDFLARE_API_TOKEN"
+batch_size = 8
+
+# USD per 1M input tokens from the model page, the same documented rate as the private worker.
+# Usage the provider omits stays null and keeps the cost report incomplete rather than zero.
+[vector_embedding.pricing]
+input = 0.0017
+
+[retrieval]
+backend = "numpy"
+top_k = 5
+# Shared Configuration B formatted-excerpt budget (characters, not tokens). The worker and this
+# adapter pass the same bound into ask(); whole excerpts are admitted in rank order.
+context_max_chars = 12000
+
+[chunking]
+max_chars = 1200
+
+[parser]
+# Local Docling extractor: PDFs do not leave the machine. Figure crops still go to the answer
+# model for captions, so that model must be approved for image input (see docs/config-b-smoke.md).
+provider = "docling"
+ocr = false
+
+# Captions share the answer model and prompt; only thinking is disabled for them, exactly as in
+# the private worker profile. B and C reuse this caption setting.
+[asset_caption]
+extra_body = { thinking = { type = "disabled" } }
+
+[paths]
+cache_dir = ".cache"
+runs_dir = "runs"
+
+# An in-process benchmark is not an HTTP upload, so this bound is deliberately above the private
+# worker's 5 MiB / 10 pages. Exceeding it fails closed; the PDF is never truncated.
+[worker]
+max_pdf_bytes = 134217728   # 128 MiB
+max_pages = 500

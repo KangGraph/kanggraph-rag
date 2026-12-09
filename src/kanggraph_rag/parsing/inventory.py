@@ -116,8 +116,9 @@ def _inventory_parser_identity(config: Config) -> str:
     return f"{parser_signature(config.parser)};inventory={INVENTORY_FORMAT_VERSION}"
 
 
-def _pdf_dimensions(path: Path, config: Config) -> list[tuple[float, float]]:
-    if path.stat().st_size > min(config.worker.max_pdf_bytes, MAX_WORKER_PDF_BYTES):
+def _pdf_dimensions(path: Path, max_pdf_bytes: int, max_pages: int) -> list[tuple[float, float]]:
+    """The caller supplies the bound: worker HTTP caps or an in-process benchmark limit."""
+    if path.stat().st_size > max_pdf_bytes:
         raise ValueError("PDF exceeds the configured file-size limit")
     with path.open("rb") as source:
         if source.read(5) != b"%PDF-":
@@ -130,7 +131,7 @@ def _pdf_dimensions(path: Path, config: Config) -> list[tuple[float, float]]:
         count = len(document)
         if count < 1:
             raise ValueError("PDF has no pages")
-        if count > min(config.worker.max_pages, MAX_WORKER_PAGES):
+        if count > max_pages:
             raise ValueError("PDF exceeds the configured page limit")
         dimensions = []
         for position in range(count):
@@ -668,12 +669,23 @@ def process_document(
     llamaparse_client: Any | None = None,
     converter: Any | None = None,
     image_fetcher: ImageFetcher | None = None,
+    enforce_worker_limits: bool = True,
 ) -> DocumentInventory:
-    """Parse, caption, cache and return the shared document inventory."""
+    """Parse, caption, cache and return the shared document inventory.
+
+    ``enforce_worker_limits=False`` is for in-process runs that are not HTTP uploads (the
+    evaluation benchmark): the configured ``[worker]`` bound still applies, but it may exceed
+    the private worker's own hard caps.
+    """
     path = Path(pdf_path)
     if not path.is_file():
         raise FileNotFoundError(path)
-    dimensions = _pdf_dimensions(path, config)
+    max_pdf_bytes = config.worker.max_pdf_bytes
+    max_pages = config.worker.max_pages
+    if enforce_worker_limits:
+        max_pdf_bytes = min(max_pdf_bytes, MAX_WORKER_PDF_BYTES)
+        max_pages = min(max_pages, MAX_WORKER_PAGES)
+    dimensions = _pdf_dimensions(path, max_pdf_bytes, max_pages)
     sha256 = pdf_sha256(path)
     parser_identity = _inventory_parser_identity(config)
     active_store = store or S3AssetStore.from_config(config.asset_storage)

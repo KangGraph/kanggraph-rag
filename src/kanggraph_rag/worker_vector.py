@@ -16,7 +16,7 @@ import json
 import math
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -30,7 +30,6 @@ from .worker_storage import (
     WorkerArtifactTooLarge,
     WorkerChunk,
     WorkerDocument,
-    WorkerObjectStore,
 )
 
 _VECTOR_SCHEMA_VERSION = 1
@@ -43,6 +42,12 @@ _NORM_TOLERANCE = 1e-2
 
 class WorkerVectorError(WorkerArtifactError):
     """Stored vectors are missing, stale, or inconsistent with the document evidence."""
+
+
+class VectorObjectStore(Protocol):
+    """The one stored read this strategy needs; a full worker store also satisfies it."""
+
+    def load_vectors(self, owner_id: str, document_id: str) -> str | None: ...
 
 
 def require_hosted_embedding(config: EmbeddingConfig) -> None:
@@ -218,7 +223,7 @@ def _require_matching_identity(
 
 
 def load_document_vectors(
-    store: WorkerObjectStore,
+    store: VectorObjectStore,
     documents: Sequence[WorkerDocument],
     config: Config,
     tracker: Tracker,

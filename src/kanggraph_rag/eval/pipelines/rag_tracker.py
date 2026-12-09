@@ -9,13 +9,19 @@ from kanggraph_rag.tracker import Tracker as PipelineTracker
 
 
 class JournalTracker(PipelineTracker):
-    def __init__(self, journal, run_id, config, reported_cost_policy="unknown"):
+    def __init__(
+        self, journal, run_id, config, reported_cost_policy="unknown", embedding_pricing=None
+    ):
         # Do not call super(): the evaluator already owns the file and its lock.
         self.journal = journal
         self.path = journal.path
         self.run_id = run_id
         self.pricing = config.llm.pricing
-        self.embedding_pricing = config.embedding.pricing
+        # A pipeline chooses which embedding profile prices its retrieval calls; the legacy
+        # [embedding] stanza is only the default.
+        self.embedding_pricing = (
+            config.embedding.pricing if embedding_pricing is None else embedding_pricing
+        )
         self.answer_provider = config.llm.base_url
         self.question_id = None
         self.phase = "preparation"

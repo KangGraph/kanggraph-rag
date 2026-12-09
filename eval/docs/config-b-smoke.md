@@ -1,0 +1,127 @@
+# Configuration B bounded live smoke
+
+A 20-question run of the real Configuration B path through `kg-eval`: the shared worker
+inventory (page text, table structure, captioned figures with asset IDs and crops), document and
+query prefixes, native Cloudflare EmbeddingGemma 2 vectors, `VectorRetriever` ranking, and the
+shared answer prompt/model/budget. It reuses the frozen KAN-11 subset and its manifest identity.
+
+**Status: not run.** Do not execute this until the coordinator/team agrees on the provider, cost
+and data bounds below. It makes paid external calls and leaves the machine. A full KAN-23 run is
+out of scope. Live image-input support for figure captions has not been verified.
+
+## What is configured
+
+| File | Purpose |
+| --- | --- |
+| `configs/mmlongbench-doc-config-b.yaml` | dataset, frozen manifest, 20-question bound, extractor |
+| `configs/config-b-eval.toml` | answer/caption model, Cloudflare embedding profile and price, parser, shared context budget |
+
+The run selects `strategy: config-b`, which `ConfigBPipeline` requires; the legacy `vector`
+baseline cannot be labeled as B. The first 20 questions of the frozen seed-42 subset run because
+`run.max_questions: 20`; per the pinned manifest they span 11 PDFs and 425 pages. That is a
+question count, not a spend cap, and the report is `partial` (exit code 2) by design.
+
+The answer and caption profile mirrors the private worker
+(`kanggraph-rag.worker-glm-5.3-flash.toml`): `z-ai/glm-5.3-flash`, temperature 1.0, a 2,048-token
+output cap, thinking enabled for answers and disabled for captions. Configs B and C share this
+model, prompt, parser and context budget. The parser stays the explicit local Docling path, and
+the answer extractor is KAN-11's separate calibrated model, not the answer model.
+
+## Data and external providers involved
+
+- **Dataset**: the pinned public MMLongBench-Doc revision `d73f0dc0…` (1,082 rows). `prepare` may
+  maintain the frozen sampling profile and download/validate the whole frozen subset, while only
+  the PDFs selected for the 20 questions are parsed, captioned and embedded by the B path. Public
+  benchmark PDFs, not user documents.
+- **Local**: Docling parses the selected PDFs; no PDF leaves the machine. Inventories, crops and
+  vectors live in `eval/data/config-b-artifacts` (gitignored disposable storage, never the
+  production S3 bucket), scoped to the run ID. A new run ID prepares its own copy; only `--resume`
+  of the same ID reuses the earlier paid preparation.
+- **Cloudflare Workers AI**: document excerpts and question text are embedded by
+  `@cf/google/embeddinggemma-2` through the native `/ai/run` route. Needs
+  `CLOUDFLARE_ACCOUNT_ID` and the token named by `vector_embedding.api_key_env`.
+- **Answer/caption model** (`llm.base_url` / `llm.model`): receives excerpts and the question for
+  each answer, and each figure crop as an image for captioning during preparation. Needs the key
+  named by `llm.api_key_env`. Confirm the approved model accepts image input; if it does not,
+  agree an approved caption-capable model and record it — that changes the comparison settings
+  and requires a new run ID.
+- **Answer extractor** (`extractor`): receives only the question and the answer text. Needs the
+  variables named by `base_url_env` and `api_key_env`. The configured model is the extractor
+  profile already used in the Kiyara checks; replace it with the exact approved ID if different.
+
+No backend, production storage, database, deployment or KG/hybrid path is touched. For the
+20-question bound, exactly one answer call, one extraction call and one query embedding happen
+per question. Caption calls equal the number of visual assets (images, charts, diagrams; tables
+are not captioned) in the selected PDFs, and embedding requests equal the text/table/caption
+chunks summed per document and split by `vector_embedding.batch_size` — so both depend on document
+content and chunking, not one call per PDF. `max_attempts_per_stage: 1` means no paid stage
+retry. Each document's vector artifact is capped at the shared 8 MiB worker artifact limit and
+fails closed rather than truncating.
+
+## Commands
+
+From the repository root, after the frozen manifest exists:
+
+```sh
+uv run kg-eval prepare --config eval/configs/mmlongbench-doc-config-b.yaml
+uv run --env-file .env kg-eval run --config eval/configs/mmlongbench-doc-config-b.yaml --run-id config-b-smoke-01
+uv run --env-file .env kg-eval run --config eval/configs/mmlongbench-doc-config-b.yaml --resume config-b-smoke-01
+uv run kg-eval report --run eval/runs/config-b-smoke-01
+```
+
+Use `--resume` only with the same run ID; a new ID is a new paid preparation and run. Keep `.env`
+gitignored and never print, copy or commit its values. The first Docling run may download local
+parser models; that is existing behaviour, not a Cloudflare fallback.
+
+## Sanitized aggregate evidence only
+
+Share aggregate numbers and status values only. Never post `tracker.jsonl`, `results.jsonl`,
+`manifest.json`, `config.resolved.yaml`, `metrics.json` itself, or any sample/document/run IDs,
+filenames, paths, crop keys, prompt/excerpt text, raw responses, endpoints or credentials. Do not
+copy `pipeline_metadata.comparison_settings`, `cost.models` or `extractor_metadata`: provider
+fields can be endpoint URLs and the settings blocks include paths. This whitelist keeps numeric
+aggregates, statuses and reproducibility hashes:
+
+```sh
+jq '{mode, strategy, status, manifest_hash, comparison_hash,
+     planned: .overall.planned, completed: .overall.completed, failures: .overall.failures,
+     accuracy: .overall.accuracy, f1: .overall.f1,
+     recall: (.overall.page_recall | with_entries(.value |= {value, n_scored})),
+     latency_ms: .overall.latency_ms,
+     cost: {status: .cost.status, total_usd: .cost.total_cost_usd,
+            known_usd: .cost.known_cost_usd, unknown_attempts: .cost.unknown_attempts,
+            usd_assumed: .cost.usd_currency_assumed,
+            by_stage: (.cost.by_stage
+                       | with_entries(.value |= {known_cost_usd, calls, unknown_calls}))}}' \
+  eval/runs/config-b-smoke-01/metrics.json
+```
+
+Report model IDs separately, as literal strings, only after checking them against the run:
+answer/caption `z-ai/glm-5.3-flash`, embeddings `@cf/google/embeddinggemma-2`, extractor the
+approved exact ID. `null` cost fields are honest gaps (unknown extraction price or missing
+usage), not zero spend.
+
+## Bounded fake reproduction (safe to run any time)
+
+```sh
+uv run pytest tests/eval/test_eval_config_b.py -q
+```
+
+This is the credential-free reproduction of the same plugin/runner boundary: a 12-page synthetic
+PDF above the worker demo cap, caption/table/crop evidence, Cloudflare pricing in the one
+journal, retrieved-versus-cited recall, and fresh-run isolation versus same-ID resume reuse. It
+makes no network or provider calls.
+
+## Gate conditions before running
+
+1. Team approves the 20-question bound, the Cloudflare embedding price, and the answer, caption
+   and extraction models (including image input for captions).
+2. The frozen manifest identity matches the expected snapshot; a changed manifest/config/code
+   fingerprint blocks resume rather than mixing runs.
+3. The Cloudflare and answer credentials are provided through the named environment variables.
+4. A run counts as evidence only if all 20 questions complete and cost status is explained.
+   Any failure is a bug to diagnose; rerunning the same questions is a new paid run.
+
+Recall@k is computed from the ranked `retrieved_pages` recorded before generation, not from the
+model's citations. The journal keeps both lists, plus per-question latency, asset IDs/crop
+provenance, usage and the priced embedding calls in the evaluator's single journal.

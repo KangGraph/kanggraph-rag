@@ -4,6 +4,7 @@ import pytest
 
 from conftest import read_events
 from fakes import FakeConverter, FakeEmbedder, FakeLLM, item, make_pdf
+from kanggraph_rag.answering import prompt
 from kanggraph_rag.config import Config, EmbeddingConfig, PathsConfig, RetrievalConfig
 from kanggraph_rag.pipeline import ask, index_pdf
 from kanggraph_rag.tracker import Tracker
@@ -110,4 +111,22 @@ def test_a_document_without_text_is_not_answerable_and_the_model_is_not_called(
 
     assert result.answer == NOT_ANSWERABLE
     assert result.extra == {"reason": "no_chunks"}
+    assert llm.calls == []
+
+
+def test_the_context_budget_admits_whole_excerpts_in_rank_order(index, config, tracker):
+    full = run(index, config, tracker, FakeLLM(text="ok"), max_context_chars=10_000)
+    assert len(full.retrieved) == 2
+    first = prompt.format_excerpt(full.retrieved[0])
+    tight = run(index, config, tracker, FakeLLM(text="ok"), max_context_chars=len(first))
+    assert [item.chunk.id for item in tight.retrieved] == [full.retrieved[0].chunk.id]
+    with pytest.raises(ValueError, match="positive integer"):
+        run(index, config, tracker, FakeLLM(text="ok"), max_context_chars=0)
+
+
+def test_a_budget_below_one_excerpt_skips_the_model_and_abstains(index, config, tracker):
+    llm = FakeLLM()
+    result = run(index, config, tracker, llm, max_context_chars=1)
+    assert result.retrieved == []
+    assert result.answer == NOT_ANSWERABLE
     assert llm.calls == []

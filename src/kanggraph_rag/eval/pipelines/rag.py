@@ -82,7 +82,13 @@ class RagPipeline:
         self.retrievers = {}
         self.llm = None
         self.embedder = None
-        self.tracker = None
+        self._tracker: JournalTracker | None = None
+
+    @property
+    def tracker(self) -> JournalTracker:
+        if self._tracker is None:
+            raise RuntimeError("bind_tracker must be called before preparing or answering")
+        return self._tracker
 
     def describe(self):
         settings = asdict(self.config)
@@ -117,7 +123,7 @@ class RagPipeline:
     def bind_tracker(self, journal, *, run_id, strategy):
         if strategy != "vector" and not self.factory:
             raise ValueError("non-vector strategy requires a retriever_factory; no fallback")
-        self.tracker = JournalTracker(journal, run_id, self.config, self.reported_cost_policy)
+        self._tracker = JournalTracker(journal, run_id, self.config, self.reported_cost_policy)
 
     def _check_index(self, document, index):
         if index.doc_id != document.sha256[:12] or index.num_pages != document.page_count:

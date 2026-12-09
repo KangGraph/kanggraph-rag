@@ -79,6 +79,9 @@ class EmbeddingConfig:
 class RetrievalConfig:
     top_k: int = 5
     backend: str = "numpy"
+    # Formatted-excerpt character budget for the context sent to the answer model. Shared by
+    # Configuration B's worker and evaluation paths; characters, not tokens.
+    context_max_chars: int = 12000
 
 
 @dataclass(frozen=True)

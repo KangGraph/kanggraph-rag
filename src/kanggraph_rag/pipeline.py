@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from .answering.citations import is_not_answerable, parse_citations
-from .answering.prompt import build_messages
+from .answering.prompt import build_messages, format_excerpt
 from .config import Config, ConfigError
 from .indexing.chunking import merge_chunks
 from .indexing.embedder import load_embedder
@@ -21,7 +21,7 @@ from .parsing.docling_parser import parse_pdf, parser_signature, pdf_sha256
 from .retrieval.base import Retriever
 from .retrieval.vector import VectorRetriever
 from .tracker import Tracker
-from .types import NOT_ANSWERABLE, AskResult, DocIndex, Embedder, ranked_pages
+from .types import NOT_ANSWERABLE, AskResult, DocIndex, Embedder, RetrievedChunk, ranked_pages
 
 
 def index_pdf(
@@ -113,8 +113,13 @@ def ask(
     llm: LLMClient | None = None,
     embedder: Embedder | None = None,
     question_id: str | None = None,
+    max_context_chars: int | None = None,
 ) -> AskResult:
     """Answer ``question`` from ``index``, citing chunks and pages that were in the context."""
+    if max_context_chars is not None and (
+        type(max_context_chars) is not int or max_context_chars <= 0
+    ):
+        raise ValueError("max_context_chars must be a positive integer")
     if retriever is None:
         active_embedder = embedder or load_embedder(config.embedding, tracker)
         if config.retrieval.backend == "numpy":
@@ -128,6 +133,9 @@ def ask(
         else:
             raise ConfigError(f"Unsupported retrieval backend: {config.retrieval.backend}")
     retrieved = retriever.retrieve(question, question_id=question_id)
+    # None keeps the legacy callers unbounded; Configuration B passes its configured budget.
+    if max_context_chars is not None:
+        retrieved = _within_budget(retrieved, max_context_chars)
 
     if not retrieved:
         # Nothing to ground an answer on, for example a scanned PDF with OCR off. Do not call the
@@ -167,3 +175,15 @@ def ask(
         run_log_path=str(tracker.path),
         question_id=question_id,
     )
+
+
+def _within_budget(retrieved: list[RetrievedChunk], max_chars: int) -> list[RetrievedChunk]:
+    """Whole excerpts in rank order until the next formatted excerpt would exceed the budget."""
+    selected, length = [], 0
+    for item in sorted(retrieved, key=lambda item: item.rank):
+        size = len(format_excerpt(item)) + (2 if selected else 0)
+        if length + size > max_chars:
+            break
+        selected.append(item)
+        length += size
+    return selected

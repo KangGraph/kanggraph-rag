@@ -936,8 +936,14 @@ def _vector_answer(
             503, "embedding_unavailable", "Hosted vector embeddings are unavailable"
         ) from None
     retriever = VectorRetriever(index, QuestionEmbedder(embedder), tracker, config.retrieval.top_k)
+    # The evaluation adapter passes this same bound into ask(); worker and harness agree.
     result = ask(
-        question=question, index=index, config=config, tracker=tracker, retriever=retriever
+        question=question,
+        index=index,
+        config=config,
+        tracker=tracker,
+        retriever=retriever,
+        max_context_chars=config.retrieval.context_max_chars,
     )
     return worker_answer(result, documents)
 
