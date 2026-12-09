@@ -9,8 +9,8 @@ extraction/rule scoring, page recall, cost/latency reports, evidence breakdowns 
 backend chat API for benchmark measurements. The optional `backend-smoke` command remains an
 application integration check.
 
-Verification uses fakes and HTTP mocks. A real-model smoke and calibrated cheap extractor are
-still pending; full B/C runs belong to their final-run tickets. See [verification](docs/verification.md).
+Automated verification uses fakes and HTTP mocks. Manual Kiyara smoke and extraction checks
+are documented in [verification](docs/verification.md); full B/C runs belong to their final-run tickets.
 
 ## Setup
 
@@ -87,12 +87,49 @@ and API keys are excluded from extractor metadata. Rotating the API key does not
 
 - **Accuracy and F1** follow the [official MMLongBench-Doc scorer](https://github.com/mayubo2333/MMLongBench-Doc/blob/d73f0dc0be7e0a2ff6a403d5fe65fcd96461f384/eval/eval_score.py). Accuracy averages per-answer scores, including fractional ANLS scores. F1 uses correct answer credit and abstention-aware denominators, not token overlap. Numerical tolerance and list handling are retained. Safe literal parsing replaces `eval`; malformed/empty lists score zero.
 - **Page recall@k** is the intersection of unique retrieved `(document_id, physical_page_number)` pairs with gold pages, divided by the gold count, then averaged over eligible questions. This is an added retrieval diagnostic, not the benchmark's answer F1. Missing labels and unsupported ranking yield `null` with reasons; an actual empty retrieval yields zero.
-- **Costs** use explicit USD amounts or configured prices. The Python tracker estimates from
-  TOML token rates (record their source/date with the experiment); extraction uses a dated price table, including cached token accounting. Missing usage/prices produce incomplete costs. Retrieval/generation, extraction and preparation are separate. Reasoning tokens are included in output totals, not added twice.
+- **Costs** preserve the provider's raw `usage.cost` as `reported_cost`. Both the Python adapter
+  and extractor accept `reported_cost_policy`: `unknown` (default, no USD conversion),
+  `usd_assumed` (explicit assumption), or `usd_verified` (use only with provider confirmation).
+  Reports flag assumed currency with `usd_currency_assumed` and per-call `cost_basis`.
+  Otherwise costs can use configured token rates (record their source/date). Missing charges
+  and prices produce incomplete costs. A valid provider charge survives malformed token metadata.
+  Retrieval/generation, extraction and preparation are separate. Reasoning tokens are included
+  in output totals, not added twice. Local CPU/model-download costs are excluded.
 - **Latencies** report mean, p50 and p95, with active invocation wall time separate. Checkpointed stage times and retry/backoff times are retained on resume. Time spent offline between invocations is excluded.
 - **Breakdowns** cover evidence type, page scope, and answerability. Counts and recall denominators accompany metrics; evidence groups overlap, so their counts/costs are not additive. Standard page scope uses unique valid pages and does not pretend to reproduce the upstream raw-list scope breakdown.
 
-The official extraction prompt is pinned in `../src/kanggraph_rag/eval/resources/extraction_prompt.md`. `OpenAICompatibleExtractor` implements the HTTP contract and is tested with a mock transport, including usage retention on parse failure. Malformed usage records a failed extraction with unknown cost; it cannot silently disappear from the cost report. It has not made paid calls. An inexpensive extractor must be configured, calibrated, and identified in live reports; no cheap model is silently substituted for the original GPT-4o protocol. Operational errors are scored zero and never treated as successful abstention.
+The official extraction prompt is pinned in `../src/kanggraph_rag/eval/resources/extraction_prompt.md`.
+`OpenAICompatibleExtractor` has mock transport coverage and a separate manual calibration script.
+Malformed usage records a failed extraction while retaining any valid reported charge. Usage logs
+separate `model_requested` from the actual response `model`; `metrics.json` summarizes both.
+An inexpensive extractor must be configured, checked, and identified in live reports; using
+DeepSeek differs from the original GPT-4o protocol. Operational errors are scored zero and never
+treated as successful abstention. Passing eight checks is not broad benchmark validation.
+
+## Reproduce the bounded Kiyara checks
+
+Keep `AI_API_KEY` in the ignored root `.env`. The following config explicitly assumes that
+Kiyara's `usage.cost` is USD; the currency has not been independently confirmed. The policy
+applies separately to answer and extraction calls, not unrelated embedding/parser providers.
+
+```powershell
+$env:KG_EVAL_EXTRACTOR_URL = 'https://kiyararouter.web.id/v1'
+uv run python scripts/prepare_eval_smoke.py
+uv run --env-file .env kg-eval run --config eval/configs/kiyara-smoke.yaml --run-id kiyara-dataset-smoke-NEW
+uv run --env-file .env python scripts/calibrate_eval_extractor.py --config eval/configs/kiyara-smoke.yaml --run-id kiyara-calibration-NEW
+```
+
+The preparation script takes two fixed questions and one complete 10-page PDF from the existing
+200-question snapshot, checks the PDF hash, and saves a separate canonical dataset. This is a
+small integration sample, not a representative subset or a final B/C run. The main frozen subset
+is unchanged. PDF parsing and BGE embeddings run locally; initial model downloads can be large.
+
+Calibration uses eight predefined question/response pairs with expected outputs stored in
+`examples/extractor-calibration.json`. Only questions and responses enter extractor requests.
+It checks official rule-score agreement and output format, including preserving an incorrect
+response and recognizing abstention. Calibration is not training or document QA evaluation.
+Each run has one journal. The calibration script refuses reuse of a run journal; inspect its
+`result.json` and `tracker.jsonl` before choosing a new run ID that makes new paid calls.
 
 ## Extend and integrate
 

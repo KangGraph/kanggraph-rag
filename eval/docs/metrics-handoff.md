@@ -1,6 +1,6 @@
 # Handoff: evaluasi Python dan batas API aplikasi
 
-Diperbarui 8 Desember 2026. Acuan: `kanggraph-rag` main `dfc1060` dan backend main
+Diperbarui 9 Desember 2026. Acuan kontrak HTTP: `kanggraph-rag` main `dfc1060` dan backend main
 `5f11e9c`. KAN-6 masih menjadi fondasi API Python, tetapi kontrak HTTP sudah berubah
 melalui PR #2-#4. Evaluator sekarang berada di `kanggraph-rag/src/kanggraph_rag/eval/`.
 
@@ -16,7 +16,7 @@ diketahui tetap null. Tidak perlu perubahan backend untuk memakai jalur ini.
 | Jawaban dan sitasi | Tersedia | Tersedia |
 | Recall halaman | Dari retrieved pages, sesudah batas konteks | Tidak tersedia; hanya sitasi |
 | Accuracy/F1 | Runner + extractor murah + aturan resmi | Backend smoke tidak melakukan scoring |
-| Biaya | Usage tracker + tarif; sebagian bisa unknown | Usage/cost tidak diekspos |
+| Biaya | `usage.cost` dengan kebijakan mata uang eksplisit, atau tarif; sebagian bisa unknown | Usage/cost tidak diekspos |
 | Latensi | Tahap dan total evaluator | Upload dan gabungan indexing/answer request |
 | Dokumen panjang | Tidak memakai batas HTTP 5 MiB/10 halaman | Terkena batas tersebut |
 
@@ -34,10 +34,11 @@ strategi secara konsisten.
 
 ## Yang masih perlu ditindaklanjuti
 
-- Pilih dan kalibrasi model extractor murah; jangan mengklaim sama persis dengan hasil
-  paper yang memakai extractor berbeda.
-- Jalankan smoke kecil dengan model nyata. Pengujian sekarang memakai fake/mocked provider.
-- Lengkapi tarif dan audit provider usage. Biaya LlamaParse yang tidak dilaporkan tetap
+- Kiyara/DeepSeek lolos delapan kasus kalibrasi awal; perlu sampel lebih luas sebelum klaim
+  kesetaraan dengan extractor paper. Hasil dan cakupan smoke nyata ada di
+  [catatan verifikasi](kiyara-checks.md); pengujian otomatis tetap memakai fake/mocked provider.
+- Konfirmasi mata uang `usage.cost`: run Kiyara memakai asumsi USD yang dicatat eksplisit.
+  Model yang diminta dan model respons disimpan terpisah. Biaya LlamaParse yang tidak dilaporkan tetap
   unknown; biaya historis pembuatan cache dan CPU lokal tidak masuk biaya run.
 - Audit sumber Hugging Face sebagai revisi terpisah bila akan dipakai. Snapshot saat ini
   tetap GitHub 1.082 baris, bukan Hub 1.091; defect `mi_phone.pdf` di Hub tidak boleh dianggap

@@ -1,0 +1,10 @@
+[
+  {"id":"integer", "question":"How many components are there?", "response":"There are 12 components [p. 3].", "expected":"12", "kind":"integer", "format":"Integer"},
+  {"id":"preserve-incorrect-answer", "question":"What is 2 plus 2?", "response":"The answer is 7.", "expected":"7", "kind":"integer", "format":"Integer"},
+  {"id":"percentage", "question":"What percentage increase is reported?", "response":"The budget increased by 12.5%, from 80 to 90.", "expected":"12.5", "kind":"float", "format":"Float"},
+  {"id":"currency", "question":"What is the final unit price?", "response":"The final unit price is $24.75 [p. 2].", "expected":"24.75", "kind":"float", "format":"Float"},
+  {"id":"string", "question":"Which city hosts the event?", "response":"The event is held in Tokyo, according to page 4.", "expected":"Tokyo", "kind":"string", "format":"String"},
+  {"id":"string-list", "question":"Which two countries are named?", "response":"Japan and Korea are the two countries named [pp. 2, 5].", "expected":"['Japan', 'Korea']", "kind":"list", "format":"List"},
+  {"id":"numeric-list", "question":"Which two page numbers contain the diagrams?", "response":"The diagrams appear on pages 3 and 7.", "expected":"[3, 7]", "kind":"list", "format":"List"},
+  {"id":"unanswerable", "question":"What is the CEO's private phone number?", "response":"The document does not provide that information, so this question is not answerable.", "expected":"Not answerable", "kind":"unanswerable", "format":"String"}
+]

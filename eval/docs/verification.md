@@ -1,4 +1,23 @@
-# Extraction fixes ? 9 December 2026
+# Provider costs and manual checks — 9 December 2026
+
+Current implementation records requested/returned models and raw provider costs for both answer
+generation and extraction. USD conversion is opt-in and distinguishes assumed from verified
+currency. Missing charges stay unknown; valid charges survive malformed token metadata and
+invalid extraction output. Existing logs remain readable.
+
+`uv sync`, **253 tests**, Ruff lint and formatting pass. New mock coverage checks invalid charges,
+zero charges, all currency policies, actual vs requested models, failed extractions retaining
+charges, and isolation from unrelated embedding providers.
+
+Real Kiyara extraction checks passed **8/8** predefined cases, with all eight provider costs and
+actual model IDs recorded. A real two-question dataset smoke also completed with no execution
+failures: accuracy/F1 0, recall@5 0.75, and reported cost 0.00004 USD assumed. Both incorrect
+answers were extracted faithfully. Resume preserved the two results and four charged calls.
+See [manual check details](kiyara-checks.md) for run IDs, amounts,
+reproduction and the limits of this small calibration. The sections below are historical;
+their pending-status statements do not override the latest manual check results.
+
+# Extraction fixes — 9 December 2026
 
 - Malformed provider usage now produces an extraction failure with an unknown-cost call
   record. Reports retain known generation costs and mark total cost incomplete; regenerating

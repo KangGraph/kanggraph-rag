@@ -84,18 +84,28 @@ endpoint blocks resume, while key rotation at the same endpoint is allowed. Cust
 that resolve external settings should implement this hook; otherwise only their configured
 options and code are fingerprinted.
 
-A response with malformed usage fails extraction with a `StageError` carrying an unknown-cost
-call. Its valid response model and call ID are retained when available. Missing usage is still
-allowed but remains unknown. Valid usage survives an answer-format parsing failure. Reports keep
-known costs and count unknown calls, including after report regeneration or resume.
+A response with malformed token usage fails extraction with a `StageError` carrying the call.
+Its valid response model, call ID and provider charge are retained when available. Missing usage
+is allowed but remains unknown. Valid usage survives an answer-format parsing failure. Reports
+keep known costs and count unknown calls, including after report regeneration or resume.
 
 Usage model IDs and cached/reasoning counts can be null. Unknown provider model IDs are never
 replaced with the requested ID. Raw pipeline telemetry retains requested IDs and provider fields.
-`reported_cost` from the pipeline is not assumed to be USD; only its calculated `cost_usd` is used.
+`Usage.model_requested` and `Usage.model` distinguish requested and provider-reported models.
+`Usage.reported_cost` preserves a finite nonnegative numeric `usage.cost`, including zero.
+By default its currency is unknown. Set `reported_cost_policy` separately in pipeline/extractor
+options to `usd_assumed` or `usd_verified` to populate `cost_usd`. Assumed USD is marked
+`cost_basis: provider_usd_assumed`, `status: estimated`, and `usd_currency_assumed: true` in reports.
+Verified USD uses `provider_usd`/`reported`; configured pipeline token estimates use `token_rates`.
+The answer provider's currency policy does not affect another embedding or parsing provider.
+The report's cost `status: complete` means all recorded charges are covered; check the separate
+currency-assumption flag before treating the number as verified USD. Model summaries contain
+both requested and reported IDs; missing reported IDs stay null.
 Remote parsing without known charges makes preparation cost incomplete. Known calls remain in
 the journal even when a later step fails.
 
-Real-model smoke, cheap-extractor calibration and final B/C runs remain pending.
+See [verification](verification.md) for manual smoke and extractor checks. Full B/C runs remain
+separate; a small extractor check does not establish agreement across the full benchmark.
 
 ## Optional HTTP integration
 
