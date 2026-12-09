@@ -51,6 +51,7 @@ def export(events, directory: Path):
         "strategy": header.get("strategy"),
         "comparison_hash": header.get("comparison_hash"),
         "pipeline_metadata": header.get("pipeline_metadata", {}),
+        "extractor_metadata": header.get("extractor_metadata", {}),
         "manifest_hash": header["manifest"]["manifest_hash"],
         "dataset_revision": dataset.revision,
         "fingerprint": header["fingerprint"],

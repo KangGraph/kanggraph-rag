@@ -78,6 +78,11 @@ Run outputs: `config.resolved.yaml`, `manifest.json`, **one `tracker.jsonl`**, `
 
 Resume checks configuration, manifest, code, and plugin resource fingerprints. A stored pipeline response is reused after an interruption before extraction; a stored extraction is reused before scoring. Completed/terminal-failed questions are skipped. Retrying a terminal failure requires a new run in this version. Each question contributes one final result; unique call IDs retain all known retry costs. An interrupted in-flight call is recorded as having an unknown outcome. Exactly-once external billing is not promised. Only one process can write a run tracker; an incomplete last line can be recovered, but corruption in a complete line is rejected.
 
+The OpenAI-compatible extractor also fingerprints its resolved endpoint, requested model,
+effective generation parameters and prompt. Changing the endpoint environment variable requires
+a new run, even if the YAML is unchanged. Only an endpoint digest is stored; raw endpoint values
+and API keys are excluded from extractor metadata. Rotating the API key does not invalidate resume.
+
 ## Metrics and provenance
 
 - **Accuracy and F1** follow the [official MMLongBench-Doc scorer](https://github.com/mayubo2333/MMLongBench-Doc/blob/d73f0dc0be7e0a2ff6a403d5fe65fcd96461f384/eval/eval_score.py). Accuracy averages per-answer scores, including fractional ANLS scores. F1 uses correct answer credit and abstention-aware denominators, not token overlap. Numerical tolerance and list handling are retained. Safe literal parsing replaces `eval`; malformed/empty lists score zero.
@@ -87,7 +92,7 @@ Resume checks configuration, manifest, code, and plugin resource fingerprints. A
 - **Latencies** report mean, p50 and p95, with active invocation wall time separate. Checkpointed stage times and retry/backoff times are retained on resume. Time spent offline between invocations is excluded.
 - **Breakdowns** cover evidence type, page scope, and answerability. Counts and recall denominators accompany metrics; evidence groups overlap, so their counts/costs are not additive. Standard page scope uses unique valid pages and does not pretend to reproduce the upstream raw-list scope breakdown.
 
-The official extraction prompt is pinned in `../src/kanggraph_rag/eval/resources/extraction_prompt.md`. `OpenAICompatibleExtractor` implements the HTTP contract and is tested with a mock transport, including usage retention on parse failure. It has not made paid calls. An inexpensive extractor must be configured, calibrated, and identified in live reports; no cheap model is silently substituted for the original GPT-4o protocol. Operational errors are scored zero and never treated as successful abstention.
+The official extraction prompt is pinned in `../src/kanggraph_rag/eval/resources/extraction_prompt.md`. `OpenAICompatibleExtractor` implements the HTTP contract and is tested with a mock transport, including usage retention on parse failure. Malformed usage records a failed extraction with unknown cost; it cannot silently disappear from the cost report. It has not made paid calls. An inexpensive extractor must be configured, calibrated, and identified in live reports; no cheap model is silently substituted for the original GPT-4o protocol. Operational errors are scored zero and never treated as successful abstention.
 
 ## Extend and integrate
 

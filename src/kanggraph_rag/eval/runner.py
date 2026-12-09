@@ -69,6 +69,7 @@ def run(config, root: Path, run_id=None, resume=None, _checkpoint=lambda stage: 
     if config.run.mode == "live" and config.run.max_attempts_per_stage != 1:
         raise ValueError("live runs require max_attempts_per_stage: 1; paid retries are explicit")
     pipeline_metadata = pipeline.describe() if hasattr(pipeline, "describe") else {}
+    extractor_metadata = extractor.describe() if hasattr(extractor, "describe") else {}
     frozen_config = config.model_dump()
     fingerprint = digest(
         {
@@ -77,6 +78,7 @@ def run(config, root: Path, run_id=None, resume=None, _checkpoint=lambda stage: 
             "implementation": implementation_hash(config, root),
             "scorer": VERSION,
             "pipeline_metadata": pipeline_metadata,
+            "extractor_metadata": extractor_metadata,
         }
     )
     directory.mkdir(parents=True, exist_ok=True)
@@ -93,11 +95,13 @@ def run(config, root: Path, run_id=None, resume=None, _checkpoint=lambda stage: 
                 mode=config.run.mode,
                 strategy=config.strategy,
                 pipeline_metadata=pipeline_metadata,
+                extractor_metadata=extractor_metadata,
                 comparison_hash=digest(
                     {
                         "manifest": manifest["manifest_hash"],
                         "settings": pipeline_metadata.get("comparison_settings"),
                         "extractor": frozen_config["extractor"],
+                        "extractor_metadata": extractor_metadata,
                         "scorer": VERSION,
                         "max_questions": config.run.max_questions,
                     }

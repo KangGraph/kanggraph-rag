@@ -7,8 +7,18 @@ from pathlib import Path
 
 import httpx
 
+from kanggraph_rag.eval.io import digest
 from kanggraph_rag.eval.pipelines.protocol import StageError
 from kanggraph_rag.eval.schemas import Extraction, Usage
+
+
+def usage_mapping(value):
+    """Missing usage is unknown; malformed usage must not be mistaken for missing."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError("expected a usage object")
+    return value
 
 
 def parse_extraction(text: str) -> Extraction:
@@ -70,6 +80,17 @@ class OpenAICompatibleExtractor:
             encoding="utf-8"
         )
 
+    def describe(self):
+        """Fingerprint effective settings without persisting environment secrets."""
+        return {
+            "provider": self.provider,
+            "model_requested": self.model,
+            # The URL may itself contain credentials; store only its digest.
+            "endpoint_sha256": digest(self.base_url),
+            "request_parameters": dict(self.parameters),
+            "prompt_sha256": digest(self.prompt),
+        }
+
     def extract(self, question: str, response: str) -> Extraction:
         payload = {
             "model": self.model,
@@ -81,6 +102,13 @@ class OpenAICompatibleExtractor:
         }
         headers = {"Authorization": f"Bearer {self.key}"}
         url = self.base_url + "/chat/completions"
+        # Keep a valid unknown-cost record even if response/usage parsing fails.
+        record = Usage(
+            call_id=f"{self.provider}:{uuid.uuid4().hex}",
+            stage="extraction",
+            provider=self.provider,
+            model=None,
+        )
         try:
             if self.client is not None:
                 result = self.client.post(url, headers=headers, json=payload)
@@ -94,28 +122,33 @@ class OpenAICompatibleExtractor:
         except (httpx.HTTPError, ValueError) as error:
             raise StageError(
                 "Extraction provider request failed; usage is unknown",
-                usage=[
-                    Usage(
-                        call_id=f"{self.provider}:{uuid.uuid4().hex}",
-                        stage="extraction",
-                        provider=self.provider,
-                        model=None,
-                    )
-                ],
+                usage=[record],
             ) from error
-        raw_usage = body.get("usage") or {}
-        record = Usage(
-            call_id=f"{self.provider}:{body.get('id') or uuid.uuid4().hex}",
-            stage="extraction",
-            provider=self.provider,
-            model=body.get("model"),
-            input_tokens=raw_usage.get("prompt_tokens"),
-            output_tokens=raw_usage.get("completion_tokens"),
-            cached_input_tokens=(raw_usage.get("prompt_tokens_details") or {}).get("cached_tokens"),
-            reasoning_tokens=(raw_usage.get("completion_tokens_details") or {}).get(
-                "reasoning_tokens"
-            ),
-        )
+        if isinstance(body.get("id"), str) and body["id"]:
+            record.call_id = f"{self.provider}:{body['id']}"
+        if isinstance(body.get("model"), str):
+            record.model = body["model"]
+        try:
+            raw_usage = usage_mapping(body.get("usage"))
+            record = Usage.model_validate(
+                {
+                    **record.model_dump(),
+                    "model": body.get("model"),
+                    "input_tokens": raw_usage.get("prompt_tokens"),
+                    "output_tokens": raw_usage.get("completion_tokens"),
+                    "cached_input_tokens": usage_mapping(
+                        raw_usage.get("prompt_tokens_details")
+                    ).get("cached_tokens"),
+                    "reasoning_tokens": usage_mapping(
+                        raw_usage.get("completion_tokens_details")
+                    ).get("reasoning_tokens"),
+                },
+                strict=True,
+            )
+        except (ValueError, TypeError) as error:
+            raise StageError(
+                "Extraction provider returned invalid usage; cost is unknown", usage=[record]
+            ) from error
         try:
             parsed = parse_extraction(body["choices"][0]["message"]["content"])
         except (ValueError, KeyError, IndexError, TypeError) as error:

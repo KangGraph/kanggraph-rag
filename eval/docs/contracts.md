@@ -76,6 +76,19 @@ Cross-document retrieval needs a future pipeline contract; this adapter explicit
 recipe/manifest comparison hash, adapter/pipeline code hash, and the resolved config. A changed
 TOML, implementation, resource, or manifest prevents resuming the same run.
 
+Extractors can also implement `describe() -> dict` for resolved, non-secret settings. The runner
+includes this metadata in the run fingerprint, comparison hash, journal header and report.
+`OpenAICompatibleExtractor` records the resolved endpoint's digest, requested model, effective
+request parameters and prompt hash. It does not record the raw endpoint or API key; changing the
+endpoint blocks resume, while key rotation at the same endpoint is allowed. Custom extractors
+that resolve external settings should implement this hook; otherwise only their configured
+options and code are fingerprinted.
+
+A response with malformed usage fails extraction with a `StageError` carrying an unknown-cost
+call. Its valid response model and call ID are retained when available. Missing usage is still
+allowed but remains unknown. Valid usage survives an answer-format parsing failure. Reports keep
+known costs and count unknown calls, including after report regeneration or resume.
+
 Usage model IDs and cached/reasoning counts can be null. Unknown provider model IDs are never
 replaced with the requested ID. Raw pipeline telemetry retains requested IDs and provider fields.
 `reported_cost` from the pipeline is not assumed to be USD; only its calculated `cost_usd` is used.
