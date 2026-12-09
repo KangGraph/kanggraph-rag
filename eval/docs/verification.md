@@ -1,5 +1,10 @@
 # Provider costs and manual checks — 9 December 2026
 
+Before opening the PR, main `4c9815d` (native Cloudflare embeddings, #11) was merged into
+the evaluation branch. `uv sync --locked`, **272 tests**, Ruff lint/format and `git diff --check`
+pass on the combined tree. The paid smoke below predates that merge and uses Docling/BGE;
+it does not verify the new Cloudflare Configuration B worker.
+
 Current implementation records requested/returned models and raw provider costs for both answer
 generation and extraction. USD conversion is opt-in and distinguishes assumed from verified
 currency. Missing charges stay unknown; valid charges survive malformed token metadata and

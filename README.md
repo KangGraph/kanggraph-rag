@@ -88,6 +88,39 @@ Copy `kanggraph-rag.example.toml` to `kanggraph-rag.toml`. Provider, model, embe
 
 The default config switches model thinking off for the default router. That setting is provider-specific, so set `llm.extra_body` again when you change the provider or model, and check `reasoning_tokens` in the run log.
 
+## Cloudflare Workers AI embeddings (opt-in)
+
+`provider = "cloudflare"` embeds text with EmbeddingGemma 2 on Cloudflare's native route, [`POST /accounts/{account_id}/ai/run/@cf/google/embeddinggemma-2`](https://developers.cloudflare.com/api/resources/ai/methods/run/), instead of the local bge-m3 model. Nothing is enabled by default; keep the profile in an untracked config:
+
+```toml
+# kanggraph-rag.cloudflare.toml
+[embedding]
+provider = "cloudflare"
+model = "@cf/google/embeddinggemma-2"
+api_key_env = "CLOUDFLARE_API_TOKEN"
+batch_size = 8
+
+[embedding.pricing]
+input = 0.0017   # USD per 1M input tokens
+```
+
+The price comes from the model page, which documents $0.0017 per million input tokens: [embeddinggemma-2](https://developers.cloudflare.com/workers-ai/models/embeddinggemma-2/).
+
+```sh
+uv run --env-file .env kanggraph-rag ask paper.pdf "What does the paper conclude?" \
+  --config kanggraph-rag.cloudflare.toml
+```
+
+Set `CLOUDFLARE_ACCOUNT_ID` and the token named by `embedding.api_key_env` in the environment; `.env` can hold both and the command prints neither. The account ID is read only from `CLOUDFLARE_ACCOUNT_ID`, and the token only through `embedding.api_key_env`. `embedding.base_url` is ignored by this provider: the host is fixed, the account ID and model are validated path segments, and requests use a 30-second timeout, TLS verification, no redirects, no proxy environment and no retries. They go through `urllib` because `httpx` logs full request URLs at INFO and this URL contains the account ID.
+
+The native route is deliberate and there is no fallback: a measured probe of the OpenAI-compatible `/ai/v1/embeddings` route with the same model and credentials returned HTTP 400 (provider code 5006), so the OpenAI adapter is not used for this model.
+
+Caveats:
+
+- Document chunks and questions leave the machine and go to Cloudflare. Add a user-facing disclosure before enabling this beyond the team.
+- The model page recommends task prefixes (`task: search result | query: ...` for questions, `title: ... | text: ...` for documents) for retrieval quality. This provider sends text unchanged: no prefix is added automatically, and retrieval quality against the bge-m3 baseline has not been measured.
+- Only text is embedded. A successful request proves the transport and response envelope, not multimodal input support, retrieval quality, or production document processing.
+
 ## Private worker
 
 `kanggraph-rag.worker-glm-5.3-flash.toml` is the private worker profile; it does not change the evaluation baseline. It requests `z-ai/glm-5.3-flash` from `https://kiyararouter.web.id/v1`, uses FastEmbed 0.9.1 with the multilingual MiniLM-L12-v2 CPU model, and reads provider keys from `AI_API_KEY` and `LLAMA_INDEX`. The user-approved `cb/glm-5.3-flash` identifier remains a manual alternative only; the worker never fails over automatically. BGE-M3 remains unchanged for evaluation. FastEmbed truncates embedding input at 128 tokens, so long chunks may lose late text during retrieval; retrieval quality has not been benchmarked against the evaluation baseline.
