@@ -297,7 +297,7 @@ def test_default_kg_stub_is_honest_and_unsupported_strategies_fail_closed(worker
         assert event["data"]["answer"] == "Not answerable"
         assert event["data"]["citations"] == []
         for strategy, status, code in (
-            ("vector", 501, "strategy_unavailable"),
+            ("vector", 503, "hosted_embedding_required"),
             ("hybrid", 501, "strategy_unavailable"),
             ("other", 422, "unsupported_strategy"),
         ):

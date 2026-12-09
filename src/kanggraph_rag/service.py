@@ -38,6 +38,7 @@ from .config import (
     PathsConfig,
     load_config,
 )
+from .indexing.embedder import load_embedder
 from .indexing.store import (
     IndexArtifactError,
     IndexArtifactTooLarge,
@@ -49,6 +50,7 @@ from .parsing.asset_storage import AssetStorageError
 from .parsing.docling_parser import parser_signature
 from .parsing.inventory import _inventory_parser_identity, process_document
 from .pipeline import ask, index_pdf
+from .retrieval.vector import VectorRetriever
 from .tracker import Tracker
 from .types import DocIndex
 from .worker_retrieval import (
@@ -61,9 +63,19 @@ from .worker_storage import (
     S3WorkerStore,
     WorkerArtifactError,
     WorkerArtifactExpired,
+    WorkerArtifactTooLarge,
     WorkerDocument,
     WorkerObjectStore,
     chunks_from_inventory,
+)
+from .worker_vector import (
+    QuestionEmbedder,
+    WorkerVectorError,
+    build_vector_artifact,
+    decode_vector_artifact,
+    load_document_vectors,
+    require_hosted_embedding,
+    worker_answer,
 )
 
 SERVICE_TOKEN_ENV = "RAG_SERVICE_TOKEN"
@@ -169,8 +181,11 @@ class PrivateCitation(BaseModel):
     asset_id: str | None = None
 
 
+StrategyName = Literal["kg", "vector"]
+
+
 class PrivateAnswer(BaseModel):
-    strategy: Literal["kg"]
+    strategy: StrategyName
     document_ids: list[str]
     answer: str
     citations: list[PrivateCitation]
@@ -201,7 +216,7 @@ class WorkerErrorResponse(BaseModel):
 
 
 class PrivateIndexResponse(BaseModel):
-    strategy: Literal["kg"]
+    strategy: StrategyName
     owner_id: str
     document_id: str
     pages: int
@@ -498,12 +513,21 @@ def read_config(config: Annotated[Config, Depends(get_runtime)]) -> ConfigRespon
     return ConfigResponse(fingerprint=config_fingerprint(config))
 
 
-def _require_kg(strategy: str) -> RetrievalStrategy:
-    if strategy not in {"kg", "vector", "hybrid"}:
-        raise WorkerAPIError(422, "unsupported_strategy", "Retrieval strategy is not supported")
-    if strategy != "kg":
+def _strategy_name(strategy: str) -> StrategyName:
+    if strategy == "kg" or strategy == "vector":
+        return strategy
+    if strategy == "hybrid":
         raise WorkerAPIError(501, "strategy_unavailable", "Retrieval strategy is not available")
-    return _RETRIEVAL_STRATEGIES["kg"]
+    raise WorkerAPIError(422, "unsupported_strategy", "Retrieval strategy is not supported")
+
+
+def _require_hosted_embedding(config: Config) -> None:
+    try:
+        require_hosted_embedding(config.vector_embedding)
+    except ConfigError:
+        raise WorkerAPIError(
+            503, "hosted_embedding_required", "Vector retrieval requires hosted embeddings"
+        ) from None
 
 
 def _private_error_responses() -> dict[int | str, dict[str, Any]]:
@@ -577,7 +601,9 @@ def index_private_document(
     request: PrivateIndexRequest,
     config: Annotated[Config, Depends(get_runtime)],
 ) -> PrivateIndexResponse:
-    _require_kg(request.strategy)
+    strategy = _strategy_name(request.strategy)
+    if strategy == "vector":
+        _require_hosted_embedding(config)
     if config.parser.provider != "llamaparse":
         raise WorkerAPIError(
             503,
@@ -610,7 +636,11 @@ def index_private_document(
                 run_config.paths.runs_dir,
                 pricing=run_config.llm.pricing,
                 label="worker-private-index",
-                embedding_pricing=run_config.embedding.pricing,
+                embedding_pricing=(
+                    run_config.vector_embedding.pricing
+                    if strategy == "vector"
+                    else run_config.embedding.pricing
+                ),
             ) as tracker:
                 store = _worker_store(config)
                 try:
@@ -624,51 +654,105 @@ def index_private_document(
                     cached = None
                 except (WorkerArtifactError, AssetStorageError) as exc:
                     raise _worker_artifact_error(exc) from None
-                if cached is not None:
+                if cached is not None and (
+                    strategy == "kg" or _vectors_are_current(store, cached, config, tracker)
+                ):
                     return PrivateIndexResponse(
-                        strategy="kg",
+                        strategy=strategy,
                         owner_id=request.owner_id,
                         document_id=request.document_id,
                         pages=cached.num_pages,
                         indexed=True,
                         cached=True,
                     )
-                try:
-                    inventory = process_document(
-                        source_path,
-                        request.owner_id,
-                        run_config,
-                        tracker=tracker,
-                        store=store,
-                    )
-                    chunks = chunks_from_inventory(inventory)
-                    with tracker.stage("worker_artifact_store"):
-                        stored = store.save_document(
+                document = cached
+                if document is None:
+                    try:
+                        inventory = process_document(
+                            source_path,
                             request.owner_id,
-                            request.document_id,
-                            content,
-                            inventory,
-                            chunks,
+                            run_config,
+                            tracker=tracker,
+                            store=store,
                         )
-                except (ConfigError, AssetStorageError, WorkerArtifactError) as exc:
-                    raise _worker_artifact_error(exc) from None
-                except Exception as exc:
-                    logger.warning(
-                        "worker private indexing failed exception_class=%s", type(exc).__name__
-                    )
-                    raise WorkerAPIError(
-                        502, "processing_failed", "PDF could not be processed"
-                    ) from None
+                        chunks = chunks_from_inventory(inventory)
+                        with tracker.stage("worker_artifact_store"):
+                            document = store.save_document(
+                                request.owner_id,
+                                request.document_id,
+                                content,
+                                inventory,
+                                chunks,
+                            )
+                    except (ConfigError, AssetStorageError, WorkerArtifactError) as exc:
+                        raise _worker_artifact_error(exc) from None
+                    except Exception as exc:
+                        logger.warning(
+                            "worker private indexing failed exception_class=%s",
+                            type(exc).__name__,
+                        )
+                        raise WorkerAPIError(
+                            502, "processing_failed", "PDF could not be processed"
+                        ) from None
+                if strategy == "vector":
+                    _store_document_vectors(store, document, config, tracker)
                 return PrivateIndexResponse(
-                    strategy="kg",
+                    strategy=strategy,
                     owner_id=request.owner_id,
                     document_id=request.document_id,
-                    pages=stored.num_pages,
+                    pages=document.num_pages,
                     indexed=True,
                     cached=False,
                 )
     finally:
         _INDEX_GATE.release()
+
+
+def _vectors_are_current(
+    store: WorkerObjectStore, document: WorkerDocument, config: Config, tracker: Tracker
+) -> bool:
+    with tracker.stage("worker_vector_lookup", document_id=document.document_id):
+        value = store.load_vectors(document.owner_id, document.document_id)
+        if value is None:
+            return False
+        try:
+            decode_vector_artifact(value, document, config)
+        except WorkerVectorError:
+            return False
+        return True
+
+
+def _store_document_vectors(
+    store: WorkerObjectStore, document: WorkerDocument, config: Config, tracker: Tracker
+) -> None:
+    try:
+        embedder = load_embedder(config.vector_embedding, tracker)
+        with tracker.stage(
+            "worker_vector_embed",
+            chunks=len(document.chunks),
+            model=config.vector_embedding.model,
+        ) as meta:
+            artifact = build_vector_artifact(document, config, embedder)
+            meta["bytes"] = len(artifact.encode("utf-8"))
+        with tracker.stage("worker_vector_store", document_id=document.document_id):
+            store.save_vectors(document.owner_id, document.document_id, artifact)
+    except ConfigError:
+        raise WorkerAPIError(
+            503, "embedding_unavailable", "Hosted vector embeddings are unavailable"
+        ) from None
+    except WorkerArtifactTooLarge:
+        raise WorkerAPIError(
+            413, "vector_too_large", "Document vectors exceed the configured limit"
+        ) from None
+    except WorkerVectorError:
+        raise WorkerAPIError(
+            502, "embedding_failed", "Document vectors could not be built"
+        ) from None
+    except AssetStorageError as exc:
+        raise _worker_artifact_error(exc) from None
+    except Exception as exc:
+        logger.warning("worker vector indexing failed exception_class=%s", type(exc).__name__)
+        raise WorkerAPIError(502, "processing_failed", "PDF could not be processed") from None
 
 
 def _validated_worker_citations(value: object) -> list[WorkerCitation]:
@@ -690,7 +774,10 @@ def _validated_worker_citations(value: object) -> list[WorkerCitation]:
 
 
 def _validate_worker_answer(
-    result: WorkerAnswer, documents: Sequence[WorkerDocument], document_ids: list[str]
+    result: WorkerAnswer,
+    documents: Sequence[WorkerDocument],
+    document_ids: list[str],
+    strategy: StrategyName,
 ) -> PrivateAnswer:
     if not isinstance(result, WorkerAnswer) or not isinstance(result.answer, str):
         raise WorkerAPIError(502, "invalid_strategy_result", "Retrieval returned an invalid answer")
@@ -737,7 +824,7 @@ def _validate_worker_answer(
             502, "ungrounded_answer", "Retrieval returned an answer without evidence"
         )
     return PrivateAnswer(
-        strategy="kg",
+        strategy=strategy,
         document_ids=document_ids,
         answer=answer,
         citations=citations,
@@ -768,7 +855,9 @@ def ask_private_documents(
     request: PrivateAskRequest,
     config: Annotated[Config, Depends(get_runtime)],
 ) -> StreamingResponse:
-    strategy = _require_kg(request.strategy)
+    strategy = _strategy_name(request.strategy)
+    if strategy == "vector":
+        _require_hosted_embedding(config)
     if not _INDEX_GATE.acquire(blocking=False):
         raise WorkerAPIError(429, "worker_busy", "Worker is busy; retry later")
     try:
@@ -778,7 +867,11 @@ def ask_private_documents(
                 run_config.paths.runs_dir,
                 pricing=run_config.llm.pricing,
                 label="worker-private-ask",
-                embedding_pricing=run_config.embedding.pricing,
+                embedding_pricing=(
+                    run_config.vector_embedding.pricing
+                    if strategy == "vector"
+                    else run_config.embedding.pricing
+                ),
             ) as tracker:
                 store = _worker_store(config)
                 documents: list[WorkerDocument] = []
@@ -790,12 +883,29 @@ def ask_private_documents(
                                 raise WorkerAPIError(
                                     404, "document_not_found", "Document artifacts were not found"
                                 )
-                            graph = store.load_graph(request.owner_id, document_id)
-                            documents.append(replace(document, graph=graph))
-                    with tracker.stage("worker_retrieve", strategy="kg"):
-                        result = strategy.answer(request.question, documents)
+                            if strategy == "kg":
+                                document = replace(
+                                    document,
+                                    graph=store.load_graph(request.owner_id, document_id),
+                                )
+                            documents.append(document)
+                    with tracker.stage("worker_retrieve", strategy=strategy):
+                        if strategy == "kg":
+                            result = _RETRIEVAL_STRATEGIES["kg"].answer(request.question, documents)
+                        else:
+                            result = _vector_answer(
+                                request.question, documents, config, tracker, store
+                            )
                 except WorkerAPIError:
                     raise
+                except WorkerVectorError:
+                    raise WorkerAPIError(
+                        502, "vector_data_unavailable", "Stored document vectors are unavailable"
+                    ) from None
+                except ConfigError:
+                    raise WorkerAPIError(
+                        503, "provider_unavailable", "Answer provider is unavailable"
+                    ) from None
                 except (WorkerArtifactError, AssetStorageError) as exc:
                     raise _worker_artifact_error(exc) from None
                 except Exception as exc:
@@ -805,10 +915,31 @@ def ask_private_documents(
                     raise WorkerAPIError(
                         502, "retrieval_failed", "Question could not be answered"
                     ) from None
-                answer = _validate_worker_answer(result, documents, request.document_ids)
+                answer = _validate_worker_answer(result, documents, request.document_ids, strategy)
         return NDJSONResponse(_stream_answer(answer))
     finally:
         _INDEX_GATE.release()
+
+
+def _vector_answer(
+    question: str,
+    documents: Sequence[WorkerDocument],
+    config: Config,
+    tracker: Tracker,
+    store: WorkerObjectStore,
+) -> WorkerAnswer:
+    index = load_document_vectors(store, documents, config, tracker)
+    try:
+        embedder = load_embedder(config.vector_embedding, tracker)
+    except ConfigError:
+        raise WorkerAPIError(
+            503, "embedding_unavailable", "Hosted vector embeddings are unavailable"
+        ) from None
+    retriever = VectorRetriever(index, QuestionEmbedder(embedder), tracker, config.retrieval.top_k)
+    result = ask(
+        question=question, index=index, config=config, tracker=tracker, retriever=retriever
+    )
+    return worker_answer(result, documents)
 
 
 @app.post(

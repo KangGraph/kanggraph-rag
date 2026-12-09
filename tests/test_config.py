@@ -29,6 +29,13 @@ def test_worker_profile_uses_verified_glm_route_without_changing_eval_defaults()
     assert worker.embedding.model == "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
     assert worker.embedding.version == "fastembed-0.9.1"
     assert worker.embedding.max_seq_length == 128
+    assert worker.vector_embedding.provider == "cloudflare"
+    assert worker.vector_embedding.model == "@cf/google/embeddinggemma-2"
+    assert worker.vector_embedding.api_key_env == "CLOUDFLARE_API_TOKEN"
+    assert worker.vector_embedding.pricing.input == 0.0017
+    assert worker.vector_embedding.pricing.output is None
+    assert Config().vector_embedding.provider == "sentence-transformers"
+    assert Config().vector_embedding != worker.vector_embedding
     assert Config().embedding.model == "BAAI/bge-m3"
     assert worker.retrieval.backend == "llamaindex"
     assert Config().llm.model == "deepseek-ai/deepseek-v4.1-flash"

@@ -163,6 +163,8 @@ class PathsConfig:
 class Config:
     llm: LLMConfig = field(default_factory=LLMConfig)
     embedding: EmbeddingConfig = field(default_factory=EmbeddingConfig)
+    # Hosted embeddings for the vector strategy only; the legacy ``embedding`` stays separate.
+    vector_embedding: EmbeddingConfig = field(default_factory=EmbeddingConfig)
     retrieval: RetrievalConfig = field(default_factory=RetrievalConfig)
     chunking: ChunkingConfig = field(default_factory=ChunkingConfig)
     parser: ParserConfig = field(default_factory=ParserConfig)
@@ -184,6 +186,7 @@ def parse_config(data: dict[str, Any]) -> Config:
     sections = {
         "llm",
         "embedding",
+        "vector_embedding",
         "retrieval",
         "chunking",
         "parser",
@@ -200,9 +203,18 @@ def parse_config(data: dict[str, Any]) -> Config:
     pricing = _build(Pricing, dict(llm.pop("pricing", {})), "llm.pricing")
     embedding = dict(data.get("embedding", {}))
     embedding_pricing = _build(Pricing, dict(embedding.pop("pricing", {})), "embedding.pricing")
+    vector_embedding = dict(data.get("vector_embedding", {}))
+    vector_embedding_pricing = _build(
+        Pricing, dict(vector_embedding.pop("pricing", {})), "vector_embedding.pricing"
+    )
     return Config(
         llm=_build(LLMConfig, {**llm, "pricing": pricing}, "llm"),
         embedding=_build(EmbeddingConfig, {**embedding, "pricing": embedding_pricing}, "embedding"),
+        vector_embedding=_build(
+            EmbeddingConfig,
+            {**vector_embedding, "pricing": vector_embedding_pricing},
+            "vector_embedding",
+        ),
         retrieval=_build(RetrievalConfig, dict(data.get("retrieval", {})), "retrieval"),
         chunking=_build(ChunkingConfig, dict(data.get("chunking", {})), "chunking"),
         parser=_build(ParserConfig, dict(data.get("parser", {})), "parser"),
