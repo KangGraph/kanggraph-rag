@@ -9,6 +9,7 @@ import httpx
 
 from kanggraph_rag.eval.io import digest
 from kanggraph_rag.eval.pipelines.protocol import StageError
+from kanggraph_rag.eval.provider_cost import cost_policy, provider_cost_fields
 from kanggraph_rag.eval.schemas import Extraction, Usage
 
 
@@ -49,17 +50,25 @@ class OpenAICompatibleExtractor:
     """Extract answers with the pinned benchmark prompt, then score them by rules.
 
     Select an inexpensive exact model ID explicitly. There is no model fallback.
-    Tests inject MockTransport; this adapter has not been exercised with paid calls.
+    Tests inject MockTransport; real provider checks are separate manual runs.
     """
 
     mode = "live"
 
     def __init__(self, options: dict, root: Path, *, client=None):
-        allowed = {"model", "provider", "base_url_env", "api_key_env", "request_parameters"}
+        allowed = {
+            "model",
+            "provider",
+            "base_url_env",
+            "api_key_env",
+            "request_parameters",
+            "reported_cost_policy",
+        }
         if set(options) - allowed:
             raise ValueError("unknown extractor option")
         self.model = options["model"]
         self.provider = options["provider"]
+        self.reported_cost_policy = cost_policy(options.get("reported_cost_policy", "unknown"))
         self.base_url = os.environ[options["base_url_env"]].rstrip("/")
         self.key = os.environ[options["api_key_env"]]
         if not self.key or not self.model:
@@ -89,6 +98,7 @@ class OpenAICompatibleExtractor:
             "endpoint_sha256": digest(self.base_url),
             "request_parameters": dict(self.parameters),
             "prompt_sha256": digest(self.prompt),
+            "reported_cost_policy": self.reported_cost_policy,
         }
 
     def extract(self, question: str, response: str) -> Extraction:
@@ -108,6 +118,7 @@ class OpenAICompatibleExtractor:
             stage="extraction",
             provider=self.provider,
             model=None,
+            model_requested=self.model,
         )
         try:
             if self.client is not None:
@@ -128,6 +139,14 @@ class OpenAICompatibleExtractor:
             record.call_id = f"{self.provider}:{body['id']}"
         if isinstance(body.get("model"), str):
             record.model = body["model"]
+        if isinstance(body.get("usage"), dict):
+            # A valid provider charge survives malformed token metadata or answer formatting.
+            record = record.model_copy(
+                update=provider_cost_fields(
+                    body["usage"].get("cost"),
+                    self.reported_cost_policy,
+                )
+            )
         try:
             raw_usage = usage_mapping(body.get("usage"))
             record = Usage.model_validate(
@@ -147,7 +166,8 @@ class OpenAICompatibleExtractor:
             )
         except (ValueError, TypeError) as error:
             raise StageError(
-                "Extraction provider returned invalid usage; cost is unknown", usage=[record]
+                "Extraction provider returned invalid usage; available charge retained",
+                usage=[record],
             ) from error
         try:
             parsed = parse_extraction(body["choices"][0]["message"]["content"])

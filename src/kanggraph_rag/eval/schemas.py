@@ -109,6 +109,9 @@ class Usage(Record):
     stage: Literal["preparation", "retrieval", "generation", "extraction"]
     provider: str
     model: str | None
+    model_requested: str | None = None
+    reported_cost: float | None = Field(default=None, ge=0)
+    cost_basis: Literal["provider_usd", "provider_usd_assumed", "token_rates"] | None = None
     input_tokens: int | None = Field(default=None, ge=0)
     cached_input_tokens: int | None = Field(default=None, ge=0)
     output_tokens: int | None = Field(default=None, ge=0)

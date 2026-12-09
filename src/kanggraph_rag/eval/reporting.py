@@ -124,6 +124,13 @@ def export(events, directory: Path):
             f"Provider cost: {overall['cost']['total_cost_usd']} USD; {overall['cost']['status']}."
         ),
         "See metrics.json for known/unknown costs, stage details and latency distributions.",
+        "Currency: USD assumed by configuration; not verified with the provider."
+        if overall["cost"]["usd_currency_assumed"]
+        else "",
+        "Models (requested and provider-reported):",
+        "```json",
+        json.dumps(overall["cost"]["models"], indent=2),
+        "```",
         "",
     ]
     (directory / "report.md").write_text("\n".join(lines), encoding="utf-8")

@@ -100,6 +100,14 @@ def costs(events, pricing, mode):
         "known_cost_usd": total,
         "status": "synthetic" if mode == "fixture" else "complete" if complete else "incomplete",
         "unknown_attempts": uncertain,
+        "usd_currency_assumed": any(u.cost_basis == "provider_usd_assumed" for u in calls.values()),
+        "cost_basis_counts": dict(Counter(u.cost_basis or "unspecified" for u in calls.values())),
+        "models": [
+            {"provider": provider, "requested": requested, "reported": model}
+            for provider, requested, model in dict.fromkeys(
+                (u.provider, u.model_requested, u.model) for u in calls.values()
+            )
+        ],
         "by_stage": stages,
         "pipeline_cost_usd": sum(stages[s]["known_cost_usd"] for s in ("retrieval", "generation"))
         if complete

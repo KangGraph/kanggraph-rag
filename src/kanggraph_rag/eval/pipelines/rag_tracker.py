@@ -3,12 +3,13 @@
 from contextlib import contextmanager
 from datetime import UTC, datetime
 
+from kanggraph_rag.eval.provider_cost import cost_policy, provider_cost_fields
 from kanggraph_rag.eval.schemas import Usage
 from kanggraph_rag.tracker import Tracker as PipelineTracker
 
 
 class JournalTracker(PipelineTracker):
-    def __init__(self, journal, run_id, config):
+    def __init__(self, journal, run_id, config, reported_cost_policy="unknown"):
         # Do not call super(): the evaluator already owns the file and its lock.
         self.journal = journal
         self.path = journal.path
@@ -20,6 +21,7 @@ class JournalTracker(PipelineTracker):
         self.phase = "preparation"
         self.records = []
         self.usage = []
+        self.reported_cost_policy = cost_policy(reported_cost_policy)
 
     @contextmanager
     def scope(self, phase, question_id=None):
@@ -70,18 +72,29 @@ class JournalTracker(PipelineTracker):
             if kind == "llm_call"
             else "retrieval"
         )
+        charge = {
+            "cost_usd": event.get("cost_usd"),
+            "cost_basis": "token_rates" if event.get("cost_usd") is not None else None,
+            "status": "estimated" if event.get("cost_usd") is not None else "unknown",
+        }
+        # This policy applies to the answer provider, not unrelated embedding/parser services.
+        charge.update(
+            provider_cost_fields(
+                event.get("reported_cost"),
+                self.reported_cost_policy if kind == "llm_call" else "unknown",
+            )
+        )
         return Usage(
             call_id=f"{self.run_id}:pipeline:{len(self.journal.events)}",
             stage=stage,
             provider="llamaparse" if remote_parse else event.get("provider", self.answer_provider),
             model=event.get("model_id"),
+            model_requested=event.get("model_requested"),
             input_tokens=event.get("input_tokens"),
             output_tokens=event.get("output_tokens"),
             cached_input_tokens=event.get("cached_tokens"),
             reasoning_tokens=event.get("reasoning_tokens"),
-            cost_usd=event.get("cost_usd"),
-            # Pipeline cost_usd is calculated from configured prices, not an invoice.
-            status="estimated" if event.get("cost_usd") is not None else "unknown",
+            **charge,
         )
 
     def close(self):

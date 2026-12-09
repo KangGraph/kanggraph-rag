@@ -11,6 +11,7 @@ from kanggraph_rag.config import PathsConfig, load_config
 from kanggraph_rag.eval.io import digest, file_hash, inside, plugin
 from kanggraph_rag.eval.pipelines.protocol import StageError
 from kanggraph_rag.eval.pipelines.rag_tracker import JournalTracker
+from kanggraph_rag.eval.provider_cost import cost_policy
 from kanggraph_rag.eval.schemas import Page, PipelineResult
 from kanggraph_rag.indexing.embedder import load_embedder
 from kanggraph_rag.indexing.store import index_dir, index_key, load_index
@@ -47,10 +48,17 @@ class RagPipeline:
     supports_retrieval = True
 
     def __init__(self, options, root):
-        allowed = {"rag_config_path", "context_max_chars", "retriever_factory", "retriever_options"}
+        allowed = {
+            "rag_config_path",
+            "context_max_chars",
+            "retriever_factory",
+            "retriever_options",
+            "reported_cost_policy",
+        }
         if set(options) - allowed:
             raise ValueError("unknown Python pipeline adapter option")
         self.root = root
+        self.reported_cost_policy = cost_policy(options.get("reported_cost_policy", "unknown"))
         self.config_path = inside(root, options["rag_config_path"])
         raw = load_config(self.config_path)
         if type(raw.retrieval.top_k) is not int or raw.retrieval.top_k <= 0:
@@ -103,12 +111,13 @@ class RagPipeline:
             "comparison_settings": common,
             "retriever_factory": self.factory_path,
             "recall_k_unit": "unique_retrieved_pages_after_context_budget",
+            "reported_cost_policy": self.reported_cost_policy,
         }
 
     def bind_tracker(self, journal, *, run_id, strategy):
         if strategy != "vector" and not self.factory:
             raise ValueError("non-vector strategy requires a retriever_factory; no fallback")
-        self.tracker = JournalTracker(journal, run_id, self.config)
+        self.tracker = JournalTracker(journal, run_id, self.config, self.reported_cost_policy)
 
     def _check_index(self, document, index):
         if index.doc_id != document.sha256[:12] or index.num_pages != document.page_count:
