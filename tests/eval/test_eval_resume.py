@@ -85,6 +85,27 @@ def test_interrupted_inflight_attempt_is_explicit_not_silently_free(config, work
     assert metrics["cost"]["total_cost_usd"] is None
 
 
+def test_interrupted_export_counts_open_attempt_as_unknown(config, workspace, monkeypatch):
+    calls = []
+    original = FixturePipeline.answer
+
+    def interrupted(self, request):
+        calls.append(request.sample_id)
+        if len(calls) == 1:
+            raise KeyboardInterrupt()
+        return original(self, request)
+
+    monkeypatch.setattr(FixturePipeline, "answer", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        run(config, workspace, run_id="open-attempt")
+    metrics = read_json(workspace / config.run.output_dir / "open-attempt" / "metrics.json")
+    assert metrics["cost"]["unknown_attempts"] == 1
+    assert metrics["cost"]["status"] == "synthetic"
+    assert metrics["cost"]["total_cost_usd"] is None
+    _, resumed = run(config, workspace, resume="open-attempt")
+    assert resumed["cost"]["unknown_attempts"] == 1
+
+
 def test_resume_rejects_changed_config_and_fixture_content(config, workspace):
     run(config, workspace, run_id="immutable")
     changed = config.model_copy(deep=True)

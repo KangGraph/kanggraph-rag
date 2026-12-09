@@ -70,3 +70,49 @@ def test_retry_costs_sum_but_duplicate_events_do_not():
     assert costs([], {}, "fixture")["total_cost_usd"] is None
     unknown = {"event": "attempt_outcome_unknown", "data": {}}
     assert costs([event("a", 0.1), unknown], {}, "live")["status"] == "incomplete"
+
+
+def attempt_events(attempt_id, terminal=None):
+    usage = Usage(
+        call_id=f"call-{attempt_id}", stage="generation", provider="p", model="m", cost_usd=0.1
+    )
+    events = [
+        {"event": "pipeline_started", "sample_id": "q", "data": {"attempt_id": attempt_id}},
+        {"event": "pipeline_event", "sample_id": "q", "data": {"usage": [usage.model_dump()]}},
+    ]
+    if terminal:
+        events.append(
+            {
+                "event": f"pipeline_{terminal}",
+                "sample_id": "q",
+                "data": {"attempt_id": attempt_id},
+            }
+        )
+    return events
+
+
+def test_interrupted_live_attempt_is_unknown_before_and_after_resume():
+    journal = attempt_events("open")
+    interrupted = costs(journal, {}, "live")
+    assert interrupted["status"] == "incomplete"
+    assert interrupted["total_cost_usd"] is None
+    assert interrupted["known_cost_usd"] == pytest.approx(0.1)
+    assert interrupted["unknown_attempts"] == 1
+    assert interrupted["by_stage"]["generation"]["known_cost_usd"] == pytest.approx(0.1)
+    unknown = {
+        "event": "attempt_outcome_unknown",
+        "sample_id": "q",
+        "data": {"attempt_id": "open", "stage": "pipeline"},
+    }
+    materialized = costs([*journal, unknown], {}, "live")
+    assert materialized["unknown_attempts"] == 1
+    assert materialized["status"] == "incomplete"
+    assert materialized["known_cost_usd"] == pytest.approx(0.1)
+
+
+def test_known_done_and_failed_attempts_do_not_add_unknown():
+    report = costs(attempt_events("done", "done") + attempt_events("failed", "failed"), {}, "live")
+    assert report["unknown_attempts"] == 0
+    assert report["status"] == "complete"
+    assert report["total_cost_usd"] == pytest.approx(0.2)
+    assert report["pipeline_cost_usd"] == pytest.approx(0.2)

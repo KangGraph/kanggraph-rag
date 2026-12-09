@@ -87,7 +87,19 @@ def costs(events, pricing, mode):
             "calls": len(values),
             "unknown_calls": len(values) - len(known),
         }
-    uncertain = sum(e["event"] == "attempt_outcome_unknown" for e in events)
+    unknown_events = [e for e in events if e["event"] == "attempt_outcome_unknown"]
+    finished = {
+        (e["event"].rsplit("_", 1)[0], e["data"].get("attempt_id"))
+        for e in events
+        if e["event"].endswith(("_done", "_failed"))
+    }
+    finished |= {(e["data"].get("stage"), e["data"].get("attempt_id")) for e in unknown_events}
+    unresolved = {
+        (e["event"].rsplit("_", 1)[0], e["data"].get("attempt_id"))
+        for e in events
+        if e["event"].endswith("_started")
+    } - finished
+    uncertain = len(unknown_events) + len(unresolved)
     complete = (
         mode != "fixture"
         and bool(calls)
@@ -120,7 +132,7 @@ def costs(events, pricing, mode):
 def summarize(samples, results, ks):
     by_id = {s.sample_id: s for s in samples}
     rows = [r for r in results if r.sample_id in by_id]
-    result = accuracy_f1(
+    result: dict = accuracy_f1(
         [(r.score, by_id[r.sample_id].is_unanswerable, r.prediction) for r in rows]
     )
     result.update(

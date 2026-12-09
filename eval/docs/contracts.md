@@ -87,7 +87,11 @@ options and code are fingerprinted.
 A response with malformed token usage fails extraction with a `StageError` carrying the call.
 Its valid response model, call ID and provider charge are retained when available. Missing usage
 is allowed but remains unknown. Valid usage survives an answer-format parsing failure. Reports
-keep known costs and count unknown calls, including after report regeneration or resume.
+keep known costs and count unknown calls, including after report regeneration or resume. A started
+attempt without a done, failed, or unknown event also counts as unknown at export, so an interrupted
+invocation cannot report complete cost. Live runs allow one paid attempt per stage, so a stopped
+preparation or in-flight attempt may stay terminal on resume; recovering means a new, paid run
+rather than an automatic re-buy.
 
 Usage model IDs and cached/reasoning counts can be null. Unknown provider model IDs are never
 replaced with the requested ID. Raw pipeline telemetry retains requested IDs and provider fields.
