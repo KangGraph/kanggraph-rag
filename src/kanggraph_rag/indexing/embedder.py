@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
+import ssl
 import time
+import urllib.request
 from collections.abc import Sequence
 from functools import lru_cache
 from typing import Any
@@ -118,6 +122,179 @@ class OpenAICompatibleEmbedder:
         return np.concatenate(batches, axis=0)
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class CloudflareWorkersAIEmbedder:
+    """Embeddings from the native Workers AI ``/ai/run/{model}`` route.
+
+    Uses ``urllib`` rather than ``httpx`` because httpx logs each request URL at INFO, and this
+    URL contains the account ID.
+    """
+
+    _REQUEST_TIMEOUT_S = 30
+    _MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+    _ACCOUNT_ID = re.compile(r"[0-9a-fA-F]{32}")
+    _MODEL_ID = re.compile(r"@[a-z0-9_-]+/[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*")
+    _ERROR = "Cloudflare Workers AI embedding call failed"
+
+    def __init__(
+        self,
+        config: EmbeddingConfig,
+        tracker: Tracker,
+        *,
+        opener: Any | None = None,
+    ) -> None:
+        if not self._MODEL_ID.fullmatch(config.model):
+            raise ConfigError("embedding.model is not a Cloudflare model identifier")
+        if config.batch_size < 1:
+            raise ConfigError("embedding.batch_size must be positive")
+        account_id = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")
+        if not self._ACCOUNT_ID.fullmatch(account_id):
+            raise ConfigError("CLOUDFLARE_ACCOUNT_ID is not set or invalid")
+
+        self.model_name = config.model
+        self._tracker = tracker
+        self._batch_size = config.batch_size
+        self._token = config.api_key()
+        self._url = (
+            f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{config.model}"
+        )
+        self._opener = opener or urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            _NoRedirect(),
+            urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+        )
+
+    def _request(self, texts: list[str]) -> dict[str, Any]:
+        request = urllib.request.Request(
+            self._url,
+            data=json.dumps({"input": texts}, ensure_ascii=False).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {self._token}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        with self._opener.open(request, timeout=self._REQUEST_TIMEOUT_S) as response:
+            body = response.read(self._MAX_RESPONSE_BYTES + 1)
+        if len(body) > self._MAX_RESPONSE_BYTES:
+            raise ValueError
+        try:
+            payload = json.loads(body)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise ValueError from None
+        if not isinstance(payload, dict) or payload.get("success") is not True:
+            raise ValueError
+        result = payload.get("result")
+        if not isinstance(result, dict):
+            raise ValueError
+        return result
+
+    @staticmethod
+    def _vectors(result: dict[str, Any], count: int) -> np.ndarray:
+        """One ``{object, index, embedding}`` per request input, reordered by ``index``."""
+        data = result.get("data")
+        if not isinstance(data, list) or len(data) != count:
+            raise ValueError
+        ordered: list[list[Any] | None] = [None] * count
+        for item in data:
+            if not isinstance(item, dict) or item.get("object") != "embedding":
+                raise ValueError
+            index, vector = item.get("index"), item.get("embedding")
+            if (
+                type(index) is not int
+                or not 0 <= index < count
+                or ordered[index] is not None
+                or not isinstance(vector, list)
+                or not vector
+            ):
+                raise ValueError
+            ordered[index] = vector
+        if any(vector is None for vector in ordered):
+            raise ValueError
+        vectors = [vector for vector in ordered if vector is not None]
+        if len(vectors) != count or any(
+            type(value) is not int and type(value) is not float
+            for vector in vectors
+            for value in vector
+        ):
+            raise ValueError
+        try:
+            matrix = np.asarray(vectors, dtype=np.float32)
+        except (TypeError, ValueError):
+            raise ValueError from None
+        if matrix.ndim != 2 or matrix.shape[0] != count or matrix.shape[1] == 0:
+            raise ValueError
+        if not np.isfinite(matrix).all():
+            raise ValueError
+        wide = matrix.astype(np.float64)
+        norms = np.linalg.norm(wide, axis=1, keepdims=True)
+        norms[norms == 0] = 1.0
+        return np.asarray(wide / norms, dtype=np.float32)
+
+    @classmethod
+    def _reported_model(cls, value: Any) -> str | None:
+        return value if isinstance(value, str) and cls._MODEL_ID.fullmatch(value) else None
+
+    @staticmethod
+    def _reported_usage(value: Any) -> dict[str, int] | None:
+        if not isinstance(value, dict):
+            return None
+        usage = {
+            key: value[key]
+            for key in ("prompt_tokens", "total_tokens")
+            if type(value.get(key)) is int and value[key] >= 0
+        }
+        return usage or None
+
+    def embed(self, texts: Sequence[str]) -> np.ndarray:
+        if not texts:
+            return np.zeros((0, 0), dtype=np.float32)
+        if any(not isinstance(text, str) for text in texts):
+            raise TypeError("Cloudflare Workers AI accepts text strings only")
+
+        batches: list[np.ndarray] = []
+        width: int | None = None
+        for start in range(0, len(texts), self._batch_size):
+            batch = list(texts[start : start + self._batch_size])
+            started = time.perf_counter()
+            model_id, usage_raw = None, None
+            try:
+                result = self._request(batch)
+                model_id = self._reported_model(result.get("model"))
+                usage_raw = self._reported_usage(result.get("usage"))
+                vectors = self._vectors(result, len(batch))
+                # A width change must fail here, inside this request's sanitized error path.
+                if width is None:
+                    width = vectors.shape[1]
+                elif vectors.shape[1] != width:
+                    raise ValueError
+            except Exception:
+                self._tracker.embedding_call(
+                    provider="cloudflare",
+                    model_requested=self.model_name,
+                    model_id=model_id,
+                    usage_raw=usage_raw,
+                    latency_s=time.perf_counter() - started,
+                    status="error",
+                    error=self._ERROR,
+                )
+                raise RuntimeError(self._ERROR) from None
+
+            self._tracker.embedding_call(
+                provider="cloudflare",
+                model_requested=self.model_name,
+                model_id=model_id,
+                usage_raw=usage_raw,
+                latency_s=time.perf_counter() - started,
+            )
+            batches.append(vectors)
+        return np.concatenate(batches, axis=0)
+
+
 @lru_cache(maxsize=2)
 def _cached_embedder(config: EmbeddingConfig) -> Embedder:
     return SentenceTransformerEmbedder(config)
@@ -137,4 +314,6 @@ def load_embedder(config: EmbeddingConfig, tracker: Tracker) -> Embedder:
             return _cached_fastembedder(config)
         if config.provider == "openai":
             return OpenAICompatibleEmbedder(config, tracker)
+        if config.provider == "cloudflare":
+            return CloudflareWorkersAIEmbedder(config, tracker)
         raise ConfigError(f"Unsupported embedding provider: {config.provider}")
