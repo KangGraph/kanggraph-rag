@@ -1,0 +1,327 @@
+import base64
+import hashlib
+import json
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from fakes import FakeBBox, make_pdf
+from kanggraph_rag.config import Config, LLMConfig, ParserConfig, Pricing, WorkerConfig
+from kanggraph_rag.llm import LLMResponse
+from kanggraph_rag.parsing import inventory as inventory_module
+from kanggraph_rag.parsing.inventory import process_document
+from kanggraph_rag.tracker import Tracker
+
+
+class MemoryInventoryStore:
+    def __init__(self):
+        self.entries = {}
+        self.saved = 0
+
+    def load_inventory(self, user_id, sha256, parser_identity):
+        value = self.entries.get((user_id, sha256, parser_identity))
+        if value is not None and value.expires_at > datetime.now(UTC):
+            return value
+        return None
+
+    def save_inventory(self, user_id, sha256, parser_identity, inventory, images):
+        assets = []
+        for asset in inventory.assets:
+            image = images.get(asset.asset_id)
+            if image is None:
+                assets.append(asset)
+                continue
+            content, content_type = image
+            digest = hashlib.sha256(content).hexdigest()
+            extension = "png" if content_type == "image/png" else "jpg"
+            assets.append(
+                asset.model_copy(
+                    update={
+                        "object_key": (
+                            f"docs/{user_id}/{sha256}/parsers/test/assets/"
+                            f"{asset.asset_id}-{digest}.{extension}"
+                        ),
+                        "content_type": content_type,
+                        "image_sha256": digest,
+                        "image_size_bytes": len(content),
+                    }
+                )
+            )
+        stored = inventory.model_copy(
+            update={
+                "assets": assets,
+                "expires_at": datetime.now(UTC) + timedelta(hours=24),
+            }
+        )
+        self.entries[(user_id, sha256, parser_identity)] = stored
+        self.saved += 1
+        return stored
+
+
+class FakeLlamaClient:
+    def __init__(self, result):
+        self.result = result
+        self.uploads = 0
+        self.files = SimpleNamespace(create=self.create_file, delete=lambda **kwargs: None)
+        self.parsing = SimpleNamespace(
+            create=lambda **kwargs: SimpleNamespace(id="job"),
+            wait_for_completion=lambda *args, **kwargs: None,
+            get=self.get,
+            delete=lambda **kwargs: None,
+            cancel=lambda *args, **kwargs: None,
+        )
+
+    def create_file(self, **kwargs):
+        self.uploads += 1
+        return SimpleNamespace(id="file")
+
+    def get(self, job_id, *, expand=None):
+        if expand:
+            return self.result
+        return SimpleNamespace(job=SimpleNamespace(status="COMPLETED"))
+
+
+class TrackingCaptioner:
+    def __init__(self, tracker, image_bytes):
+        self.tracker = tracker
+        self.image_bytes = image_bytes
+        self.calls = []
+
+    def complete(self, messages, *, purpose, question_id=None):
+        self.calls.append(messages)
+        self.tracker.llm_call(
+            purpose=purpose,
+            model_requested="z-ai/glm-5.3-flash",
+            model_id="router/glm-5.3-flash",
+            usage_raw={"prompt_tokens": 100, "completion_tokens": 20, "cost": 0.007},
+            latency_s=0.001,
+            question_id=question_id,
+        )
+        return LLMResponse(
+            text="Series A rises from 3 to 9 units.",
+            model_id="router/glm-5.3-flash",
+            usage={"prompt_tokens": 100, "completion_tokens": 20, "cost": 0.007},
+        )
+
+
+def make_llama_result():
+    def box(x, y, w, h):
+        return [SimpleNamespace(x=x, y=y, w=w, h=h)]
+
+    items = [
+        SimpleNamespace(
+            type="heading",
+            value="Results",
+            md="# Results",
+            level="invalid",
+            bbox=box(50, 40, 100, 20),
+        ),
+        SimpleNamespace(
+            type="text",
+            value="The chart compares Series A over time.",
+            md="The chart compares Series A over time.",
+            bbox=box(50, 70, 300, 20),
+        ),
+        SimpleNamespace(
+            type="table",
+            caption="Summary table",
+            rows=[["Metric", "Value"], ["Samples", 17]],
+            csv="Metric,Value\nSamples,17",
+            html="<table><tr><td>Samples</td><td>17</td></tr></table>",
+            md="| Metric | Value |\n| --- | --- |\n| Samples | 17 |",
+            bbox=box(50, 300, 250, 80),
+        ),
+    ]
+    image_url = "https://parser.invalid/presigned?token=synthetic-secret"
+    return (
+        SimpleNamespace(
+            markdown=SimpleNamespace(
+                pages=[
+                    SimpleNamespace(
+                        page_number=1,
+                        markdown="# Results\n\nThe chart compares Series A over time.",
+                    )
+                ]
+            ),
+            items=SimpleNamespace(
+                pages=[
+                    SimpleNamespace(
+                        page_number=1,
+                        page_width="invalid",
+                        page_height=792,
+                        success=True,
+                        items=items,
+                    )
+                ]
+            ),
+            images_content_metadata=SimpleNamespace(
+                images=[
+                    SimpleNamespace(
+                        page_number=1,
+                        filename="page_1_chart_crop.png",
+                        category="layout",
+                        content_type="image/png",
+                        bbox=box(100, 140, 200, 120),
+                        presigned_url=image_url,
+                    )
+                ]
+            ),
+            job_metadata=SimpleNamespace(cost=None),
+        ),
+        image_url,
+    )
+
+
+def test_llamaparse_inventory_captions_saved_crop_preserves_structure_and_reuses_cache(
+    tmp_path, monkeypatch
+):
+    pdf = make_pdf(tmp_path)
+    image_bytes = b"synthetic-chart-png-bytes"
+    result, image_url = make_llama_result()
+    client = FakeLlamaClient(result)
+    store = MemoryInventoryStore()
+    config = Config(
+        llm=LLMConfig(pricing=Pricing(input=1.0, output=2.0)),
+        parser=ParserConfig(provider="llamaparse"),
+    )
+    monkeypatch.setattr(inventory_module, "_pdf_dimensions", lambda *args: [(612.0, 792.0)])
+    fetched = []
+
+    def fetch_image(url):
+        fetched.append(url)
+        return image_bytes
+
+    with Tracker.create(tmp_path / "runs", pricing=config.llm.pricing) as tracker:
+        captioner = TrackingCaptioner(tracker, image_bytes)
+        inventory = process_document(
+            pdf,
+            "user-a",
+            config,
+            tracker=tracker,
+            store=store,
+            llm=captioner,
+            llamaparse_client=client,
+            image_fetcher=fetch_image,
+        )
+        cached = process_document(
+            pdf,
+            "user-a",
+            config,
+            tracker=tracker,
+            store=store,
+            llm=captioner,
+            llamaparse_client=client,
+            image_fetcher=fetch_image,
+        )
+        log = [json.loads(line) for line in tracker.path.read_text().splitlines()]
+
+    assert inventory == cached
+    assert inventory.num_pages == 1
+    assert inventory.pages[0].page_number == 1
+    assert inventory.pages[0].width_points == 612.0
+    text_bbox = inventory.pages[0].blocks[1].bbox
+    assert text_bbox is not None
+    assert text_bbox.model_dump() == {
+        "x0": 50.0,
+        "y0": 70.0,
+        "x1": 350.0,
+        "y1": 90.0,
+    }
+    assert inventory.sections[0].title == "Results"
+    assert inventory.sections[0].level == 1
+    expected_content = (
+        "The chart compares Series A over time.\n"
+        "| Metric | Value |\n| --- | --- |\n| Samples | 17 |"
+    )
+    assert inventory.sections[0].content == expected_content
+    table = next(asset for asset in inventory.assets if asset.type == "table")
+    assert table.source_caption == "Summary table"
+    assert table.table is not None
+    assert table.table.rows == [["Metric", "Value"], ["Samples", 17]]
+    assert table.table.csv == "Metric,Value\nSamples,17"
+    chart = next(asset for asset in inventory.assets if asset.type == "chart")
+    assert chart.caption == "Series A rises from 3 to 9 units."
+    assert chart.object_key is not None
+    assert chart.object_key.startswith(f"docs/user-a/{inventory.sha256}/")
+    assert chart.image_sha256 == hashlib.sha256(image_bytes).hexdigest()
+    assert chart.image_size_bytes == len(image_bytes)
+    assert inventory.expires_at > datetime.now(UTC)
+    assert fetched == [image_url]
+    assert client.uploads == 1
+    assert len(captioner.calls) == 1
+    image_data_uri = captioner.calls[0][0]["content"][1]["image_url"]["url"]
+    assert base64.b64decode(image_data_uri.split(",", 1)[1]) == image_bytes
+    assert image_url not in inventory.model_dump_json()
+    assert image_url not in tracker.path.read_text()
+
+    stages = [event for event in log if event["type"] == "stage"]
+    assert [event["meta"]["cache_hit"] for event in stages] == [False, True]
+    assert stages[0]["meta"]["parser_reported_cost"] is None
+    assert stages[0]["meta"]["caption_cost_usd"] == 0.00014
+    assert stages[0]["meta"]["caption_reported_cost"] == 0.007
+    assert [event["purpose"] for event in log if event["type"] == "llm_call"] == ["asset_caption"]
+
+
+def test_docling_evaluation_parser_returns_the_same_inventory_model(tmp_path, monkeypatch):
+    pdf = make_pdf(tmp_path)
+    provenance = [SimpleNamespace(page_no=1, bbox=FakeBBox(10, 700, 200, 680))]
+    heading = SimpleNamespace(
+        label=SimpleNamespace(value="section_header"), text="Overview", prov=provenance
+    )
+    body = SimpleNamespace(label=SimpleNamespace(value="text"), text="Shared text", prov=provenance)
+    document = SimpleNamespace(
+        pages={1: object()}, iterate_items=lambda: iter([(heading, 0), (body, 0)])
+    )
+    converter = SimpleNamespace(convert=lambda path: SimpleNamespace(document=document))
+    config = Config(parser=ParserConfig(provider="docling"))
+    store = MemoryInventoryStore()
+    monkeypatch.setattr(inventory_module, "_pdf_dimensions", lambda *args: [(612.0, 792.0)])
+
+    with Tracker.create(tmp_path / "runs") as tracker:
+        result = process_document(
+            pdf,
+            "user-a",
+            config,
+            tracker=tracker,
+            store=store,
+            converter=converter,
+        )
+
+    assert result.parser_identity.startswith("docling-")
+    assert result.sections[0].title == "Overview"
+    assert result.pages[0].blocks[1].text == "Shared text"
+    assert result.expires_at > datetime.now(UTC)
+
+
+def test_cached_inventory_does_not_bypass_configured_pdf_size_limit(tmp_path, monkeypatch):
+    pdf = make_pdf(tmp_path)
+    monkeypatch.setattr(inventory_module, "_pdf_dimensions", lambda *args: [(612.0, 792.0)])
+    document = SimpleNamespace(pages={1: object()}, iterate_items=lambda: iter([]))
+    converter = SimpleNamespace(convert=lambda path: SimpleNamespace(document=document))
+    store = MemoryInventoryStore()
+    config = Config(parser=ParserConfig(provider="docling"))
+
+    with Tracker.create(tmp_path / "runs") as tracker:
+        process_document(
+            pdf,
+            "user-a",
+            config,
+            tracker=tracker,
+            store=store,
+            converter=converter,
+        )
+        limited_config = Config(
+            parser=ParserConfig(provider="docling"),
+            worker=WorkerConfig(max_pdf_bytes=1),
+        )
+        monkeypatch.undo()
+        with pytest.raises(ValueError, match="file-size limit"):
+            process_document(
+                pdf,
+                "user-a",
+                limited_config,
+                tracker=tracker,
+                store=store,
+                converter=converter,
+            )

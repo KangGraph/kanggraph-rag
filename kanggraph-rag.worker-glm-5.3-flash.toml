@@ -38,3 +38,14 @@ runs_dir = "/tmp/kanggraph-rag-runs"
 [worker]
 max_pdf_bytes = 5242880
 max_pages = 10
+
+[asset_caption]
+extra_body = { thinking = { type = "disabled" } }
+
+# Set these environment variables only for an approved private bucket or local test store.
+[asset_storage]
+endpoint_url_env = "RAG_ASSET_S3_ENDPOINT_URL"
+bucket_env = "RAG_ASSET_S3_BUCKET"
+access_key_env = "RAG_ASSET_S3_ACCESS_KEY_ID"
+secret_key_env = "RAG_ASSET_S3_SECRET_ACCESS_KEY"
+region_env = "RAG_ASSET_S3_REGION"

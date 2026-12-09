@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .config import ConfigError, load_config
+from .parsing.inventory import process_document
 from .pipeline import ask, index_pdf
 from .tracker import Tracker
 
@@ -27,6 +28,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--config", help="Path to a TOML config (default: ./kanggraph-rag.toml)."
     )
     ask_parser.add_argument("--json", action="store_true", help="Print the full AskResult as JSON.")
+
+    assets_parser = commands.add_parser(
+        "assets", help="Parse a PDF and print its shared document-asset inventory."
+    )
+    assets_parser.add_argument("pdf", help="Path to the PDF.")
+    assets_parser.add_argument("--user-id", required=True, help="Opaque owner identifier.")
+    assets_parser.add_argument(
+        "--config", help="Path to a TOML config (default: ./kanggraph-rag.toml)."
+    )
     return parser
 
 
@@ -60,8 +70,28 @@ def _run_ask(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_assets(args: argparse.Namespace) -> int:
+    try:
+        config = load_config(args.config)
+        with Tracker.create(
+            config.paths.runs_dir,
+            pricing=config.llm.pricing,
+            label="document-assets",
+        ) as tracker:
+            inventory = process_document(args.pdf, args.user_id, config, tracker=tracker)
+            run_log = tracker.path
+        print(inventory.model_dump_json(indent=2))
+        print(f"Run log: {run_log}", file=sys.stderr)
+    except (ConfigError, FileNotFoundError, ValueError, RuntimeError) as exc:
+        print(f"kanggraph-rag: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "ask":
         return _run_ask(args)
+    if args.command == "assets":
+        return _run_assets(args)
     return 2

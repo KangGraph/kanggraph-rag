@@ -166,7 +166,13 @@ def test_worker_auth_health_and_openapi(worker_config):
         assert client.get("/docs").status_code == 404
 
         schema = client.get("/openapi.json", headers=_auth()).json()
-        assert set(schema["paths"]) == {"/healthz", "/v1/config", "/v1/answer"}
+        assert set(schema["paths"]) == {
+            "/healthz",
+            "/v1/config",
+            "/v1/answer",
+            "/v1/index",
+            "/v1/ask",
+        }
         assert schema["paths"]["/v1/answer"]["post"]["security"] == [{"BearerAuth": []}]
         assert client.get("/v1/config", headers=_auth()).json() == {
             "fingerprint": service.config_fingerprint(worker_config)

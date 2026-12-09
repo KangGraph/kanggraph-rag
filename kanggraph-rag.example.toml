@@ -37,3 +37,14 @@ ocr = false
 [paths]
 cache_dir = ".cache"
 runs_dir = "runs"
+
+[asset_caption]
+extra_body = { thinking = { type = "disabled" } }
+
+# Names only; keep endpoint and credentials in the corresponding environment variables.
+[asset_storage]
+endpoint_url_env = "RAG_ASSET_S3_ENDPOINT_URL"
+bucket_env = "RAG_ASSET_S3_BUCKET"
+access_key_env = "RAG_ASSET_S3_ACCESS_KEY_ID"
+secret_key_env = "RAG_ASSET_S3_SECRET_ACCESS_KEY"
+region_env = "RAG_ASSET_S3_REGION"

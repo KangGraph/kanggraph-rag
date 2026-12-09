@@ -10,8 +10,9 @@
 - `uv sync`, all **215 tests**, Ruff lint and Ruff formatting pass. Regression coverage uses
   HTTP mocks, including invalid token totals/types, malformed nested usage, changed endpoint
   hosts/paths, API-key rotation, report regeneration and interrupted runs.
-- Real-model smoke and extractor calibration remain pending. These checks cover the feature
-  branch; newly fetched main `97c8753` has not been merged into this branch.
+- Real-model smoke and extractor calibration remain pending. Main `97c8753` was subsequently merged into this feature branch. The combined suite
+  passes **237 tests**, Ruff lint and formatting. The lockfile was regenerated from the
+  merged dependencies without changing main's locked package versions.
 
 # Package layout update
 

@@ -64,7 +64,7 @@ def index_pdf(
         converter=converter,
         progress=progress,
     )
-    # Figures keep their bbox in the parse result but have no text to embed or cite yet (KAN-25).
+    # Figures keep their bbox in the parse result but have no text to embed or cite yet.
     indexable = [c for c in parsed.chunks if c.text]
     chunks = merge_chunks(indexable, config.chunking.max_chars)
     if progress:

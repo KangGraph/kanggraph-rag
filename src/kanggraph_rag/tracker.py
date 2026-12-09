@@ -1,6 +1,6 @@
 """Run tracker: one JSONL file per run, one line per stage or LLM call.
 
-The eval harness (KAN-11) reads these files for cost, latency and token counts, so every
+The eval harness reads these files for cost, latency and token counts, so every
 line carries ``run_id`` and an optional ``question_id``. Fields a provider does not report
 are logged as ``null``, never guessed.
 """
