@@ -9,15 +9,20 @@
 base_url = "https://kiyararouter.web.id/v1"
 model = "z-ai/glm-5.3-flash"
 api_key_env = "AI_API_KEY"   # name of the environment variable that holds the key
-temperature = 1.0
+# Benchmark answers sample deterministically so accuracy is reproducible between runs, the
+# same way captions are. The deployed worker keeps its own sampling settings.
+temperature = 0.0
 max_output_tokens = 2048
 timeout_s = 120.0
 extra_body = { thinking = { type = "enabled", clear_thinking = false } }
 
-# USD per 1M tokens. Leave unset while unknown: cost is then logged as null, not 0.
-# [llm.pricing]
-# input = 0.0
-# output = 0.0
+# USD per 1M tokens, from the router's published rates. The evaluation profile keys off the
+# provider-reported model, with a documented fallback to the requested id because this router
+# remaps the same model onto several upstream names (zai/, cb/, mv/ prefixes seen live).
+[llm.pricing]
+input = 0.01
+output = 0.125
+cached_input = 0.002
 
 [embedding]
 # Legacy profile. Configuration B fails closed instead of loading it: there is no local fallback.

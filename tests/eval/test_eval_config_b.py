@@ -520,11 +520,19 @@ def test_config_b_profile_keeps_worker_answer_settings_and_its_own_caption_budge
     root = Path(__file__).parents[2]
     benchmark = load_rag_config(root / "eval/configs/config-b-eval.toml")
     worker = load_rag_config(root / "kanggraph-rag.worker-glm-5.3-flash.toml")
-    # B and C share the private worker's answer profile, frozen in this file.
-    assert benchmark.llm == worker.llm
+    # B and C share the private worker's answer model and sampling width, frozen in this file;
+    # temperature differs deliberately because the benchmark samples deterministically.
+    assert benchmark.llm.model == worker.llm.model
+    assert benchmark.llm.max_output_tokens == worker.llm.max_output_tokens
+    assert benchmark.llm.extra_body == worker.llm.extra_body
+    assert benchmark.llm == replace(worker.llm, temperature=0.0, pricing=benchmark.llm.pricing)
     assert benchmark.llm.model == "z-ai/glm-5.3-flash"
-    assert benchmark.llm.temperature == 1.0
+    assert benchmark.llm.temperature == 0.0
     assert benchmark.llm.max_output_tokens == 2048
+    # Rates come from the router's published price list, in USD per 1M tokens.
+    assert benchmark.llm.pricing.input == 0.01
+    assert benchmark.llm.pricing.output == 0.125
+    assert benchmark.llm.pricing.cached_input == 0.002
     # Captions differ deliberately: GLM-5.3-Flash cannot disable reasoning, so the worker's
     # thinking switch is ignored and B uses the documented lowest depth with its own budget.
     assert benchmark.asset_caption.extra_body == {"reasoning_effort": "low"}

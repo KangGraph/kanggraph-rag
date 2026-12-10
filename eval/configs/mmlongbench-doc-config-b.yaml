@@ -42,7 +42,11 @@ run:
   # not a USD cap.
   max_questions: 20
   max_attempts_per_stage: 1
-# Dated rates for evaluation-extractor/<reported model>, if extraction cost in
-# USD is wanted. Unknown prices stay null and keep the cost report incomplete;
-# no credentials here.
-pricing: {}
+# Dated per-million rates, keyed by provider/reported model with a fallback to the requested id
+# because this router remaps upstream names. Unknown prices stay null and keep the cost report
+# incomplete rather than zero; no credentials here.
+pricing:
+  evaluation-extractor/deepseek-ai/deepseek-v4.1-flash:
+    as_of: "2026-12-10"
+    input_per_million: 0.0126
+    output_per_million: 0.0378
