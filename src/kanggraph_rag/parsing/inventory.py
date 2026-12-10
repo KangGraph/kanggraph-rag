@@ -7,7 +7,9 @@ import csv
 import io
 import ipaddress
 import math
+import random
 import re
+import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -642,9 +644,28 @@ def _empty_caption_message(response: LLMResponse) -> str:
 # captions is roughly one fatal preparation per run at a single retry.
 _CAPTION_ATTEMPTS = 3
 
+# Jittered wait before retry 2 and retry 3. Run 06's outage hit 11 concurrent captions inside one
+# second, and immediate retries re-hit the same outage, so retrying later matters more than retrying
+# again. The spread keeps the pool from retrying in lockstep and re-creating the burst, and both
+# bounds are far below the 180 s caption timeout, so a retry still fits inside one bounded call.
+_CAPTION_RETRY_DELAYS = ((1.0, 2.0), (4.0, 8.0))
+_CAPTION_SLEEP: Callable[[float], None] = time.sleep
+_CAPTION_JITTER: Callable[[], float] = random.random
+
+
+def _caption_backoff(attempt: int) -> float:
+    """Jittered seconds to wait before the next attempt, given the attempt that just failed."""
+    low, high = _CAPTION_RETRY_DELAYS[attempt - 1]
+    return low + (high - low) * _CAPTION_JITTER()
+
 
 def _caption_response(caption_llm: LLMClient, messages: list[dict[str, Any]]) -> LLMResponse:
-    """Bound a stalled caption: every attempt is its own tracked call with its own usage."""
+    """Bound a stalled caption: every attempt is its own tracked call with its own usage.
+
+    A retryable failure waits a jittered 1-2 s before the second attempt and 4-8 s before the third,
+    so a pool-wide outage is not re-hit in lockstep. A caption that succeeds first time never waits,
+    and a non-retryable provider error is never delayed.
+    """
     attempt = 1
     while True:
         try:
@@ -652,6 +673,7 @@ def _caption_response(caption_llm: LLMClient, messages: list[dict[str, Any]]) ->
         except LLMRequestError as error:
             if not error.retryable or attempt >= _CAPTION_ATTEMPTS:
                 raise
+            _CAPTION_SLEEP(_caption_backoff(attempt))
             attempt += 1
 
 

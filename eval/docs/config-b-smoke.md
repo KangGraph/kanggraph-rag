@@ -32,9 +32,13 @@ text, is reproducible between runs; the deployed worker keeps its own sampling s
 Configs B and C must share this caption setting for their comparison to be meaningful. A stalled
 caption is retried at most twice - three attempts in total, 1 + 2 - and only for a timeout or a
 dropped connection, never for a provider status code; each attempt is recorded as its own
-`llm_call` event carrying `attempt` and its own usage, and nothing else in the run retries. A single
-retry was measured insufficient: in run 05 one caption failed twice in a row on transport errors out
-of 160 attempts, and at about 600 captions that is roughly one fatal preparation per run. Captions carry their own 180 s timeout, above
+`llm_call` event carrying `attempt` and its own usage, and nothing else in the run retries. The
+retries are spaced, not stacked: a jittered 1-2 s wait before the second attempt and 4-8 s before the
+third. Run 06 showed why - its outage hit 11 concurrent captions inside the same second and the
+immediate retries re-hit the same outage, so two captions burned all three attempts and preparation
+aborted. Jitter also keeps the pool from retrying in lockstep and re-creating the burst, and both
+bounds are far below the 180 s caption timeout, so a retry still fits inside one bounded call; a
+caption that succeeds first time waits for nothing. Captions carry their own 180 s timeout, above
 the observed caption p95, while the answer timeout is unchanged. Configs B
 and C share this model, prompt, parser and context budget. The parser stays the explicit local
 Docling path, and the answer extractor is KAN-11's separate calibrated model, not the answer model.

@@ -67,8 +67,11 @@ ocr = false
 # its own sampling settings. B and C must share this caption setting. A stalled caption is retried
 # at most twice (three attempts in total), and only for a timeout or a dropped connection; a provider
 # 4xx or 5xx is never retried, every attempt is its own tracked call, and nothing else in the run
-# retries. One retry was measured insufficient: run 05 lost a caption to two consecutive transport
-# failures in 160 attempts, which at ~600 captions is roughly one fatal preparation per run.
+# retries. Retrying again is not the fix, retrying later is: run 06's outage hit 11 concurrent
+# captions inside one second and immediate retries re-hit it, so the pool now waits a jittered 1-2 s
+# before the second attempt and 4-8 s before the third. The jitter stops concurrent captions from
+# retrying in lockstep and re-creating the burst, both bounds sit far below the 180 s caption
+# timeout, and a caption that succeeds first time waits for nothing.
 #
 # Caption concurrency is opt-in and stays out of the preparation identity: it cannot change
 # prepared content, only how long preparation takes. A caption is network-bound; serial captioning

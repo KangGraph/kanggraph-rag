@@ -455,9 +455,17 @@ class ScriptedCaptionSDK:
         return SimpleNamespace(model="router/caption-model", usage=usage, choices=[choice])
 
 
-def caption_attempts(script, tmp_path, monkeypatch):
-    """Run one caption through the real client with a scripted SDK; return the recorded events."""
+def caption_attempts(script, tmp_path, monkeypatch, *, jitter=(0.5,)):
+    """Run one caption through the real client with a scripted SDK; return the recorded events.
+
+    The retry backoff is injected rather than slept: ``sleeps`` records each wait and ``jitter``
+    fixes the fraction, so the spacing is asserted deterministically and the suite stays fast.
+    """
     monkeypatch.setenv("AI_API_KEY", "test-key")
+    sleeps = []
+    fractions = iter(jitter * 8)
+    monkeypatch.setattr(inventory_module, "_CAPTION_SLEEP", sleeps.append)
+    monkeypatch.setattr(inventory_module, "_CAPTION_JITTER", lambda: next(fractions))
     asset = DocumentAsset(asset_id="asset-0001", type="figure", page_number=1)
     config = Config(asset_caption=AssetCaptionConfig(extra_body={}, max_output_tokens=64))
     sdk = ScriptedCaptionSDK(script)
@@ -477,12 +485,12 @@ def caption_attempts(script, tmp_path, monkeypatch):
         except Exception as exc:
             error = exc
         events = [json.loads(line) for line in tracker.path.read_text().splitlines()]
-    return captions, error, events, sdk
+    return captions, error, events, sdk, sleeps
 
 
 def test_caption_timeout_is_retried_once_and_both_attempts_are_recorded(tmp_path, monkeypatch):
     request = httpx.Request("POST", "https://example.test/v1/chat/completions")
-    captions, error, events, sdk = caption_attempts(
+    captions, error, events, sdk, sleeps = caption_attempts(
         [APITimeoutError(request=request)], tmp_path, monkeypatch
     )
     assert error is None
@@ -492,11 +500,12 @@ def test_caption_timeout_is_retried_once_and_both_attempts_are_recorded(tmp_path
         (2, "ok", None),
     ]
     assert len(sdk.calls) == 2
+    assert sleeps == [1.5]  # jitter 0.5 of the 1-2 s window before the second attempt
 
 
 def test_caption_connection_error_is_retried_once(tmp_path, monkeypatch):
     request = httpx.Request("POST", "https://example.test/v1/chat/completions")
-    captions, error, events, sdk = caption_attempts(
+    captions, error, events, sdk, sleeps = caption_attempts(
         [APIConnectionError(request=request)], tmp_path, monkeypatch
     )
     assert error is None
@@ -506,6 +515,7 @@ def test_caption_connection_error_is_retried_once(tmp_path, monkeypatch):
         (2, "ok", None),
     ]
     assert len(sdk.calls) == 2
+    assert sleeps == [1.5]
 
 
 def test_caption_provider_status_error_is_not_retried(tmp_path, monkeypatch):
@@ -513,19 +523,20 @@ def test_caption_provider_status_error_is_not_retried(tmp_path, monkeypatch):
     failure = APIStatusError(
         "bad request", response=httpx.Response(400, request=request), body=None
     )
-    captions, error, events, sdk = caption_attempts([failure], tmp_path, monkeypatch)
+    captions, error, events, sdk, sleeps = caption_attempts([failure], tmp_path, monkeypatch)
     assert captions is None
     assert isinstance(error, LLMRequestError) and error.retryable is False
     assert [(event["attempt"], event["status"], event["error"]) for event in events] == [
         (1, "error", "APIStatusError")
     ]
     assert len(sdk.calls) == 1
+    assert sleeps == []  # a non-retryable provider error is not delayed either
 
 
 def test_caption_two_timeouts_then_success_records_three_attempts(tmp_path, monkeypatch):
     request = httpx.Request("POST", "https://example.test/v1/chat/completions")
     script = [APITimeoutError(request=request), APITimeoutError(request=request)]
-    captions, error, events, sdk = caption_attempts(script, tmp_path, monkeypatch)
+    captions, error, events, sdk, sleeps = caption_attempts(script, tmp_path, monkeypatch)
     assert error is None
     assert captions[0].caption == "A synthetic caption."
     # One initial attempt plus two retries: a second consecutive stall is still recoverable.
@@ -535,18 +546,40 @@ def test_caption_two_timeouts_then_success_records_three_attempts(tmp_path, monk
         (3, "ok", None),
     ]
     assert len(sdk.calls) == 3
+    assert sleeps == [1.5, 6.0]  # 1-2 s before attempt 2, then 4-8 s before attempt 3
 
 
 def test_caption_retry_is_capped_at_three_attempts(tmp_path, monkeypatch):
     request = httpx.Request("POST", "https://example.test/v1/chat/completions")
     script = [APITimeoutError(request=request)] * 3
-    captions, error, events, sdk = caption_attempts(script, tmp_path, monkeypatch)
+    captions, error, events, sdk, sleeps = caption_attempts(script, tmp_path, monkeypatch)
     assert captions is None
     assert isinstance(error, LLMRequestError) and error.retryable is True
     # The ceiling is three attempts in total: no fourth call is made even though one would succeed.
     assert [event["attempt"] for event in events] == [1, 2, 3]
     assert [event["status"] for event in events] == ["error", "error", "error"]
     assert len(sdk.calls) == 3
+    # Two waits only: no third backoff is taken once the ceiling is reached.
+    assert sleeps == [1.5, 6.0]
+
+
+@pytest.mark.parametrize(
+    ("jitter", "expected"),
+    [((0.0, 0.0), [1.0, 4.0]), ((1.0, 1.0), [2.0, 8.0]), ((0.25, 0.75), [1.25, 7.0])],
+)
+def test_caption_retry_waits_are_jittered_inside_their_windows(
+    tmp_path, monkeypatch, jitter, expected
+):
+    request = httpx.Request("POST", "https://example.test/v1/chat/completions")
+    script = [APITimeoutError(request=request)] * 2
+    captions, error, events, sdk, sleeps = caption_attempts(
+        script, tmp_path, monkeypatch, jitter=jitter
+    )
+    assert error is None
+    assert captions is not None and captions[0].caption == "A synthetic caption."
+    # 1-2 s before the second attempt, 4-8 s before the third, and the jitter picks the offset, so
+    # concurrent captions do not retry in lockstep.
+    assert sleeps == expected
 
 
 def _captioned_label(messages):
@@ -713,14 +746,19 @@ def test_caption_pool_result_ignores_completion_order(tmp_path):
     assert [asset.asset_id for asset in captioned] == ["asset-0000", "asset-0001"]
 
 
-def test_caption_stall_is_retried_once_and_still_succeeds_inside_the_pool(tmp_path):
+def test_caption_stall_is_retried_once_and_still_succeeds_inside_the_pool(tmp_path, monkeypatch):
     assets = _caption_assets(3)
     captioner = DelayedCaptioner(delay=0.001, retries={"0001"})
+    sleeps = []
+    monkeypatch.setattr(inventory_module, "_CAPTION_SLEEP", sleeps.append)
+    monkeypatch.setattr(inventory_module, "_CAPTION_JITTER", lambda: 0.5)
 
     captioned, _, _ = _caption(tmp_path, assets, _caption_config(3), captioner, "retry")
 
     assert captioner.attempts == {"0000": 1, "0001": 2, "0002": 1}
     assert captioner.max_active > 1
+    # The pool retries inside the same bounded rule: one spaced wait, not an immediate re-hit.
+    assert sleeps == [1.5]
     assert [asset.caption for asset in captioned] == [
         "caption-0000",
         "caption-0001",
