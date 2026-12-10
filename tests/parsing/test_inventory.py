@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+import sys
 import threading
 import time
 from datetime import UTC, datetime, timedelta
@@ -29,7 +30,7 @@ from kanggraph_rag.llm import LLMRequestError, LLMResponse, OpenAICompatibleClie
 from kanggraph_rag.parsing import inventory as inventory_module
 from kanggraph_rag.parsing.inventory import process_document
 from kanggraph_rag.tracker import Tracker
-from kanggraph_rag.types import DocumentAsset, StructuredTable
+from kanggraph_rag.types import DocumentAsset, InventoryBBox, StructuredTable
 
 
 class MemoryInventoryStore:
@@ -404,6 +405,188 @@ def test_docling_table_without_rows_markdown_or_text_is_skipped(tmp_path, monkey
 
     assert not [asset for asset in inventory.assets if asset.type == "table"]
     assert inventory.pages[0].blocks == []
+
+
+CROP_BYTES = b"\x89PNG-synthetic-crop"
+
+
+class FakeCropPage:
+    """A pypdfium2 page standing in for a real crop: records the insets it is asked to render."""
+
+    def __init__(self, failure=None):
+        self.failure, self.crops, self.closed = failure, [], False
+
+    def get_width(self):
+        return 612.0
+
+    def get_height(self):
+        return 792.0
+
+    def render(self, *, scale, crop):
+        if self.failure is not None:
+            raise self.failure
+        self.crops.append(crop)
+        painter = lambda buffer, format: buffer.write(CROP_BYTES)  # noqa: E731
+        return SimpleNamespace(to_pil=lambda: SimpleNamespace(save=painter))
+
+    def close(self):
+        self.closed = True
+
+
+class FakeCropDocument:
+    def __init__(self, page):
+        self.page = page
+
+    def __getitem__(self, index):
+        return self.page
+
+    def close(self):
+        pass
+
+
+def fake_pdfium(monkeypatch, page):
+    """``_docling_image`` imports pypdfium2 lazily, so the fake is installed in sys.modules."""
+    monkeypatch.setitem(
+        sys.modules, "pypdfium2", SimpleNamespace(PdfDocument=lambda path: FakeCropDocument(page))
+    )
+
+
+def asset_inventory_meta(tracker):
+    events = [json.loads(line) for line in tracker.path.read_text().splitlines()]
+    stage = next(
+        event for event in events if event["type"] == "stage" and event["name"] == "asset_inventory"
+    )
+    return stage["meta"]
+
+
+def docling_inventory(tmp_path, converter, captioner=None):
+    pdf = make_pdf(tmp_path)
+    config = Config(parser=ParserConfig(provider="docling"))
+    tracker = Tracker.create(tmp_path / "runs")
+    inventory = process_document(
+        pdf,
+        "user-a",
+        config,
+        tracker=tracker,
+        store=MemoryInventoryStore(),
+        llm=captioner,
+        converter=converter,
+    )
+    return inventory, asset_inventory_meta(tracker)
+
+
+def test_docling_out_of_page_figure_box_is_clamped_and_cropped(tmp_path, monkeypatch):
+    page = FakeCropPage()
+    fake_pdfium(monkeypatch, page)
+    box = InventoryBBox(x0=-20.0, y0=-10.0, x1=640.0, y1=800.0)
+
+    content = inventory_module._docling_image(tmp_path / "paper.pdf", 2, box)
+
+    assert content == CROP_BYTES
+    # Insets from the page edge: the crop is the whole page, never a negative inset.
+    assert page.crops == [(0.0, 0.0, 0.0, 0.0)]
+
+
+def test_docling_degenerate_figure_box_after_clamping_is_skipped_and_counted(tmp_path, monkeypatch):
+    monkeypatch.setattr(inventory_module, "_pdf_dimensions", lambda *args: [(612.0, 792.0)])
+    fake_pdfium(monkeypatch, FakeCropPage())
+    converter = FakeConverter([item("picture", "", bbox=(700, 700, 800, 680))], pages=1)
+
+    inventory, meta = docling_inventory(tmp_path, converter)
+
+    assert inventory.assets == []
+    assert inventory.pages[0].blocks == []
+    assert meta["skipped_crop_count"] == 1
+    assert meta["skipped_crops"] == [
+        "page 1: Docling image crop box has no area inside page 1 "
+        "(x0=700.0, y0=92.0, x1=800.0, y1=112.0; page=612.0x792.0 points)"
+    ]
+
+
+def test_docling_genuine_crop_failure_is_skipped_and_counted(tmp_path, monkeypatch):
+    monkeypatch.setattr(inventory_module, "_pdf_dimensions", lambda *args: [(612.0, 792.0)])
+    fake_pdfium(monkeypatch, FakeCropPage(failure=OSError("/tmp/secret/paper.pdf exploded")))
+    converter = FakeConverter([item("picture", "", bbox=(72, 700, 200, 680))], pages=1)
+
+    inventory, meta = docling_inventory(tmp_path, converter)
+
+    assert inventory.assets == []
+    # A genuine renderer failure keeps the generic message and never leaks provider text.
+    assert meta["skipped_crop_count"] == 1
+    assert meta["skipped_crops"] == ["page 1: Docling image crop could not be created"]
+
+
+def test_docling_box_error_keeps_its_specific_message(tmp_path, monkeypatch):
+    page = FakeCropPage()
+    fake_pdfium(monkeypatch, page)
+    box = InventoryBBox(x0=700.0, y0=92.0, x1=800.0, y1=112.0)
+
+    with pytest.raises(inventory_module.DoclingCropError) as raised:
+        inventory_module._docling_image(tmp_path / "paper.pdf", 2, box)
+
+    message = str(raised.value)
+    assert "no area inside page 2" in message
+    assert "x0=700.0, y0=92.0, x1=800.0, y1=112.0" in message
+    assert "612.0x792.0" in message
+    assert "could not be created" not in message
+    assert page.crops == []
+
+
+def test_docling_document_with_one_bad_figure_keeps_the_rest_of_the_inventory(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(inventory_module, "_pdf_dimensions", lambda *args: [(612.0, 792.0)])
+    page = FakeCropPage()
+    fake_pdfium(monkeypatch, page)
+
+    def picture(bbox):
+        provenance = [SimpleNamespace(page_no=1, bbox=FakeBBox(*bbox))]
+        return SimpleNamespace(
+            label=SimpleNamespace(value="picture"),
+            text="",
+            prov=provenance,
+            caption="Series A",
+        )
+
+    converter = FakeConverter(
+        [
+            item("section_header", "Overview", bbox=(50, 730, 250, 710)),
+            item("text", "Body text", bbox=(50, 700, 400, 680)),
+            item("table", "", markdown="| metric | value |\n| --- | --- |\n| revenue | 8 |"),
+            picture((700, 736, 800, 700)),
+            picture((-10, 400, 300, 300)),
+        ],
+        pages=1,
+    )
+
+    tracker = Tracker.create(tmp_path / "runs")
+    inventory = process_document(
+        make_pdf(tmp_path),
+        "user-a",
+        Config(parser=ParserConfig(provider="docling")),
+        tracker=tracker,
+        store=MemoryInventoryStore(),
+        llm=TrackingCaptioner(tracker, CROP_BYTES),
+        converter=converter,
+    )
+    meta = asset_inventory_meta(tracker)
+
+    assert inventory.num_pages == 1
+    assert [block.text for block in inventory.pages[0].blocks] == [
+        "Overview",
+        "Body text",
+        "| metric | value |\n| --- | --- |\n| revenue | 8 |",
+    ]
+    assert inventory.sections[0].title == "Overview"
+    assert [asset.type for asset in inventory.assets] == ["table", "figure"]
+    figure = inventory.assets[-1]
+    assert figure.bbox is not None and figure.bbox.x0 == 0.0
+    assert figure.source_caption == "Series A"
+    assert figure.caption == "Series A rises from 3 to 9 units."
+    assert meta["skipped_crop_count"] == 1
+    assert meta["skipped_crops"][0].startswith("page 1: Docling image crop box has no area")
+    # The clamped figure is the one that was cropped, not the degenerate one.
+    assert len(page.crops) == 1
 
 
 def test_cached_inventory_does_not_bypass_configured_pdf_size_limit(tmp_path, monkeypatch):

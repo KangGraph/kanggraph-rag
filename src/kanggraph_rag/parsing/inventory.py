@@ -51,7 +51,12 @@ ParsedAssetParts = tuple[
     list[InventorySection],
     list[DocumentAsset],
     ImageData,
+    list[str],
 ]
+
+
+class DoclingCropError(RuntimeError):
+    """A figure crop cannot be produced. Its message is built here, so it is log-safe."""
 
 
 def _get(value: Any, key: str, default: Any = None) -> Any:
@@ -476,7 +481,24 @@ def _docling_rows(item: Any, document: Any) -> list[list[str | int | float | Non
         return []
 
 
-def _docling_image(path: Path, page_number: int, box: InventoryBBox, document: Any) -> bytes:
+def _crop_box(box: InventoryBBox, page_number: int, width: float, height: float) -> InventoryBBox:
+    """Clamp a figure box to the page rectangle, as Docling itself does.
+
+    Slightly out-of-page boxes are normal in this corpus, so clamping keeps the crop instead of
+    losing the document; only a box with no area left inside the page is unusable.
+    """
+    x0, x1 = min(max(box.x0, 0.0), width), min(max(box.x1, 0.0), width)
+    y0, y1 = min(max(box.y0, 0.0), height), min(max(box.y1, 0.0), height)
+    if x0 >= x1 or y0 >= y1:
+        raise DoclingCropError(
+            f"Docling image crop box has no area inside page {page_number} "
+            f"(x0={box.x0:.1f}, y0={box.y0:.1f}, x1={box.x1:.1f}, y1={box.y1:.1f}; "
+            f"page={width:.1f}x{height:.1f} points)"
+        )
+    return InventoryBBox(x0=x0, y0=y0, x1=x1, y1=y1)
+
+
+def _docling_image(path: Path, page_number: int, box: InventoryBBox) -> bytes:
     import pypdfium2 as pdfium
 
     pdf = None
@@ -484,19 +506,27 @@ def _docling_image(path: Path, page_number: int, box: InventoryBBox, document: A
         pdf = pdfium.PdfDocument(str(path))
         page = pdf[page_number - 1]
         width, height = float(page.get_width()), float(page.get_height())
-        if box.x0 < 0 or box.y0 < 0 or box.x1 > width or box.y1 > height:
-            raise RuntimeError("Docling image crop is outside the page")
-        bitmap = page.render(scale=2, crop=(box.x0, height - box.y1, width - box.x1, box.y0))
+        crop = _crop_box(box, page_number, width, height)
+        bitmap = page.render(scale=2, crop=(crop.x0, height - crop.y1, width - crop.x1, crop.y0))
         image = bitmap.to_pil()
         output = io.BytesIO()
         image.save(output, format="PNG")
         page.close()
         return output.getvalue()
+    except DoclingCropError:
+        raise
     except Exception:
-        raise RuntimeError("Docling image crop could not be created") from None
+        # The generic message is for a genuine renderer failure; a box problem keeps its reason.
+        raise DoclingCropError("Docling image crop could not be created") from None
     finally:
         if pdf is not None:
             pdf.close()
+
+
+def _crop_skip_reason(page_number: int, error: Exception) -> str:
+    """One sanitized line for the run log: a page number and a cause, never a path."""
+    detail = str(error) if isinstance(error, DoclingCropError) else type(error).__name__
+    return f"page {page_number}: {detail}"
 
 
 def _parse_docling(
@@ -514,6 +544,7 @@ def _parse_docling(
     sections: list[InventorySection] = []
     assets: list[DocumentAsset] = []
     images: dict[str, tuple[bytes, str]] = {}
+    skipped: list[str] = []
 
     for item, _level in document.iterate_items():
         provenance = _get(item, "prov", []) or []
@@ -559,17 +590,26 @@ def _parse_docling(
         elif label in {"picture", "chart", "figure", "diagram"}:
             if box is None:
                 raise RuntimeError("Docling visual asset has no bounding box")
-            asset_id = f"asset-{len(assets) + 1:04d}"
             caption = _text(_get(item, "caption")) or None
-            image = _get(item, "get_image")
-            original = image(document) if callable(image) else None
-            save_image = getattr(original, "save", None)
-            if not callable(save_image):
-                content = _docling_image(path, page_number, box, document)
-            else:
-                output = io.BytesIO()
-                save_image(output, format="PNG")
-                content = output.getvalue()
+            try:
+                # The recorded bounds and the crop are the same clamped rectangle, so a citation
+                # highlight never points outside the page.
+                box = _crop_box(box, page_number, page_width, page_height)
+                image = _get(item, "get_image")
+                original = image(document) if callable(image) else None
+                save_image = getattr(original, "save", None)
+                if callable(save_image):
+                    output = io.BytesIO()
+                    save_image(output, format="PNG")
+                    content = output.getvalue()
+                else:
+                    content = _docling_image(path, page_number, box)
+            except Exception as error:
+                # One unreadable figure must not cost the whole multi-hour run: no crop and no
+                # caption is invented, the asset is left out, and the skip is counted and named.
+                skipped.append(_crop_skip_reason(page_number, error))
+                continue
+            asset_id = f"asset-{len(assets) + 1:04d}"
             asset = DocumentAsset(
                 asset_id=asset_id,
                 type=_caption_kind(label, caption),
@@ -604,7 +644,7 @@ def _parse_docling(
         )
         for page_number in range(1, len(dimensions) + 1)
     ]
-    return pages, sections, assets, images
+    return pages, sections, assets, images, skipped
 
 
 # Finish reasons that mean the output budget ran out, not that the figure was unreadable.
@@ -816,9 +856,10 @@ def process_document(
                 cost if isinstance(cost, int | float) and not isinstance(cost, bool) else None
             )
         elif config.parser.provider == "docling":
-            pages, sections, assets, images = _parse_docling(
+            pages, sections, assets, images, skipped_crops = _parse_docling(
                 path, config, dimensions, converter=converter
             )
+            meta.update(skipped_crop_count=len(skipped_crops), skipped_crops=skipped_crops)
         else:
             raise ConfigError(f"Unsupported parser provider: {config.parser.provider}")
 
