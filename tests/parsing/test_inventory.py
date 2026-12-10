@@ -8,7 +8,13 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from openai import APIConnectionError, APIStatusError, APITimeoutError
+from openai import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    InternalServerError,
+    RateLimitError,
+)
 
 from fakes import FakeBBox, FakeConverter, item, make_pdf
 from kanggraph_rag.config import (
@@ -518,6 +524,27 @@ def test_caption_connection_error_is_retried_once(tmp_path, monkeypatch):
     assert sleeps == [1.5]
 
 
+@pytest.mark.parametrize(
+    ("failure", "code", "name"),
+    [(InternalServerError, 503, "InternalServerError"), (RateLimitError, 429, "RateLimitError")],
+)
+def test_caption_transient_provider_status_is_retried_once(
+    tmp_path, monkeypatch, failure, code, name
+):
+    request = httpx.Request("POST", "https://example.test/v1/chat/completions")
+    error = failure("try again later", response=httpx.Response(code, request=request), body=None)
+    captions, captured, events, sdk, sleeps = caption_attempts([error], tmp_path, monkeypatch)
+    assert captured is None
+    assert captions is not None and captions[0].caption == "A synthetic caption."
+    # A 5xx and a 429 mean "not now", not "bad request": one spaced retry, and the journal names it.
+    assert [(event["attempt"], event["status"], event["error"]) for event in events] == [
+        (1, "error", f"{name}:{code}"),
+        (2, "ok", None),
+    ]
+    assert sleeps == [1.5]
+    assert len(sdk.calls) == 2
+
+
 def test_caption_provider_status_error_is_not_retried(tmp_path, monkeypatch):
     request = httpx.Request("POST", "https://example.test/v1/chat/completions")
     failure = APIStatusError(
@@ -527,7 +554,7 @@ def test_caption_provider_status_error_is_not_retried(tmp_path, monkeypatch):
     assert captions is None
     assert isinstance(error, LLMRequestError) and error.retryable is False
     assert [(event["attempt"], event["status"], event["error"]) for event in events] == [
-        (1, "error", "APIStatusError")
+        (1, "error", "APIStatusError:400")
     ]
     assert len(sdk.calls) == 1
     assert sleeps == []  # a non-retryable provider error is not delayed either

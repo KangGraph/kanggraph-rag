@@ -639,7 +639,9 @@ def _empty_caption_message(response: LLMResponse) -> str:
     return f"Caption provider returned an empty caption ({detail})"
 
 
-# One initial caption call plus at most two retries, and only for a stall or a dropped connection.
+# One initial caption call plus at most two retries, and only for a transient provider failure: a
+# timeout, a dropped connection, a 5xx, or a 429. Every other 4xx (bad parameters, auth, unknown
+# model) is the request's own fault and fails immediately, because a retry would only repeat it.
 # Run 05 lost one caption to two consecutive transport failures in 160 attempts, which at ~600
 # captions is roughly one fatal preparation per run at a single retry.
 _CAPTION_ATTEMPTS = 3

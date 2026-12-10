@@ -30,15 +30,20 @@ worker's `thinking: disabled` switch is silently ignored by this gateway.
 Captions also run at temperature 0 in this profile so caption text, and therefore the indexed
 text, is reproducible between runs; the deployed worker keeps its own sampling settings, and
 Configs B and C must share this caption setting for their comparison to be meaningful. A stalled
-caption is retried at most twice - three attempts in total, 1 + 2 - and only for a timeout or a
-dropped connection, never for a provider status code; each attempt is recorded as its own
-`llm_call` event carrying `attempt` and its own usage, and nothing else in the run retries. The
-retries are spaced, not stacked: a jittered 1-2 s wait before the second attempt and 4-8 s before the
-third. Run 06 showed why - its outage hit 11 concurrent captions inside the same second and the
-immediate retries re-hit the same outage, so two captions burned all three attempts and preparation
-aborted. Jitter also keeps the pool from retrying in lockstep and re-creating the burst, and both
-bounds are far below the 180 s caption timeout, so a retry still fits inside one bounded call; a
-caption that succeeds first time waits for nothing. Captions carry their own 180 s timeout, above
+caption is retried at most twice - three attempts in total, 1 + 2 - and only for a transient
+provider failure: a timeout, a dropped connection, a 5xx response, or a 429. A 5xx means the provider
+was momentarily unable to serve and a 429 means it asked for a slower pace, so either can clear on
+its own; any other 4xx (bad parameters, an auth failure, an unknown model) is the request's own fault
+and fails immediately with no retry, because trying again would repeat it. Each attempt is recorded
+as its own `llm_call` event carrying `attempt`, its own usage and the failure class with its numeric
+status (`InternalServerError:503`, `RateLimitError:429`), so a retry names its trigger, and nothing
+else in the run retries. The retries are spaced, not stacked: a jittered 1-2 s wait before the second
+attempt and 4-8 s before the third. Run 06 showed why - its outage hit 11 concurrent captions inside
+the same second and the immediate retries re-hit the same outage - and run 07 showed the same shape
+with five 5xx responses inside one second, so two captions would otherwise burn every attempt and
+abort preparation. Jitter also keeps the pool from retrying in lockstep and re-creating the burst,
+and both bounds are far below the 180 s caption timeout, so a retry still fits inside one bounded
+call; a caption that succeeds first time waits for nothing. Captions carry their own 180 s timeout, above
 the observed caption p95, while the answer timeout is unchanged. Configs B
 and C share this model, prompt, parser and context budget. The parser stays the explicit local
 Docling path, and the answer extractor is KAN-11's separate calibrated model, not the answer model.

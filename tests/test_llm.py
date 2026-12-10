@@ -1,6 +1,12 @@
 import httpx
 import pytest
-from openai import APIConnectionError, APIStatusError, APITimeoutError
+from openai import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    InternalServerError,
+    RateLimitError,
+)
 
 from conftest import read_events
 from kanggraph_rag.config import LLMConfig, Pricing
@@ -125,28 +131,37 @@ def test_client_is_constructed_with_implicit_sdk_retries_disabled(monkeypatch, t
     assert captured["max_retries"] == 0
 
 
-def test_only_transport_failures_are_marked_retryable(tracker, make_sdk):
+def test_transient_failures_are_retryable_and_client_errors_are_not(tracker, make_sdk):
     request = httpx.Request("POST", "https://example.test/v1/chat/completions")
 
-    for failure, retryable in (
-        (APITimeoutError(request=request), True),
-        (APIConnectionError(request=request), True),
-        (
-            APIStatusError("bad request", response=httpx.Response(400, request=request), body=None),
-            False,
-        ),
-    ):
+    def status(error_class, code):
+        return error_class(
+            "provider says no", response=httpx.Response(code, request=request), body=None
+        )
+
+    cases = (
+        # A stall or a dropped connection never reached the model.
+        (APITimeoutError(request=request), True, "APITimeoutError"),
+        (APIConnectionError(request=request), True, "APIConnectionError"),
+        # A 429 is the provider asking for a slower pace and a 5xx that it cannot serve right now.
+        (status(RateLimitError, 429), True, "RateLimitError:429"),
+        (status(InternalServerError, 503), True, "InternalServerError:503"),
+        (status(APIStatusError, 500), True, "APIStatusError:500"),
+        # Every other client error is the request's own fault, so a retry would repeat it.
+        (status(APIStatusError, 400), False, "APIStatusError:400"),
+        (status(APIStatusError, 401), False, "APIStatusError:401"),
+        (status(APIStatusError, 403), False, "APIStatusError:403"),
+        (status(APIStatusError, 404), False, "APIStatusError:404"),
+    )
+    for failure, retryable, error_name in cases:
         sdk, _ = make_sdk(error=failure)
         client = OpenAICompatibleClient(LLMConfig(), tracker, sdk_client=sdk)
         with pytest.raises(LLMRequestError) as raised:
             client.complete(MESSAGES, purpose="answer")
-        assert raised.value.retryable is retryable, type(failure).__name__
-        # The user-facing message and the event field stay as they were.
+        assert raised.value.retryable is retryable, error_name
+        # The user-facing message stays sanitized and unchanged in shape.
         assert str(raised.value) == "Answer provider request failed"
     events = read_events(tracker.path)
-    assert [event["error"] for event in events] == [
-        "APITimeoutError",
-        "APIConnectionError",
-        "APIStatusError",
-    ]
-    assert [event["attempt"] for event in events] == [1, 1, 1]
+    # The event field carries the failing class and numeric status, so a retry names its trigger.
+    assert [event["error"] for event in events] == [error_name for _, _, error_name in cases]
+    assert [event["attempt"] for event in events] == [1] * len(cases)

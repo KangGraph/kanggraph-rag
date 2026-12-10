@@ -6,18 +6,33 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from openai import APIConnectionError, APITimeoutError, OpenAI
+from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
 
 from .config import LLMConfig
 from .tracker import Tracker
 
 
 class LLMRequestError(RuntimeError):
-    """A failed provider request; only a stall or a dropped connection is worth one more try."""
+    """A failed provider request; a transient failure is worth another attempt, a bad one is not."""
 
     def __init__(self, message: str, *, retryable: bool) -> None:
         super().__init__(message)
         self.retryable = retryable
+
+
+def _retryable_failure(exc: BaseException) -> bool:
+    """Whether the provider failure is transient enough for another attempt.
+
+    A timeout or a dropped connection never reached the model, a 5xx means the provider was
+    transiently unable to serve, and a 429 is the provider asking for a slower pace; all three can
+    clear on their own. Every other status is the request's own fault (bad parameters, auth, an
+    unknown model), so retrying would only repeat it.
+    """
+    if isinstance(exc, (APITimeoutError, APIConnectionError)):
+        return True
+    return isinstance(exc, APIStatusError) and (
+        exc.status_code == 429 or 500 <= exc.status_code < 600
+    )
 
 
 @dataclass(frozen=True)
@@ -77,6 +92,7 @@ class OpenAICompatibleClient:
             if not response.choices:
                 raise RuntimeError("The provider returned no choices")
         except Exception as exc:
+            status_code = getattr(exc, "status_code", None)
             self._tracker.llm_call(
                 purpose=purpose,
                 model_requested=self._config.model,
@@ -86,11 +102,16 @@ class OpenAICompatibleClient:
                 question_id=question_id,
                 attempt=attempt,
                 status="error",
-                error=type(exc).__name__,
+                # Class plus numeric status, so the journal names which failure triggered a retry.
+                error=(
+                    f"{type(exc).__name__}:{status_code}"
+                    if isinstance(status_code, int)
+                    else type(exc).__name__
+                ),
             )
             raise LLMRequestError(
                 "Answer provider request failed",
-                retryable=isinstance(exc, (APITimeoutError, APIConnectionError)),
+                retryable=_retryable_failure(exc),
             ) from None
 
         message = response.choices[0].message
