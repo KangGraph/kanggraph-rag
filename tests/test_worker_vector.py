@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
 
-from fakes import FakeEmbedder, FakeLLM
+from fakes import FakeEmbedder, FakeLLM, wide_vector_document
 from kanggraph_rag import pipeline, service
 from kanggraph_rag.config import (
     MAX_WORKER_INDEX_BYTES,
@@ -25,6 +25,7 @@ from kanggraph_rag.config import (
     WorkerConfig,
 )
 from kanggraph_rag.parsing.inventory import _inventory_parser_identity
+from kanggraph_rag.tracker import Tracker
 from kanggraph_rag.types import (
     DocumentAsset,
     DocumentInventory,
@@ -32,7 +33,12 @@ from kanggraph_rag.types import (
     InventoryPage,
     StructuredTable,
 )
-from kanggraph_rag.worker_storage import WorkerChunk, WorkerDocument, chunks_from_inventory
+from kanggraph_rag.worker_storage import (
+    WorkerArtifactTooLarge,
+    WorkerChunk,
+    WorkerDocument,
+    chunks_from_inventory,
+)
 from kanggraph_rag.worker_vector import (
     WorkerVectorError,
     build_vector_artifact,
@@ -699,6 +705,31 @@ def test_vector_build_rejects_invalid_provider_vectors(worker_context):
     for embedder in (NonFiniteEmbedder(), ShortEmbedder()):
         with pytest.raises(WorkerVectorError):
             build_vector_artifact(document, config, embedder)
+
+
+def test_vector_artifact_size_bound_defaults_to_the_worker_cap(
+    worker_context, tmp_path, monkeypatch
+):
+    config, store = worker_context
+    document, embedder = wide_vector_document(OWNER, "hosted-parser-test")
+
+    with pytest.raises(WorkerArtifactTooLarge, match="size limit"):
+        build_vector_artifact(document, config, embedder)
+    larger = 8 * MAX_WORKER_INDEX_BYTES
+    artifact = build_vector_artifact(document, config, embedder, larger)
+    assert len(artifact.encode("utf-8")) > MAX_WORKER_INDEX_BYTES
+    vectors = decode_vector_artifact(artifact, document, config, larger)
+    assert vectors.shape == (len(document.chunks), embedder.dim)
+    with pytest.raises(WorkerVectorError, match="document vectors"):
+        decode_vector_artifact(artifact, document, config)
+
+    # The private worker's own call site passes no bound, so it keeps failing closed.
+    monkeypatch.setattr(service, "load_embedder", lambda _embedding, _tracker: embedder)
+    with Tracker.create(tmp_path / "runs") as tracker:
+        with pytest.raises(service.WorkerAPIError) as error:
+            service._store_document_vectors(store, document, config, tracker)
+    assert (error.value.status_code, error.value.code) == (413, "vector_too_large")
+    assert store.vector_saves == 0
 
 
 def test_vector_missing_cloudflare_credentials_fail_closed(worker_context, monkeypatch):

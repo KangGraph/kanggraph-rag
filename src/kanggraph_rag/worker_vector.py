@@ -123,8 +123,17 @@ class WorkerVectorArtifact(BaseModel):
         return self
 
 
-def build_vector_artifact(document: WorkerDocument, config: Config, embedder: Embedder) -> str:
-    """Embed the stored evidence excerpts and serialize them with the document identity."""
+def build_vector_artifact(
+    document: WorkerDocument,
+    config: Config,
+    embedder: Embedder,
+    max_bytes: int = MAX_WORKER_INDEX_BYTES,
+) -> str:
+    """Embed the stored evidence excerpts and serialize them with the document identity.
+
+    ``max_bytes`` defaults to the private worker's transport cap; an in-process benchmark with
+    no artifact to ship may pass a larger bound.
+    """
     chunks = document.chunks
     texts = [document_text(document.inventory.filename, chunk.text) for chunk in chunks]
     if chunks:
@@ -157,14 +166,19 @@ def build_vector_artifact(document: WorkerDocument, config: Config, embedder: Em
         allow_nan=False,
         separators=(",", ":"),
     )
-    if len(encoded.encode("utf-8")) > MAX_WORKER_INDEX_BYTES:
+    if len(encoded.encode("utf-8")) > max_bytes:
         raise WorkerArtifactTooLarge("Document vectors exceed the configured size limit")
     return encoded
 
 
-def decode_vector_artifact(value: str, document: WorkerDocument, config: Config) -> np.ndarray:
+def decode_vector_artifact(
+    value: str,
+    document: WorkerDocument,
+    config: Config,
+    max_bytes: int = MAX_WORKER_INDEX_BYTES,
+) -> np.ndarray:
     """Validate a stored artifact against its document and return vectors in chunk order."""
-    artifact = _parse_artifact(value)
+    artifact = _parse_artifact(value, max_bytes)
     _require_matching_identity(artifact, document, config)
     entries = {entry.chunk_id: entry for entry in artifact.entries}
     if set(entries) != {chunk.id for chunk in document.chunks}:
@@ -184,14 +198,14 @@ def decode_vector_artifact(value: str, document: WorkerDocument, config: Config)
     return vectors
 
 
-def _parse_artifact(value: str) -> WorkerVectorArtifact:
+def _parse_artifact(value: str, max_bytes: int) -> WorkerVectorArtifact:
     if not isinstance(value, str):
         raise WorkerVectorError("Stored document vectors are invalid")
     try:
         size = len(value.encode("utf-8"))
     except UnicodeError:
         raise WorkerVectorError("Stored document vectors are invalid") from None
-    if size > MAX_WORKER_INDEX_BYTES:
+    if size > max_bytes:
         raise WorkerVectorError("Stored document vectors are invalid")
     try:
         artifact = WorkerVectorArtifact.model_validate(
@@ -227,6 +241,7 @@ def load_document_vectors(
     documents: Sequence[WorkerDocument],
     config: Config,
     tracker: Tracker,
+    max_bytes: int = MAX_WORKER_INDEX_BYTES,
 ) -> DocIndex:
     """Load and validate every document's vectors into one in-memory search index."""
     chunks: list[Chunk] = []
@@ -243,7 +258,7 @@ def load_document_vectors(
             value = store.load_vectors(document.owner_id, document.document_id)
             if value is None:
                 raise WorkerVectorError("Stored document vectors are missing")
-            vectors = decode_vector_artifact(value, document, config)
+            vectors = decode_vector_artifact(value, document, config, max_bytes)
             if document.chunks:
                 chunks.extend(_evidence_chunk(document, chunk) for chunk in document.chunks)
                 matrices.append(vectors)

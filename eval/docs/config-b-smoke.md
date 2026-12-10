@@ -133,8 +133,8 @@ content and chunking, not one call per PDF. `max_attempts_per_stage: 1` means th
 retries a whole stage; the only retries are the explicit bounded per-call ones above, and the
 answer/caption client constructs the OpenAI SDK with `max_retries=0`, so the SDK adds no hidden
 retries of its own. Each document's
-vector artifact is capped at the shared 8 MiB worker artifact limit and
-fails closed rather than truncating.
+vector artifact is capped at 64 MiB, the evaluation-only bound that replaces the private worker's
+8 MiB HTTP artifact cap, and fails closed rather than truncating.
 
 ## Commands
 

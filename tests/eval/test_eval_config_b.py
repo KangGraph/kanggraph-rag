@@ -14,8 +14,8 @@ from types import SimpleNamespace
 import pytest
 from pypdf import PdfWriter
 
-from fakes import FakeBBox, FakeEmbedder, item
-from kanggraph_rag.config import Config, ParserConfig, WorkerConfig
+from fakes import FakeBBox, FakeEmbedder, item, wide_vector_document
+from kanggraph_rag.config import MAX_WORKER_INDEX_BYTES, Config, ParserConfig, WorkerConfig
 from kanggraph_rag.config import load_config as load_rag_config
 from kanggraph_rag.eval.config import load_config
 from kanggraph_rag.eval.io import read_json
@@ -27,6 +27,12 @@ from kanggraph_rag.llm import LLMResponse
 from kanggraph_rag.parsing import inventory as inventory_module
 from kanggraph_rag.parsing.inventory import process_document
 from kanggraph_rag.tracker import Tracker
+from kanggraph_rag.worker_storage import WorkerArtifactTooLarge
+from kanggraph_rag.worker_vector import (
+    WorkerVectorError,
+    build_vector_artifact,
+    decode_vector_artifact,
+)
 
 PAGE_COUNT = 12
 PICTURE_BYTES = b"synthetic-caption-png"
@@ -284,6 +290,48 @@ run:
         encoding="utf-8",
     )
     return load_config(workspace / "configs/test-config-b.yaml")[0]
+
+
+def test_config_b_local_vector_store_bound_lifts_the_worker_cap(workspace):
+    config = load_rag_config(Path(__file__).parents[2] / "eval/configs/config-b-eval.toml")
+    document, embedder = wide_vector_document("eval", "hosted-parser-test")
+
+    with pytest.raises(WorkerArtifactTooLarge):
+        build_vector_artifact(document, config, embedder)
+    artifact = build_vector_artifact(document, config, embedder, config_b._VECTOR_LIMIT)
+    size = len(artifact.encode("utf-8"))
+    assert MAX_WORKER_INDEX_BYTES < size <= config_b._VECTOR_LIMIT
+    assert decode_vector_artifact(artifact, document, config, config_b._VECTOR_LIMIT).shape == (
+        len(document.chunks),
+        embedder.dim,
+    )
+    with pytest.raises(WorkerVectorError):
+        decode_vector_artifact(artifact, document, config)
+
+    root = workspace / "artifacts"
+    lifted = LocalArtifactStore(root, max_vector_bytes=config_b._VECTOR_LIMIT)
+    lifted.save_vectors("eval", document.document_id, artifact)
+    assert lifted.load_vectors("eval", document.document_id) == artifact
+    default = LocalArtifactStore(root)
+    with pytest.raises(WorkerArtifactTooLarge, match="size limit"):
+        default.load_vectors("eval", document.document_id)
+    with pytest.raises(WorkerArtifactTooLarge, match="size limit"):
+        default.save_vectors("eval", document.document_id, artifact)
+
+    # The adapter itself binds the lifted bound, so prepare and restore use it end to end.
+    (workspace / "configs/bound.toml").write_text(
+        '[vector_embedding]\nprovider = "cloudflare"\nmodel = "fake-embedder"\n', encoding="utf-8"
+    )
+    (workspace / "data/artifacts").mkdir(parents=True)
+    pipeline = ConfigBPipeline(
+        {"rag_config_path": "configs/bound.toml", "artifact_dir": "data/artifacts"}, workspace
+    )
+    pipeline.bind_tracker(
+        SimpleNamespace(path=workspace / "runs/bound.ndjson", events=[]),
+        run_id="bound",
+        strategy="config-b",
+    )
+    assert pipeline.artifacts.max_vector_bytes == config_b._VECTOR_LIMIT
 
 
 @pytest.fixture

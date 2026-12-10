@@ -59,6 +59,9 @@ from kanggraph_rag.worker_vector import (
 
 STRATEGY = "config-b"
 _INVENTORY_LIMIT = 8 * MAX_WORKER_INDEX_BYTES
+# The benchmark writes and reads its vector artifacts on local disk, so the private worker's
+# 8 MiB HTTP cap does not apply; 64 MiB covers roughly 4,000 vectors at the hosted dimension.
+_VECTOR_LIMIT = 64 * 1024 * 1024
 _IMAGE_EXTENSIONS = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}
 # Benchmark artifacts are pinned by manifest identity (SHA-256 and page count), not by the
 # private worker's 24-hour retention window; this future expiry satisfies the shared schema.
@@ -68,8 +71,9 @@ _PINNED_EXPIRY = datetime(9999, 12, 31, tzinfo=UTC)
 class LocalArtifactStore:
     """File-backed stand-in for the private S3 store: inventories, crops and vectors."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, max_vector_bytes: int = MAX_WORKER_INDEX_BYTES) -> None:
         self.root = Path(root)
+        self.max_vector_bytes = max_vector_bytes
 
     def _path(self, key: str) -> Path:
         path = (self.root / key).resolve()
@@ -212,7 +216,7 @@ class LocalArtifactStore:
 
     def load_vectors(self, owner_id: str, document_id: str) -> str | None:
         content = self._read(
-            f"{_document_prefix(owner_id, document_id)}/vectors.json", MAX_WORKER_INDEX_BYTES
+            f"{_document_prefix(owner_id, document_id)}/vectors.json", self.max_vector_bytes
         )
         if content is None:
             return None
@@ -225,7 +229,7 @@ class LocalArtifactStore:
         if not isinstance(artifact, str):
             raise ValueError("document vectors must be serialized text")
         encoded = artifact.encode("utf-8")
-        if not encoded or len(encoded) > MAX_WORKER_INDEX_BYTES:
+        if not encoded or len(encoded) > self.max_vector_bytes:
             raise WorkerArtifactTooLarge("Stored document vectors exceed the size limit")
         self._write(f"{_document_prefix(owner_id, document_id)}/vectors.json", encoded)
 
@@ -309,7 +313,9 @@ class ConfigBPipeline:
         # provider calls, while any change to what decides prepared content forks a new scope
         # instead of merging two identities. Run output and the journal stay per run ID.
         identity = _preparation_identity(self.config, manifest_hash)
-        self._artifacts = LocalArtifactStore(self._artifact_root / _preparation_scope(identity))
+        self._artifacts = LocalArtifactStore(
+            self._artifact_root / _preparation_scope(identity), max_vector_bytes=_VECTOR_LIMIT
+        )
         self.documents.clear()
         self._tracker = JournalTracker(
             journal,
@@ -344,11 +350,11 @@ class ConfigBPipeline:
         if stored is None:
             if self.embedder is None:
                 self.embedder = load_embedder(self.config.vector_embedding, self.tracker)
-            artifact = build_vector_artifact(worker, self.config, self.embedder)
+            artifact = build_vector_artifact(worker, self.config, self.embedder, _VECTOR_LIMIT)
             self.artifacts.save_vectors(self.owner_id, worker.document_id, artifact)
         else:
             # Never silently re-buy embeddings for a run whose artifact belongs to this config.
-            decode_vector_artifact(stored, worker, self.config)
+            decode_vector_artifact(stored, worker, self.config, _VECTOR_LIMIT)
         return worker
 
     def restore(self, documents):
@@ -371,7 +377,7 @@ class ConfigBPipeline:
                     "prepared document vectors missing on resume; restore the artifact cache or"
                     " start a new run"
                 )
-            decode_vector_artifact(stored, worker, self.config)
+            decode_vector_artifact(stored, worker, self.config, _VECTOR_LIMIT)
             self.documents[document.document_id] = worker
 
     def _worker_document(self, document, inventory: DocumentInventory) -> WorkerDocument:
@@ -409,7 +415,9 @@ class ConfigBPipeline:
         usage_start, event_start = len(self.tracker.usage), len(self.tracker.records)
         try:
             with self.tracker.scope("question", request.sample_id):
-                index = load_document_vectors(self.artifacts, workers, self.config, self.tracker)
+                index = load_document_vectors(
+                    self.artifacts, workers, self.config, self.tracker, _VECTOR_LIMIT
+                )
                 if self.embedder is None:
                     self.embedder = load_embedder(self.config.vector_embedding, self.tracker)
                 retriever = VectorRetriever(
