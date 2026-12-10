@@ -344,6 +344,10 @@ class ConfigBPipeline:
             tracker=self.tracker,
             store=self.artifacts,
             enforce_worker_limits=False,
+            # A benchmark cannot re-buy a whole corpus for one figure whose caption reply spent
+            # its budget on reasoning: skip that caption and count it. The worker still fails
+            # closed.
+            skip_truncated_captions=True,
         )
         worker = self._worker_document(document, inventory)
         stored = self.artifacts.load_vectors(self.owner_id, worker.document_id)

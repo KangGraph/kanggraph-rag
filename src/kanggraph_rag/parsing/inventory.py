@@ -664,17 +664,25 @@ def _caption_client_config(config: Config) -> LLMConfig:
     )
 
 
+def _finish_reason(response: LLMResponse) -> str:
+    finish = response.finish_reason.lower() if isinstance(response.finish_reason, str) else ""
+    return finish if _SAFE_FINISH.fullmatch(finish) else "unknown"
+
+
+def _truncated_empty_caption(response: LLMResponse) -> bool:
+    """The one rule for a skippable caption: the output budget ran out and no text came back."""
+    return _finish_reason(response) in _TRUNCATED_FINISH and not response.text.strip()
+
+
 def _empty_caption_message(response: LLMResponse) -> str:
     """Name only sanitized provider facts, so no caption text or image bytes reach the log."""
-    finish = response.finish_reason.lower() if isinstance(response.finish_reason, str) else ""
-    if not _SAFE_FINISH.fullmatch(finish):
-        finish = "unknown"
     reasoning = parse_usage(response.usage).reasoning_tokens
     tokens = "unknown" if reasoning is None else reasoning
     detail = (
-        f"finish_reason={finish}, reasoning_tokens={tokens}, content_chars={len(response.text)}"
+        f"finish_reason={_finish_reason(response)}, reasoning_tokens={tokens}, "
+        f"content_chars={len(response.text)}"
     )
-    if finish in _TRUNCATED_FINISH:
+    if _truncated_empty_caption(response):
         return f"Caption provider returned an empty caption, output truncated ({detail})"
     return f"Caption provider returned an empty caption ({detail})"
 
@@ -723,16 +731,31 @@ def _caption_response(caption_llm: LLMClient, messages: list[dict[str, Any]]) ->
             attempt += 1
 
 
+def _caption_skip_reason(asset: DocumentAsset, message: str) -> str:
+    """One sanitized line for the run log: which figure, on which page, and why."""
+    return f"{asset.asset_id} page {asset.page_number}: {message}"
+
+
 def _caption_inventory(
     assets: list[DocumentAsset],
     images: Mapping[str, tuple[bytes, str]],
     config: Config,
     tracker: Tracker,
     llm: LLMClient | None,
-) -> tuple[list[DocumentAsset], float | None, float | None]:
+    *,
+    skip_truncated: bool = False,
+) -> tuple[list[DocumentAsset], float | None, float | None, list[str]]:
+    """Caption every visual asset; return the assets, both cost totals and the caption skips.
+
+    ``skip_truncated`` lets one figure whose reply spent the whole output budget on reasoning
+    and returned no text be left uncaptioned instead of aborting preparation. It is off by
+    default, so the private worker still fails closed; only the evaluation adapter enables it.
+    Every other caption failure - a provider error, a bad request, a reply that parsed badly -
+    still raises exactly as before.
+    """
     targets = [asset for asset in assets if asset.type != "table"]
     if not targets:
-        return assets, 0.0, 0.0
+        return assets, 0.0, 0.0, []
     caption_llm = llm or OpenAICompatibleClient(_caption_client_config(config), tracker)
     prompt = (
         "Describe only what is visible in this document figure. Preserve exact labels, numbers, "
@@ -740,7 +763,9 @@ def _caption_inventory(
         "is unreadable, say so. Keep the caption concise."
     )
 
-    def caption_one(asset: DocumentAsset) -> tuple[DocumentAsset, float | None, float | None]:
+    def caption_one(
+        asset: DocumentAsset,
+    ) -> tuple[DocumentAsset, float | None, float | None, str | None]:
         """One caption, retry included: identical whether it runs alone or in the pool."""
         try:
             content, content_type = images[asset.asset_id]
@@ -763,13 +788,22 @@ def _caption_inventory(
             ],
         )
         caption = response.text.strip()
+        cost = compute_cost(config.llm.pricing, parse_usage(response.usage))
+        reported = reported_cost(response.usage)
         if not caption:
-            raise RuntimeError(_empty_caption_message(response))
-        return (
-            asset.model_copy(update={"caption": caption}),
-            compute_cost(config.llm.pricing, parse_usage(response.usage)),
-            reported_cost(response.usage),
-        )
+            message = _empty_caption_message(response)
+            # A truncated empty reply still fails closed unless the caller opted in; the asset is
+            # real and costs the same either way, so a skip keeps its price and names the figure.
+            # The caption is cleared, never left stale: a skipped caption means no caption.
+            if not (skip_truncated and _truncated_empty_caption(response)):
+                raise RuntimeError(message)
+            return (
+                asset.model_copy(update={"caption": None}),
+                cost,
+                reported,
+                _caption_skip_reason(asset, message),
+            )
+        return asset.model_copy(update={"caption": caption}), cost, reported, None
 
     concurrency = config.asset_caption.concurrency
     if concurrency > 1:
@@ -781,9 +815,11 @@ def _caption_inventory(
             results = list(pool.map(caption_one, targets))
     else:
         results = [caption_one(asset) for asset in targets]
-    updated = {asset.asset_id: asset for asset, _, _ in results}
-    costs = [cost for _, cost, _ in results]
-    reported = [cost for _, _, cost in results]
+    # A skipped caption keeps its asset, which stays in the inventory without a caption.
+    updated = {asset.asset_id: asset for asset, _, _, _ in results}
+    costs = [cost for _, cost, _, _ in results]
+    reported = [cost for _, _, cost, _ in results]
+    skipped = [skip for _, _, _, skip in results if skip is not None]
     return (
         [updated.get(asset.asset_id, asset) for asset in assets],
         sum(cost for cost in costs if cost is not None)
@@ -792,6 +828,7 @@ def _caption_inventory(
         sum(cost for cost in reported if cost is not None)
         if all(cost is not None for cost in reported)
         else None,
+        skipped,
     )
 
 
@@ -807,12 +844,18 @@ def process_document(
     converter: Any | None = None,
     image_fetcher: ImageFetcher | None = None,
     enforce_worker_limits: bool = True,
+    skip_truncated_captions: bool = False,
 ) -> DocumentInventory:
     """Parse, caption, cache and return the shared document inventory.
 
     ``enforce_worker_limits=False`` is for in-process runs that are not HTTP uploads (the
     evaluation benchmark): the configured ``[worker]`` bound still applies, but it may exceed
     the private worker's own hard caps.
+
+    ``skip_truncated_captions=True`` leaves one figure uncaptioned when its caption reply spent
+    the whole output budget on reasoning and returned no text, and counts it as a skipped
+    caption instead of aborting the document. It defaults to off, so the private worker still
+    fails closed; only the evaluation adapter opts in, and no caption setting changes.
     """
     path = Path(pdf_path)
     if not path.is_file():
@@ -863,8 +906,13 @@ def process_document(
         else:
             raise ConfigError(f"Unsupported parser provider: {config.parser.provider}")
 
-        captions, caption_cost, reported_caption_cost = _caption_inventory(
-            assets, images, config, tracker, llm
+        captions, caption_cost, reported_caption_cost, skipped_captions = _caption_inventory(
+            assets,
+            images,
+            config,
+            tracker,
+            llm,
+            skip_truncated=skip_truncated_captions,
         )
         inventory = DocumentInventory(
             doc_id=sha256[:12],
@@ -881,6 +929,8 @@ def process_document(
         meta.update(
             asset_count=len(stored.assets),
             caption_count=sum(asset.caption is not None for asset in stored.assets),
+            skipped_caption_count=len(skipped_captions),
+            skipped_captions=skipped_captions,
             pages=stored.num_pages,
             caption_cost_usd=caption_cost,
             caption_reported_cost=reported_caption_cost,

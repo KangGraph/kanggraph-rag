@@ -459,7 +459,7 @@ def asset_inventory_meta(tracker):
     return stage["meta"]
 
 
-def docling_inventory(tmp_path, converter, captioner=None):
+def docling_inventory(tmp_path, converter, captioner=None, **process_kwargs):
     pdf = make_pdf(tmp_path)
     config = Config(parser=ParserConfig(provider="docling"))
     tracker = Tracker.create(tmp_path / "runs")
@@ -471,6 +471,7 @@ def docling_inventory(tmp_path, converter, captioner=None):
         store=MemoryInventoryStore(),
         llm=captioner,
         converter=converter,
+        **process_kwargs,
     )
     return inventory, asset_inventory_meta(tracker)
 
@@ -664,7 +665,7 @@ def caption_attempts(script, tmp_path, monkeypatch, *, jitter=(0.5,)):
         )
         captions, error = None, None
         try:
-            captions, _, _ = inventory_module._caption_inventory(
+            captions, _, _, _ = inventory_module._caption_inventory(
                 [asset],
                 {asset.asset_id: (b"synthetic-crop", "image/png")},
                 config,
@@ -932,6 +933,13 @@ def _caption(tmp_path, assets, config, captioner, label):
     with Tracker.create(tmp_path / label) as tracker:
         return inventory_module._caption_inventory(
             assets, _caption_images(assets), config, tracker, captioner
+        )[:3]
+
+
+def _caption_with_skips(tmp_path, assets, config, captioner, label, **kwargs):
+    with Tracker.create(tmp_path / label) as tracker:
+        return inventory_module._caption_inventory(
+            assets, _caption_images(assets), config, tracker, captioner, **kwargs
         )
 
 
@@ -1042,3 +1050,154 @@ def test_caption_concurrency_defaults_to_the_serial_path(tmp_path):
         "caption-0001",
         "caption-0002",
     ]
+
+
+class ScriptedCaptioner:
+    """Truncated empty reply for the scripted figure labels, a usable caption for the rest."""
+
+    def __init__(self, truncated=(), *, finish_reason="length", text=""):
+        self.truncated = set(truncated)
+        self.finish_reason = finish_reason
+        self.text = text
+        self.labels = []
+
+    def complete(self, messages, *, purpose, question_id=None, attempt=1):
+        label = _captioned_label(messages)
+        self.labels.append(label)
+        if label in self.truncated:
+            return LLMResponse(
+                text=self.text,
+                model_id="router/glm-5.3-flash",
+                usage={
+                    "prompt_tokens": 1195,
+                    "completion_tokens": 8191,
+                    "completion_tokens_details": {"reasoning_tokens": 8191},
+                },
+                finish_reason=self.finish_reason,
+            )
+        return LLMResponse(
+            text=f"caption-{label}",
+            model_id="router/glm-5.3-flash",
+            usage={"prompt_tokens": 100, "completion_tokens": 20},
+        )
+
+
+def _figure_item(bbox, content):
+    """A picture item whose crop bytes are ``content``, so a fake can script each figure."""
+
+    def save(output, format=None):
+        output.write(content)
+
+    return SimpleNamespace(
+        label=SimpleNamespace(value="picture"),
+        text="",
+        prov=[SimpleNamespace(page_no=1, bbox=FakeBBox(*bbox))],
+        get_image=lambda document: SimpleNamespace(save=save),
+    )
+
+
+def _two_figure_converter():
+    return FakeConverter(
+        [_figure_item((72, 700, 200, 680), b"FIG-A"), _figure_item((72, 300, 200, 280), b"FIG-B")],
+        pages=1,
+    )
+
+
+TRUNCATED_SKIP = (
+    "asset-0001 page 1: Caption provider returned an empty caption, output truncated "
+    "(finish_reason=length, reasoning_tokens=8191, content_chars=0)"
+)
+
+
+def test_truncated_empty_caption_is_skipped_and_the_document_still_prepares(tmp_path, monkeypatch):
+    monkeypatch.setattr(inventory_module, "_pdf_dimensions", lambda *args: [(612.0, 792.0)])
+    captioner = ScriptedCaptioner(truncated={"FIG-A"})
+
+    inventory, meta = docling_inventory(
+        tmp_path, _two_figure_converter(), captioner, skip_truncated_captions=True
+    )
+
+    # The document prepares, and the skipped figure keeps its asset bytes and its siblings.
+    assert [asset.asset_id for asset in inventory.assets] == ["asset-0001", "asset-0002"]
+    assert [asset.type for asset in inventory.assets] == ["figure", "figure"]
+    assert [asset.caption for asset in inventory.assets] == [None, "caption-FIG-B"]
+    assert meta["asset_count"] == 2
+    assert meta["caption_count"] == 1
+    assert meta["skipped_caption_count"] == 1
+    assert meta["skipped_captions"] == [TRUNCATED_SKIP]
+    # A caption skip is reported apart from a crop skip, which stayed at zero.
+    assert meta["skipped_crop_count"] == 0
+    assert captioner.labels == ["FIG-A", "FIG-B"]
+
+
+def test_truncated_empty_caption_still_fails_the_document_without_the_opt_in(tmp_path, monkeypatch):
+    monkeypatch.setattr(inventory_module, "_pdf_dimensions", lambda *args: [(612.0, 792.0)])
+    captioner = ScriptedCaptioner(truncated={"FIG-A"})
+
+    # The worker default: no flag, so the same reply still aborts preparation as it does today.
+    with pytest.raises(RuntimeError, match="output truncated") as raised:
+        docling_inventory(tmp_path, _two_figure_converter(), captioner)
+
+    assert type(raised.value) is RuntimeError
+    assert str(raised.value) == TRUNCATED_SKIP.split(": ", 1)[1]
+
+
+def test_truncated_caption_that_returned_text_is_used_and_never_skipped(tmp_path, monkeypatch):
+    monkeypatch.setattr(inventory_module, "_pdf_dimensions", lambda *args: [(612.0, 792.0)])
+    captioner = ScriptedCaptioner(truncated={"FIG-A"}, text="Revenue falls from 9 to 3.")
+
+    inventory, meta = docling_inventory(
+        tmp_path, _two_figure_converter(), captioner, skip_truncated_captions=True
+    )
+
+    assert [asset.caption for asset in inventory.assets] == [
+        "Revenue falls from 9 to 3.",
+        "caption-FIG-B",
+    ]
+    assert meta["skipped_caption_count"] == 0
+    assert meta["skipped_captions"] == []
+
+
+def test_empty_caption_without_truncation_is_never_skipped(tmp_path, monkeypatch):
+    monkeypatch.setattr(inventory_module, "_pdf_dimensions", lambda *args: [(612.0, 792.0)])
+    captioner = ScriptedCaptioner(truncated={"FIG-A"}, finish_reason="stop")
+
+    with pytest.raises(RuntimeError, match="empty caption") as raised:
+        docling_inventory(
+            tmp_path, _two_figure_converter(), captioner, skip_truncated_captions=True
+        )
+
+    assert "output truncated" not in str(raised.value)
+
+
+def test_provider_error_is_never_treated_as_a_truncated_skip(tmp_path, monkeypatch):
+    monkeypatch.setattr(inventory_module, "_pdf_dimensions", lambda *args: [(612.0, 792.0)])
+
+    class FailingCaptioner:
+        def complete(self, messages, *, purpose, question_id=None, attempt=1):
+            raise LLMRequestError("Caption request failed: 401", retryable=False)
+
+    with pytest.raises(LLMRequestError):
+        docling_inventory(
+            tmp_path, _two_figure_converter(), FailingCaptioner(), skip_truncated_captions=True
+        )
+
+
+def test_truncated_empty_caption_is_skipped_inside_the_caption_pool_too(tmp_path):
+    assets = _caption_assets(3)
+    captioner = ScriptedCaptioner(truncated={"0001"})
+
+    captioned, cost, _, skipped = _caption_with_skips(
+        tmp_path, assets, _caption_config(2), captioner, "pool-skip", skip_truncated=True
+    )
+
+    assert [asset.asset_id for asset in captioned] == ["asset-0000", "asset-0001", "asset-0002"]
+    assert [asset.caption for asset in captioned] == ["caption-0000", None, "caption-0002"]
+    assert skipped == [
+        "asset-0001 page 1: Caption provider returned an empty caption, output truncated "
+        "(finish_reason=length, reasoning_tokens=8191, content_chars=0)"
+    ]
+    # The truncated reply still cost its tokens, so the totals stay honest instead of null.
+    normal = (100 * 0.5 + 20 * 2.0) / 1_000_000
+    truncated = (1195 * 0.5 + 8191 * 2.0) / 1_000_000
+    assert cost == pytest.approx(2 * normal + truncated)

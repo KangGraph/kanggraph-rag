@@ -182,7 +182,7 @@ def test_concurrent_caption_run_through_the_pool_produces_a_priceable_journal(tm
     images = {asset.asset_id: (asset.asset_id.encode(), "image/png") for asset in assets}
     with Tracker(tmp_path / "tracker.jsonl") as journal:
         bridge = JournalTracker(journal, "pool", config)
-        captioned, cost, _ = _caption_inventory(
+        captioned, cost, _, _ = _caption_inventory(
             assets,
             images,
             replace(config, asset_caption=AssetCaptionConfig(concurrency=4)),

@@ -651,3 +651,70 @@ def test_config_b_refuses_a_local_embedding_profile(workspace):
             },
             workspace,
         )
+
+
+def test_config_b_preparation_skips_a_truncated_empty_caption_and_counts_it(
+    config_b_run, monkeypatch
+):
+    config, workspace, harness = config_b_run
+
+    class TruncatedCaptioner:
+        """The full-05 failure: the whole caption budget went to reasoning, no text came back."""
+
+        def __init__(self, config, tracker):
+            self.tracker = tracker
+
+        def complete(self, messages, *, purpose, question_id=None, attempt=1):
+            harness.caption_calls += 1
+            self.tracker.llm_call(
+                purpose=purpose,
+                question_id=question_id,
+                model_requested="caption-requested",
+                model_id="caption-actual",
+                usage_raw={
+                    "prompt_tokens": 1195,
+                    "completion_tokens": 8191,
+                    "completion_tokens_details": {"reasoning_tokens": 8191},
+                },
+                latency_s=0.001,
+            )
+            return LLMResponse(
+                text="",
+                model_id="caption-actual",
+                finish_reason="length",
+                usage={
+                    "prompt_tokens": 1195,
+                    "completion_tokens": 8191,
+                    "completion_tokens_details": {"reasoning_tokens": 8191},
+                },
+            )
+
+    monkeypatch.setattr(
+        inventory_module,
+        "OpenAICompatibleClient",
+        lambda config, tracker: TruncatedCaptioner(config, tracker),
+    )
+
+    # The evaluation adapter opts in, so the document prepares instead of aborting the run.
+    directory, metrics = run(config, workspace, run_id="truncated-caption")
+    assert metrics["status"] == "complete"
+    assert harness.caption_calls == 1
+
+    stage = next(
+        event["data"]["pipeline_event"]
+        for event in _events(directory)
+        if event["event"] == "pipeline_event"
+        and event["data"]["pipeline_event"]["type"] == "stage"
+        and event["data"]["pipeline_event"]["name"] == "asset_inventory"
+    )
+    assert stage["status"] == "ok"
+    assert stage["meta"]["skipped_caption_count"] == 1
+    assert stage["meta"]["skipped_captions"] == [
+        "asset-0002 page 3: Caption provider returned an empty caption, output truncated "
+        "(finish_reason=length, reasoning_tokens=8191, content_chars=0)"
+    ]
+    # The figure kept its asset and lost only its caption; the run was still charged for the call.
+    assert stage["meta"]["asset_count"] == 2
+    assert stage["meta"]["caption_count"] == 0
+    assert stage["meta"]["caption_reported_cost"] is None
+    assert stage["meta"]["caption_cost_usd"] is None  # this profile prices no caption tokens
