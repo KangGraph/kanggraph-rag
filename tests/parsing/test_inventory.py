@@ -566,7 +566,7 @@ def test_caption_two_timeouts_then_success_records_three_attempts(tmp_path, monk
     captions, error, events, sdk, sleeps = caption_attempts(script, tmp_path, monkeypatch)
     assert error is None
     assert captions[0].caption == "A synthetic caption."
-    # One initial attempt plus two retries: a second consecutive stall is still recoverable.
+    # A second consecutive stall is still recoverable, inside the four-attempt ceiling.
     assert [(event["attempt"], event["status"], event["error"]) for event in events] == [
         (1, "error", "APITimeoutError"),
         (2, "error", "APITimeoutError"),
@@ -576,36 +576,57 @@ def test_caption_two_timeouts_then_success_records_three_attempts(tmp_path, monk
     assert sleeps == [1.5, 6.0]  # 1-2 s before attempt 2, then 4-8 s before attempt 3
 
 
-def test_caption_retry_is_capped_at_three_attempts(tmp_path, monkeypatch):
+def test_caption_three_timeouts_then_success_records_four_attempts(tmp_path, monkeypatch):
     request = httpx.Request("POST", "https://example.test/v1/chat/completions")
     script = [APITimeoutError(request=request)] * 3
     captions, error, events, sdk, sleeps = caption_attempts(script, tmp_path, monkeypatch)
+    assert error is None
+    assert captions is not None and captions[0].caption == "A synthetic caption."
+    # The fourth and last attempt is the one that turns the old fatal stall into a kept caption.
+    assert [(event["attempt"], event["status"], event["error"]) for event in events] == [
+        (1, "error", "APITimeoutError"),
+        (2, "error", "APITimeoutError"),
+        (3, "error", "APITimeoutError"),
+        (4, "ok", None),
+    ]
+    assert len(sdk.calls) == 4
+    assert sleeps == [1.5, 6.0, 12.0]  # 1-2 s, then 4-8 s, then 8-16 s before attempt 4
+
+
+def test_caption_retry_is_capped_at_four_attempts(tmp_path, monkeypatch):
+    request = httpx.Request("POST", "https://example.test/v1/chat/completions")
+    script = [APITimeoutError(request=request)] * 4
+    captions, error, events, sdk, sleeps = caption_attempts(script, tmp_path, monkeypatch)
     assert captions is None
     assert isinstance(error, LLMRequestError) and error.retryable is True
-    # The ceiling is three attempts in total: no fourth call is made even though one would succeed.
-    assert [event["attempt"] for event in events] == [1, 2, 3]
-    assert [event["status"] for event in events] == ["error", "error", "error"]
-    assert len(sdk.calls) == 3
-    # Two waits only: no third backoff is taken once the ceiling is reached.
-    assert sleeps == [1.5, 6.0]
+    # The ceiling is four attempts in total: no fifth call is made even though one would succeed.
+    assert [event["attempt"] for event in events] == [1, 2, 3, 4]
+    assert [event["status"] for event in events] == ["error"] * 4
+    assert len(sdk.calls) == 4
+    # Three waits only: no fourth backoff is taken once the ceiling is reached.
+    assert sleeps == [1.5, 6.0, 12.0]
 
 
 @pytest.mark.parametrize(
     ("jitter", "expected"),
-    [((0.0, 0.0), [1.0, 4.0]), ((1.0, 1.0), [2.0, 8.0]), ((0.25, 0.75), [1.25, 7.0])],
+    [
+        ((0.0, 0.0, 0.0), [1.0, 4.0, 8.0]),
+        ((1.0, 1.0, 1.0), [2.0, 8.0, 16.0]),
+        ((0.25, 0.75, 0.5), [1.25, 7.0, 12.0]),
+    ],
 )
 def test_caption_retry_waits_are_jittered_inside_their_windows(
     tmp_path, monkeypatch, jitter, expected
 ):
     request = httpx.Request("POST", "https://example.test/v1/chat/completions")
-    script = [APITimeoutError(request=request)] * 2
+    script = [APITimeoutError(request=request)] * 3
     captions, error, events, sdk, sleeps = caption_attempts(
         script, tmp_path, monkeypatch, jitter=jitter
     )
     assert error is None
     assert captions is not None and captions[0].caption == "A synthetic caption."
-    # 1-2 s before the second attempt, 4-8 s before the third, and the jitter picks the offset, so
-    # concurrent captions do not retry in lockstep.
+    # 1-2 s before the second attempt, 4-8 s before the third and 8-16 s before the fourth, and the
+    # jitter picks the offset, so concurrent captions do not retry in lockstep.
     assert sleeps == expected
 
 

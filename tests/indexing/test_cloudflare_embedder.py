@@ -297,14 +297,15 @@ def test_server_error_status_is_recorded_without_a_json_body(tmp_path, cloudflar
     assert "code=none" in message
     assert "type=http_error" in message
     assert "inputs=2, input_chars=11" in message
-    # A 503 is transient: three attempts, each its own event, two spaced waits, same final message.
+    # A 503 is transient: four attempts, each its own event, three spaced waits, same final message.
     assert [(event["attempt"], event["status"]) for event in events] == [
         (1, "error"),
         (2, "error"),
         (3, "error"),
+        (4, "error"),
     ]
     assert {event["error"] for event in events} == {message}
-    assert retry_hooks == [1.5, 6.0]
+    assert retry_hooks == [1.5, 6.0, 12.0]
     for leaked in (*SECRETS, "upstream unavailable", "first", "second"):
         assert leaked not in message
 
@@ -335,9 +336,10 @@ def test_rate_limit_status_and_code_are_recorded(tmp_path, cloudflare_env, retry
         (1, "error"),
         (2, "error"),
         (3, "error"),
+        (4, "error"),
     ]
     assert {event["error"] for event in events} == {message}
-    assert retry_hooks == [1.5, 6.0]
+    assert retry_hooks == [1.5, 6.0, 12.0]
     for leaked in (*SECRETS, "slow down", "first", "second"):
         assert leaked not in message
 
@@ -391,8 +393,10 @@ def test_client_error_is_fatal_with_one_attempt_and_no_wait(tmp_path, cloudflare
     assert str(excinfo.value).startswith(GENERIC_ERROR)
 
 
-def test_retry_is_capped_at_three_attempts(tmp_path, cloudflare_env, retry_hooks):
-    opener = ScriptedOpener([OSError("reset"), OSError("reset"), OSError("reset"), None])
+def test_retry_is_capped_at_four_attempts(tmp_path, cloudflare_env, retry_hooks):
+    opener = ScriptedOpener(
+        [OSError("reset"), OSError("reset"), OSError("reset"), OSError("reset"), None]
+    )
     config = make_config(batch_size=2)
     with Tracker.create(tmp_path / "runs") as tracker:
         embedder = CloudflareWorkersAIEmbedder(config, tracker, opener=opener)
@@ -402,10 +406,10 @@ def test_retry_is_capped_at_three_attempts(tmp_path, cloudflare_env, retry_hooks
             json.loads(line) for line in tracker.path.read_text(encoding="utf-8").splitlines()
         ]
 
-    # The ceiling is three attempts in total: the fourth scripted call is never made.
-    assert len(opener.requests) == 3
-    assert [event["attempt"] for event in events] == [1, 2, 3]
-    assert retry_hooks == [1.5, 6.0]
+    # The ceiling is four attempts in total: the fifth scripted call is never made.
+    assert len(opener.requests) == 4
+    assert [event["attempt"] for event in events] == [1, 2, 3, 4]
+    assert retry_hooks == [1.5, 6.0, 12.0]
     message = str(excinfo.value)
     # The sanitized classification survives the retry chain unchanged in shape.
     assert message.startswith(GENERIC_ERROR)

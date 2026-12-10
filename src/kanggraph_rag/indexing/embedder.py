@@ -191,11 +191,13 @@ def _http_failure(error: urllib.error.HTTPError) -> _FailureDetail:
     return _FailureDetail(status, detail.code, detail.error_type)
 
 
-# The caption path's rule, applied to the second paid stage that fans out across a document: three
-# attempts in total, and only a transient failure earns another. Run 08 lost preparation to a
-# single Workers AI transport failure after 40.9 s because this path retried nothing.
-_EMBED_ATTEMPTS = 3
-_EMBED_RETRY_DELAYS = ((1.0, 2.0), (4.0, 8.0))
+# The caption path's rule, applied to the second paid stage that fans out across a document: four
+# attempts in total, and only a transient failure earns another, so the two fanned-out paid paths
+# agree on the ceiling. Run 08 lost preparation to a single Workers AI transport failure after
+# 40.9 s because this path retried nothing; the extra window costs 8-16 s and keeps four 30 s
+# requests plus waits well inside a bounded preparation step.
+_EMBED_ATTEMPTS = 4
+_EMBED_RETRY_DELAYS = ((1.0, 2.0), (4.0, 8.0), (8.0, 16.0))
 _EMBED_SLEEP: Callable[[float], None] = time.sleep
 _EMBED_JITTER: Callable[[], float] = random.random
 
@@ -224,11 +226,12 @@ class CloudflareWorkersAIEmbedder:
     URL contains the account ID.
 
     A transient failure - a timeout, a dropped connection, a 5xx, or a 429 - is retried at most
-    twice, three attempts in total, with a jittered 1-2 s wait before the second attempt and 4-8 s
-    before the third. Any other 4xx, and a 200 whose body is unusable, fails immediately: those
-    repeat on a retry. This is the caption path's rule, so the two paid stages that fan out across
-    a document - captions and embeddings - share one retry policy; every attempt is its own
-    tracked ``embedding_call`` with its own usage, and a first-attempt success never waits.
+    three times, four attempts in total, with a jittered 1-2 s wait before the second attempt, 4-8 s
+    before the third and 8-16 s before the fourth. Any other 4xx, and a 200 whose body is unusable,
+    fails immediately: those repeat on a retry. This is the caption path's rule and ceiling, so the
+    two paid stages that fan out across a document - captions and embeddings - share one retry
+    policy; every attempt is its own tracked ``embedding_call`` with its own usage, and a
+    first-attempt success never waits.
     """
 
     _REQUEST_TIMEOUT_S = 30

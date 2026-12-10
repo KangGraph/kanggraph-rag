@@ -639,18 +639,22 @@ def _empty_caption_message(response: LLMResponse) -> str:
     return f"Caption provider returned an empty caption ({detail})"
 
 
-# One initial caption call plus at most two retries, and only for a transient provider failure: a
+# One initial caption call plus at most three retries, and only for a transient provider failure: a
 # timeout, a dropped connection, a 5xx, or a 429. Every other 4xx (bad parameters, auth, unknown
 # model) is the request's own fault and fails immediately, because a retry would only repeat it.
-# Run 05 lost one caption to two consecutive transport failures in 160 attempts, which at ~600
-# captions is roughly one fatal preparation per run at a single retry.
-_CAPTION_ATTEMPTS = 3
+# The ceiling is set by the observed failure rate, not by taste: run 09 failed 8 of 56 attempts
+# (~14%) and exhausted a three-attempt ceiling once, and at 14% per attempt that ceiling leaves
+# ~0.27% per caption - about 1.6 expected fatal stalls over a run's ~600 captions. A fourth
+# attempt takes that to ~0.23 and a fifth to ~0.03; four removes nearly all of the risk for one
+# extra 8-16 s window.
+_CAPTION_ATTEMPTS = 4
 
-# Jittered wait before retry 2 and retry 3. Run 06's outage hit 11 concurrent captions inside one
-# second, and immediate retries re-hit the same outage, so retrying later matters more than retrying
-# again. The spread keeps the pool from retrying in lockstep and re-creating the burst, and both
-# bounds are far below the 180 s caption timeout, so a retry still fits inside one bounded call.
-_CAPTION_RETRY_DELAYS = ((1.0, 2.0), (4.0, 8.0))
+# Jittered wait before retry 2, retry 3 and retry 4. Run 06's outage hit 11 concurrent captions
+# inside one second, and immediate retries re-hit the same outage, so retrying later matters more
+# than retrying again. The spread keeps the pool from retrying in lockstep and re-creating the
+# burst, and every bound is far below the 180 s caption timeout, so a retry still fits inside one
+# bounded call.
+_CAPTION_RETRY_DELAYS = ((1.0, 2.0), (4.0, 8.0), (8.0, 16.0))
 _CAPTION_SLEEP: Callable[[float], None] = time.sleep
 _CAPTION_JITTER: Callable[[], float] = random.random
 
@@ -664,9 +668,9 @@ def _caption_backoff(attempt: int) -> float:
 def _caption_response(caption_llm: LLMClient, messages: list[dict[str, Any]]) -> LLMResponse:
     """Bound a stalled caption: every attempt is its own tracked call with its own usage.
 
-    A retryable failure waits a jittered 1-2 s before the second attempt and 4-8 s before the third,
-    so a pool-wide outage is not re-hit in lockstep. A caption that succeeds first time never waits,
-    and a non-retryable provider error is never delayed.
+    A retryable failure waits a jittered 1-2 s before the second attempt, 4-8 s before the third
+    and 8-16 s before the fourth, so a pool-wide outage is not re-hit in lockstep. A caption that
+    succeeds first time never waits, and a non-retryable provider error is never delayed.
     """
     attempt = 1
     while True:
