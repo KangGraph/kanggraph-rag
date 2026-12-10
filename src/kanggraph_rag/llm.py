@@ -33,7 +33,12 @@ class OpenAICompatibleClient:
         self._config = config
         self._tracker = tracker
         self._sdk = sdk_client or OpenAI(
-            base_url=config.base_url, api_key=config.api_key(), timeout=config.timeout_s
+            base_url=config.base_url,
+            api_key=config.api_key(),
+            timeout=config.timeout_s,
+            # One logical call is one HTTP attempt: a stage counts one paid call, so implicit SDK
+            # retries must not multiply spend or hide inside a single latency.
+            max_retries=0,
         )
 
     def complete(

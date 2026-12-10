@@ -7,8 +7,10 @@ import os
 import re
 import ssl
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Sequence
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
 
@@ -127,6 +129,67 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+_ERROR_BODY_BYTES = 4096
+_SAFE_TOKEN = re.compile(r"[A-Za-z0-9_.-]{1,40}")
+
+
+@dataclass(frozen=True)
+class _FailureDetail:
+    """Sanitized classification of one failed route call: no URL, body text or input text."""
+
+    status: int | None
+    code: str | None
+    error_type: str
+
+    def summary(self, inputs: int, input_chars: int) -> str:
+        status = "none" if self.status is None else self.status
+        return (
+            f"status={status}, code={self.code or 'none'}, type={self.error_type}, "
+            f"inputs={inputs}, input_chars={input_chars}"
+        )
+
+
+class _EmbeddingFailure(Exception):
+    """Carries a sanitized classification without exposing the provider response."""
+
+    def __init__(self, detail: _FailureDetail) -> None:
+        super().__init__(detail.error_type)
+        self.detail = detail
+
+
+def _safe_token(value: Any) -> str | None:
+    """A short numeric or string provider code, or None when it is not safe to log."""
+    if type(value) is int and 0 <= value < 10**9:
+        return str(value)
+    if isinstance(value, str) and _SAFE_TOKEN.fullmatch(value):
+        return value
+    return None
+
+
+def _provider_failure(payload: Any) -> _FailureDetail:
+    """Classify a body the provider marked unsuccessful, ignoring its message text."""
+    errors = payload.get("errors") if isinstance(payload, dict) else None
+    first = errors[0] if isinstance(errors, list) and errors else None
+    if not isinstance(first, dict):
+        return _FailureDetail(200, None, "provider_error")
+    return _FailureDetail(
+        200, _safe_token(first.get("code")), _safe_token(first.get("type")) or "provider_error"
+    )
+
+
+def _http_failure(error: urllib.error.HTTPError) -> _FailureDetail:
+    """Classify an HTTP error response without keeping its body."""
+    status = error.code if type(error.code) is int and 100 <= error.code <= 599 else None
+    try:
+        payload = json.loads(error.read(_ERROR_BODY_BYTES))
+    except Exception:
+        payload = None
+    if not isinstance(payload, dict):
+        return _FailureDetail(status, None, "http_error")
+    detail = _provider_failure(payload)
+    return _FailureDetail(status, detail.code, detail.error_type)
+
+
 class CloudflareWorkersAIEmbedder:
     """Embeddings from the native Workers AI ``/ai/run/{model}`` route.
 
@@ -178,19 +241,24 @@ class CloudflareWorkersAIEmbedder:
             },
             method="POST",
         )
-        with self._opener.open(request, timeout=self._REQUEST_TIMEOUT_S) as response:
-            body = response.read(self._MAX_RESPONSE_BYTES + 1)
+        try:
+            with self._opener.open(request, timeout=self._REQUEST_TIMEOUT_S) as response:
+                body = response.read(self._MAX_RESPONSE_BYTES + 1)
+        except urllib.error.HTTPError as error:
+            raise _EmbeddingFailure(_http_failure(error)) from None
+        except Exception:
+            raise _EmbeddingFailure(_FailureDetail(None, None, "transport")) from None
         if len(body) > self._MAX_RESPONSE_BYTES:
-            raise ValueError
+            raise _EmbeddingFailure(_FailureDetail(200, None, "invalid_response"))
         try:
             payload = json.loads(body)
         except (json.JSONDecodeError, UnicodeDecodeError):
-            raise ValueError from None
+            raise _EmbeddingFailure(_FailureDetail(200, None, "invalid_response")) from None
         if not isinstance(payload, dict) or payload.get("success") is not True:
-            raise ValueError
+            raise _EmbeddingFailure(_provider_failure(payload))
         result = payload.get("result")
         if not isinstance(result, dict):
-            raise ValueError
+            raise _EmbeddingFailure(_FailureDetail(200, None, "invalid_response"))
         return result
 
     @staticmethod
@@ -250,6 +318,15 @@ class CloudflareWorkersAIEmbedder:
         }
         return usage or None
 
+    @staticmethod
+    def _failure_detail(error: Exception) -> _FailureDetail:
+        """Classify whatever escaped one request: the route, the response shape or transport."""
+        if isinstance(error, _EmbeddingFailure):
+            return error.detail
+        if isinstance(error, ValueError):
+            return _FailureDetail(200, None, "invalid_response")
+        return _FailureDetail(None, None, "transport")
+
     def embed(self, texts: Sequence[str]) -> np.ndarray:
         if not texts:
             return np.zeros((0, 0), dtype=np.float32)
@@ -272,7 +349,12 @@ class CloudflareWorkersAIEmbedder:
                     width = vectors.shape[1]
                 elif vectors.shape[1] != width:
                     raise ValueError
-            except Exception:
+            except Exception as error:
+                detail = self._failure_detail(error)
+                message = (
+                    f"{self._ERROR} "
+                    f"({detail.summary(len(batch), sum(len(text) for text in batch))})"
+                )
                 self._tracker.embedding_call(
                     provider="cloudflare",
                     model_requested=self.model_name,
@@ -280,9 +362,9 @@ class CloudflareWorkersAIEmbedder:
                     usage_raw=usage_raw,
                     latency_s=time.perf_counter() - started,
                     status="error",
-                    error=self._ERROR,
+                    error=message,
                 )
-                raise RuntimeError(self._ERROR) from None
+                raise RuntimeError(message) from None
 
             self._tracker.embedding_call(
                 provider="cloudflare",

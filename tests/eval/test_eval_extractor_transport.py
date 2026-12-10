@@ -201,3 +201,46 @@ def test_unparseable_reply_without_a_usable_finish_reason_does_not_crash(
     )
     for leaked in ("FORGED", "SENTINEL"):
         assert leaked not in str(error)
+
+
+UNPARSEABLE_REPLY = "Extracted answer: 10"
+
+
+def unparseable_body(content=UNPARSEABLE_REPLY):
+    return {
+        "id": "replay-1",
+        "model": "requested",
+        "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
+        "usage": {
+            "prompt_tokens": 400,
+            "completion_tokens": 73,
+            "completion_tokens_details": {"reasoning_tokens": 0},
+        },
+    }
+
+
+def test_unparseable_reply_is_not_captured_unless_the_debug_path_is_set(monkeypatch, tmp_path):
+    monkeypatch.delenv("KANGGRAPH_EVAL_DEBUG_EXTRACT", raising=False)
+    error = extraction_failure(monkeypatch, tmp_path, unparseable_body())
+    assert str(error).startswith("LLM extraction output was not parseable")
+    assert [path for path in tmp_path.rglob("*") if path.is_file()] == []
+
+
+def test_unparseable_reply_is_captured_only_at_the_debug_path_and_never_leaks(
+    monkeypatch, tmp_path
+):
+    capture = tmp_path / "capture" / "reply.txt"
+    monkeypatch.setenv("KANGGRAPH_EVAL_DEBUG_EXTRACT", str(capture))
+    error = extraction_failure(monkeypatch, tmp_path, unparseable_body())
+
+    # The reply reaches the operator's file, and the failure itself is unchanged.
+    assert capture.read_text(encoding="utf-8") == UNPARSEABLE_REPLY
+    assert str(error) == (
+        "LLM extraction output was not parseable "
+        f"(finish_reason=stop, reasoning_tokens=0, content_chars={len(UNPARSEABLE_REPLY)})"
+    )
+    # Only the sanitized message and usage records can reach the journal, metrics or a report.
+    journal_ready = json.dumps([record.model_dump() for record in error.usage], default=str)
+    for surface in (str(error), journal_ready):
+        assert UNPARSEABLE_REPLY not in surface
+        assert "Extracted answer" not in surface

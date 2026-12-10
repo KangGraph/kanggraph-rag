@@ -106,3 +106,18 @@ def test_empty_choices_are_an_error_not_an_index_error(tracker, make_sdk):
     with pytest.raises(RuntimeError, match="Answer provider request failed"):
         client.complete(MESSAGES, purpose="answer")
     assert read_events(tracker.path)[0]["status"] == "error"
+
+
+def test_client_is_constructed_with_implicit_sdk_retries_disabled(monkeypatch, tracker):
+    captured = {}
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr("kanggraph_rag.llm.OpenAI", FakeOpenAI)
+    monkeypatch.setenv("AI_API_KEY", "test-key")
+
+    OpenAICompatibleClient(LLMConfig(), tracker)
+
+    assert captured["max_retries"] == 0

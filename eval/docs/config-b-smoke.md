@@ -58,7 +58,9 @@ per question. Caption calls equal the number of visual assets (images, charts, d
 are not captioned) in the selected PDFs, and embedding requests equal the text/table/caption
 chunks summed per document and split by `vector_embedding.batch_size` — so both depend on document
 content and chunking, not one call per PDF. `max_attempts_per_stage: 1` means no paid stage
-retry. Each document's vector artifact is capped at the shared 8 MiB worker artifact limit and
+retry, and the answer/caption client constructs the OpenAI SDK with `max_retries=0`, so one logical
+call is exactly one HTTP attempt and its latency is not inflated by hidden retries. Each document's
+vector artifact is capped at the shared 8 MiB worker artifact limit and
 fails closed rather than truncating.
 
 ## Commands

@@ -1,6 +1,8 @@
 """Native Cloudflare Workers AI embeddings, exercised through a transport fake (no network)."""
 
+import io
 import json
+import urllib.error
 import urllib.request
 from typing import Any
 
@@ -57,6 +59,29 @@ class FakeOpener:
         self.requests.append((request, timeout))
         payload = self._payload(request) if callable(self._payload) else self._payload
         return FakeResponse(json.dumps(payload).encode())
+
+
+class FakeHTTPErrorOpener:
+    """Refuses every request with an HTTP error and the given raw body bytes."""
+
+    def __init__(self, status: int, body: bytes) -> None:
+        self.status = status
+        self.body = body
+
+    def open(self, request, timeout=None):
+        raise urllib.error.HTTPError(
+            request.full_url, self.status, "refused", None, io.BytesIO(self.body)
+        )
+
+
+class RawOpener:
+    """Answers with exactly ``raw`` bytes, so a malformed success body can be exercised."""
+
+    def __init__(self, raw: bytes) -> None:
+        self.raw = raw
+
+    def open(self, request, timeout=None):
+        return FakeResponse(self.raw)
 
 
 def make_config(**overrides):
@@ -157,9 +182,11 @@ def test_malformed_or_failed_response_is_a_safe_error(tmp_path, cloudflare_env, 
             embedder.embed(["first", "second"])
         logged = tracker.path.read_text(encoding="utf-8")
 
-    assert str(excinfo.value) == GENERIC_ERROR
+    assert str(excinfo.value).startswith(GENERIC_ERROR)
     event = json.loads(logged)
-    assert (event["status"], event["error"]) == ("error", GENERIC_ERROR)
+    assert event["status"] == "error"
+    assert event["error"] == str(excinfo.value)
+    assert "inputs=2, input_chars=11" in event["error"]
     for leaked in (
         ACCOUNT_ID,
         "test-token",
@@ -172,6 +199,105 @@ def test_malformed_or_failed_response_is_a_safe_error(tmp_path, cloudflare_env, 
         assert leaked not in logged
 
 
+SECRETS = (ACCOUNT_ID, "test-token", "Bearer", "api.cloudflare.com")
+
+
+def test_bad_request_status_code_and_type_are_recorded(tmp_path, cloudflare_env):
+    body = json.dumps(
+        {
+            "success": False,
+            "errors": [
+                {"code": 5006, "type": "invalid_request_error", "message": "raw provider text"}
+            ],
+            "result": None,
+        }
+    ).encode()
+    config = make_config(batch_size=2)
+    with Tracker.create(tmp_path / "runs") as tracker:
+        embedder = CloudflareWorkersAIEmbedder(
+            config, tracker, opener=FakeHTTPErrorOpener(400, body)
+        )
+        with pytest.raises(RuntimeError) as excinfo:
+            embedder.embed(["first", "second"])
+        event = json.loads(tracker.path.read_text(encoding="utf-8"))
+
+    message = str(excinfo.value)
+    assert message.startswith(GENERIC_ERROR)
+    assert "status=400" in message
+    assert "code=5006" in message
+    assert "type=invalid_request_error" in message
+    assert "inputs=2, input_chars=11" in message
+    assert (event["status"], event["error"]) == ("error", message)
+    for leaked in (*SECRETS, "raw provider text", "first", "second"):
+        assert leaked not in message
+
+
+def test_server_error_status_is_recorded_without_a_json_body(tmp_path, cloudflare_env):
+    config = make_config(batch_size=2)
+    with Tracker.create(tmp_path / "runs") as tracker:
+        embedder = CloudflareWorkersAIEmbedder(
+            config, tracker, opener=FakeHTTPErrorOpener(503, b"<html>upstream unavailable</html>")
+        )
+        with pytest.raises(RuntimeError) as excinfo:
+            embedder.embed(["first", "second"])
+        event = json.loads(tracker.path.read_text(encoding="utf-8"))
+
+    message = str(excinfo.value)
+    assert message.startswith(GENERIC_ERROR)
+    assert "status=503" in message
+    assert "code=none" in message
+    assert "type=http_error" in message
+    assert "inputs=2, input_chars=11" in message
+    assert event["error"] == message
+    for leaked in (*SECRETS, "upstream unavailable", "first", "second"):
+        assert leaked not in message
+
+
+def test_rate_limit_status_and_code_are_recorded(tmp_path, cloudflare_env):
+    body = json.dumps(
+        {"success": False, "errors": [{"code": 971, "message": "slow down"}], "result": None}
+    ).encode()
+    config = make_config(batch_size=2)
+    with Tracker.create(tmp_path / "runs") as tracker:
+        embedder = CloudflareWorkersAIEmbedder(
+            config, tracker, opener=FakeHTTPErrorOpener(429, body)
+        )
+        with pytest.raises(RuntimeError) as excinfo:
+            embedder.embed(["first", "second"])
+        event = json.loads(tracker.path.read_text(encoding="utf-8"))
+
+    message = str(excinfo.value)
+    assert message.startswith(GENERIC_ERROR)
+    assert "status=429" in message
+    assert "code=971" in message
+    assert "type=provider_error" in message
+    assert "inputs=2, input_chars=11" in message
+    assert event["error"] == message
+    for leaked in (*SECRETS, "slow down", "first", "second"):
+        assert leaked not in message
+
+
+def test_malformed_success_body_is_classified_without_leaking_it(tmp_path, cloudflare_env):
+    config = make_config(batch_size=2)
+    with Tracker.create(tmp_path / "runs") as tracker:
+        embedder = CloudflareWorkersAIEmbedder(
+            config, tracker, opener=RawOpener(b'{"success": true, "result": "truncated')
+        )
+        with pytest.raises(RuntimeError) as excinfo:
+            embedder.embed(["first", "second"])
+        event = json.loads(tracker.path.read_text(encoding="utf-8"))
+
+    message = str(excinfo.value)
+    assert message.startswith(GENERIC_ERROR)
+    assert "status=200" in message
+    assert "code=none" in message
+    assert "type=invalid_response" in message
+    assert "inputs=2, input_chars=11" in message
+    assert event["error"] == message
+    for leaked in (*SECRETS, "truncated", "first", "second"):
+        assert leaked not in message
+
+
 @pytest.mark.parametrize("vector", [["1.0", 2.0], [True, 2.0]], ids=["numeric_string", "boolean"])
 def test_non_json_numbers_are_rejected_before_coercion(tmp_path, cloudflare_env, vector):
     opener = FakeOpener(envelope([(0, vector), (1, [3.0, 4.0])]))
@@ -182,8 +308,10 @@ def test_non_json_numbers_are_rejected_before_coercion(tmp_path, cloudflare_env,
             embedder.embed(["first", "second"])
         event = json.loads(tracker.path.read_text(encoding="utf-8"))
 
-    assert str(excinfo.value) == GENERIC_ERROR
-    assert (event["status"], event["error"]) == ("error", GENERIC_ERROR)
+    assert str(excinfo.value).startswith(GENERIC_ERROR)
+    assert event["status"] == "error"
+    assert event["error"] == str(excinfo.value)
+    assert "type=invalid_response" in event["error"]
 
 
 def test_a_later_batch_changing_vector_width_fails_in_that_request(tmp_path, cloudflare_env):
@@ -205,9 +333,10 @@ def test_a_later_batch_changing_vector_width_fails_in_that_request(tmp_path, clo
             json.loads(line) for line in tracker.path.read_text(encoding="utf-8").splitlines()
         ]
 
-    assert str(excinfo.value) == GENERIC_ERROR
+    assert str(excinfo.value).startswith(GENERIC_ERROR)
     assert [event["status"] for event in events] == ["ok", "error"]
-    assert events[-1]["error"] == GENERIC_ERROR
+    assert events[-1]["error"] == str(excinfo.value)
+    assert "type=invalid_response" in events[-1]["error"]
     assert len(opener.requests) == len(events) == 2
 
 

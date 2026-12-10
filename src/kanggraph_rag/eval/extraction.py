@@ -95,6 +95,27 @@ _TRUNCATED = {"length", "max_tokens"}
 _SAFE_REASON = re.compile(r"[a-z0-9_]{1,24}")
 
 
+_DEBUG_EXTRACT_ENV = "KANGGRAPH_EVAL_DEBUG_EXTRACT"
+
+
+def _capture_unparseable(text: str) -> None:
+    """Write a failed reply to the operator's debug path only; never log or journal it.
+
+    Off unless the environment names a path, so a benchmark reply never reaches a log, the
+    journal, metrics or an error message by itself.
+    """
+    path = os.environ.get(_DEBUG_EXTRACT_ENV)
+    if not path:
+        return
+    try:
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    except OSError:
+        # A debug capture never replaces the parse failure and never adds detail to it.
+        pass
+
+
 def _unparseable_message(finish_reason, reasoning_tokens, content_chars) -> str:
     """Name only the discriminating facts, so no reply text reaches the journal."""
     reason = finish_reason.lower() if isinstance(finish_reason, str) else ""
@@ -243,6 +264,7 @@ class OpenAICompatibleExtractor:
         try:
             parsed = parse_extraction(content)
         except ValueError as error:
+            _capture_unparseable(content)
             detail = _unparseable_message(
                 choice.get("finish_reason"), record.reasoning_tokens, len(content)
             )
