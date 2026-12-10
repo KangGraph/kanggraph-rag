@@ -36,6 +36,25 @@ the observed caption p95, while the answer timeout is unchanged. Configs B
 and C share this model, prompt, parser and context budget. The parser stays the explicit local
 Docling path, and the answer extractor is KAN-11's separate calibrated model, not the answer model.
 
+### Caption concurrency (opt-in)
+
+A caption call is network- and token-bound rather than CPU-bound, at a measured median of about
+15-33 s per visual asset. Serially that puts the 20-question gate near 5.5 hours and makes the
+full subset run impractical, so `[asset_caption].concurrency` fans the caption calls out over a
+bounded thread pool: **default 1**, which keeps the serial path exactly as before. Suggested
+starting value is **4**; raise it only while watching the run log. The router may rate-limit a
+fan-out, which appears as a provider status error and fails preparation (a failed caption is never
+dropped), so treat repeated failures as a signal to lower the value rather than raise it. Per-call
+behaviour is unchanged at any value: same prompt, same request, the same single timeout/connection
+retry, and the same usage and cost recording per attempt. Results are applied by asset ID, so the
+inventory is identical for any pool size or completion order.
+
+Concurrency cannot change prepared content, so it is not part of the preparation identity (see the
+`Local` note below) and it never forks the artifact scope. Any value used for an experiment must
+still be recorded in the run comparison settings metadata - `caption_settings` carries it
+automatically via `describe()` - so a fan-out run is distinguishable from a serial one in the
+comparison, and B and C must use the same value to stay comparable.
+
 ## Data and external providers involved
 
 - **Dataset**: the pinned public MMLongBench-Doc revision `d73f0dc0…` (1,082 rows). `prepare` may
@@ -46,7 +65,8 @@ Docling path, and the answer extractor is KAN-11's separate calibrated model, no
   vectors live in `eval/data/config-b-artifacts` (gitignored disposable storage, never the
   production S3 bucket), scoped to the preparation identity: the frozen manifest plus the settings
   that change prepared content (parser identity, chunking, caption model, prompt and settings,
-  embedding provider and model, worker limits). A fresh run ID with an unchanged preparation
+  embedding provider and model, worker limits; caption `concurrency` is deliberately excluded
+  because it cannot change prepared content). A fresh run ID with an unchanged preparation
   identity reuses the prepared artifacts with zero provider calls; changing any of those settings
   forks a new scope instead of merging, and run output stays per run ID.
 - **Cloudflare Workers AI**: document excerpts and question text are embedded by

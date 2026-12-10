@@ -65,6 +65,15 @@ ocr = false
 # its own sampling settings. B and C must share this caption setting. A stalled caption is retried
 # at most once, and only for a timeout or a dropped connection; every attempt is its own tracked
 # call, and nothing else in the run retries.
+#
+# Caption concurrency is opt-in and stays out of the preparation identity: it cannot change
+# prepared content, only how long preparation takes. A caption is network-bound at a measured
+# median of about 15-33 s per visual asset, so one at a time makes the 20-question gate about
+# 5.5 hours. 4 is the suggested starting value (nothing below); the router may rate-limit a fan-out,
+# which surfaces as a provider status error and fails preparation rather than silently dropping a
+# caption. Any value used for an experiment must be recorded in the run comparison settings
+# metadata (`caption_settings`), and the same concurrency must be used for B and C.
+# concurrency = 4
 [asset_caption]
 extra_body = { reasoning_effort = "low" }
 max_output_tokens = 4096

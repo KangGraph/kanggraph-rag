@@ -115,6 +115,15 @@ class AssetCaptionConfig:
     temperature: float | None = None
     # ``None`` keeps ``[llm].timeout_s``; a stall must bound sooner than a dead call.
     timeout_s: float | None = None
+    # Captions are network-bound, so a bounded pool is the lever on preparation time. 1 keeps the
+    # serial path; concurrency cannot change prepared content, so it is not part of the identity.
+    concurrency: int = 1
+
+    def __post_init__(self) -> None:
+        if self.concurrency < 1:
+            raise ConfigError(
+                f"[asset_caption] concurrency must be at least 1, got {self.concurrency}"
+            )
 
 
 @dataclass(frozen=True)

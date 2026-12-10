@@ -1,6 +1,8 @@
 import base64
 import hashlib
 import json
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -21,7 +23,7 @@ from kanggraph_rag.llm import LLMRequestError, LLMResponse, OpenAICompatibleClie
 from kanggraph_rag.parsing import inventory as inventory_module
 from kanggraph_rag.parsing.inventory import process_document
 from kanggraph_rag.tracker import Tracker
-from kanggraph_rag.types import DocumentAsset
+from kanggraph_rag.types import DocumentAsset, StructuredTable
 
 
 class MemoryInventoryStore:
@@ -529,3 +531,229 @@ def test_caption_retry_is_capped_at_two_attempts(tmp_path, monkeypatch):
     assert [event["attempt"] for event in events] == [1, 2]
     assert [event["status"] for event in events] == ["error", "error"]
     assert len(sdk.calls) == 2
+
+
+def _captioned_label(messages):
+    """The fake image payload is the asset index, so a fake can script each asset separately."""
+    url = messages[0]["content"][1]["image_url"]["url"]
+    return base64.b64decode(url.split(",", 1)[1]).decode()
+
+
+class DelayedCaptioner:
+    """Caption client with artificial latency and an in-flight counter.
+
+    Overlap is asserted from ``max_active``, never from wall-clock timing, so the concurrency
+    tests stay deterministic. Latency is a short fixed sleep: the test only needs the calls to be
+    genuinely in flight together, not to take real time.
+    """
+
+    def __init__(self, tracker=None, delay=0.01, retries=(), empty=()):
+        self.tracker = tracker
+        self.delay = delay
+        self.retries = set(retries)
+        self.empty = set(empty)
+        self.lock = threading.Lock()
+        self.active = 0
+        self.max_active = 0
+        self.attempts = {}
+
+    def complete(self, messages, *, purpose, question_id=None, attempt=1):
+        label = _captioned_label(messages)
+        with self.lock:
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+            self.attempts[label] = self.attempts.get(label, 0) + 1
+        time.sleep(self.delay)
+        try:
+            if self.tracker is not None:
+                # Mirror the real client: every attempt is its own tracked call.
+                self.tracker.llm_call(
+                    purpose=purpose,
+                    model_requested="router/fake-caption",
+                    model_id="router/fake-caption",
+                    usage_raw={"prompt_tokens": 100, "completion_tokens": 10},
+                    latency_s=self.delay,
+                    attempt=attempt,
+                )
+            if label in self.retries and attempt == 1:
+                raise LLMRequestError("caption call stalled", retryable=True)
+            text = "" if label in self.empty else f"caption-{label}"
+        finally:
+            with self.lock:
+                self.active -= 1
+        return LLMResponse(
+            text=text,
+            model_id="router/fake-caption",
+            usage={"prompt_tokens": 100, "completion_tokens": 10},
+        )
+
+
+class ReverseOrderCaptioner:
+    """Asset 1 answers before asset 0, so completion order is the reverse of input order."""
+
+    def __init__(self):
+        self.both_in_flight = threading.Barrier(2, timeout=5)
+        self.second_done = threading.Event()
+        self.lock = threading.Lock()
+        self.order = []
+
+    def complete(self, messages, *, purpose, question_id=None, attempt=1):
+        label = _captioned_label(messages)
+        # A serial path would block here until the barrier times out: the pool must be real.
+        self.both_in_flight.wait()
+        if label == "0001":
+            with self.lock:
+                self.order.append(label)
+            self.second_done.set()
+        else:
+            assert self.second_done.wait(5)
+            with self.lock:
+                self.order.append(label)
+        return LLMResponse(
+            text=f"caption-{label}",
+            model_id="router/fake-caption",
+            usage={"prompt_tokens": 100, "completion_tokens": 10},
+        )
+
+
+def _caption_assets(count, *, tables=0):
+    figures = [
+        DocumentAsset(asset_id=f"asset-{index:04d}", type="figure", page_number=1)
+        for index in range(count)
+    ]
+    unstructured = [
+        DocumentAsset(
+            asset_id=f"asset-{9000 + index:04d}",
+            type="table",
+            page_number=1,
+            table=StructuredTable(markdown="Metric | Value"),
+        )
+        for index in range(tables)
+    ]
+    return figures + unstructured
+
+
+def _caption_images(assets):
+    return {
+        asset.asset_id: (asset.asset_id.removeprefix("asset-").encode(), "image/png")
+        for asset in assets
+        if asset.type != "table"
+    }
+
+
+def _caption_config(concurrency):
+    return Config(
+        llm=LLMConfig(pricing=Pricing(input=0.5, output=2.0)),
+        asset_caption=AssetCaptionConfig(concurrency=concurrency),
+    )
+
+
+def _caption(tmp_path, assets, config, captioner, label):
+    with Tracker.create(tmp_path / label) as tracker:
+        return inventory_module._caption_inventory(
+            assets, _caption_images(assets), config, tracker, captioner
+        )
+
+
+def test_caption_pool_produces_identical_inventory_and_cost_as_serial(tmp_path):
+    assets = _caption_assets(6, tables=1)
+
+    serial_captioner = DelayedCaptioner(delay=0.001)
+    pooled_captioner = DelayedCaptioner(delay=0.001)
+    serial, serial_cost, serial_reported = _caption(
+        tmp_path, assets, _caption_config(1), serial_captioner, "serial"
+    )
+    pooled, pooled_cost, pooled_reported = _caption(
+        tmp_path, assets, _caption_config(4), pooled_captioner, "pooled"
+    )
+
+    # Byte-identical: same captions, same order, same untouched table, same identity fields.
+    assert [asset.model_dump_json() for asset in pooled] == [
+        asset.model_dump_json() for asset in serial
+    ]
+    assert [asset.caption for asset in pooled if asset.type != "table"] == [
+        "caption-0000",
+        "caption-0001",
+        "caption-0002",
+        "caption-0003",
+        "caption-0004",
+        "caption-0005",
+    ]
+    assert (pooled_cost, pooled_reported) == (serial_cost, serial_reported)
+    assert pooled_cost == pytest.approx(6 * (100 * 0.5 + 10 * 2.0) / 1_000_000)
+    # Real overlap in the pool, none in the serial path: asserted from the counter, not the clock.
+    assert pooled_captioner.max_active > 1
+    assert serial_captioner.max_active == 1
+
+
+def test_caption_pool_result_ignores_completion_order(tmp_path):
+    assets = _caption_assets(2)
+    captioner = ReverseOrderCaptioner()
+
+    captioned, _, _ = _caption(tmp_path, assets, _caption_config(2), captioner, "reverse")
+
+    assert captioner.order == ["0001", "0000"]  # completion order is the reverse of input order
+    assert [asset.caption for asset in captioned] == ["caption-0000", "caption-0001"]
+    assert [asset.asset_id for asset in captioned] == ["asset-0000", "asset-0001"]
+
+
+def test_caption_stall_is_retried_once_and_still_succeeds_inside_the_pool(tmp_path):
+    assets = _caption_assets(3)
+    captioner = DelayedCaptioner(delay=0.001, retries={"0001"})
+
+    captioned, _, _ = _caption(tmp_path, assets, _caption_config(3), captioner, "retry")
+
+    assert captioner.attempts == {"0000": 1, "0001": 2, "0002": 1}
+    assert captioner.max_active > 1
+    assert [asset.caption for asset in captioned] == [
+        "caption-0000",
+        "caption-0001",
+        "caption-0002",
+    ]
+
+
+def test_permanent_caption_failure_with_a_pool_still_fails_preparation(tmp_path):
+    assets = _caption_assets(4)
+    captioner = DelayedCaptioner(delay=0.001, empty={"0002"})
+
+    with pytest.raises(RuntimeError, match="Caption provider returned an empty caption"):
+        _caption(tmp_path, assets, _caption_config(4), captioner, "failure")
+    # The failure is not swallowed for the assets that could answer, and not retried forever.
+    assert captioner.attempts["0002"] == 1
+
+
+def test_concurrent_caption_calls_leave_a_well_formed_journal(tmp_path):
+    assets = _caption_assets(8)
+    path = tmp_path / "concurrent"
+    tracker = Tracker.create(path)
+    captioner = DelayedCaptioner(tracker=tracker, delay=0.001)
+    try:
+        inventory_module._caption_inventory(
+            assets, _caption_images(assets), _caption_config(4), tracker, captioner
+        )
+    finally:
+        tracker.close()
+
+    (journal,) = path.glob("*.jsonl")
+    lines = journal.read_text().splitlines()
+    events = [json.loads(line) for line in lines]  # every line parses: no interleaved write
+    assert len(events) == len(assets) == 8
+    assert {event["run_id"] for event in events} == {tracker.run_id}
+    assert [event["type"] for event in events] == ["llm_call"] * 8
+    assert sorted(event["input_tokens"] for event in events) == [100] * 8
+    assert all(line.endswith("}") for line in lines)
+
+
+def test_caption_concurrency_defaults_to_the_serial_path(tmp_path):
+    assert Config().asset_caption.concurrency == 1
+    assets = _caption_assets(3)
+    captioner = DelayedCaptioner(delay=0.001)
+
+    captioned, _, _ = _caption(tmp_path, assets, Config(), captioner, "default")
+
+    assert captioner.max_active == 1
+    assert [asset.caption for asset in captioned] == [
+        "caption-0000",
+        "caption-0001",
+        "caption-0002",
+    ]

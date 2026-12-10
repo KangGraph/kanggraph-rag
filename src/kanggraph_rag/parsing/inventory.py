@@ -9,6 +9,7 @@ import ipaddress
 import math
 import re
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -663,15 +664,14 @@ def _caption_inventory(
     if not targets:
         return assets, 0.0, 0.0
     caption_llm = llm or OpenAICompatibleClient(_caption_client_config(config), tracker)
-    costs: list[float | None] = []
-    reported: list[float | None] = []
-    updated: dict[str, DocumentAsset] = {}
     prompt = (
         "Describe only what is visible in this document figure. Preserve exact labels, numbers, "
         "units, legend entries, axes, and relationships; do not infer missing values. If any text "
         "is unreadable, say so. Keep the caption concise."
     )
-    for asset in targets:
+
+    def caption_one(asset: DocumentAsset) -> tuple[DocumentAsset, float | None, float | None]:
+        """One caption, retry included: identical whether it runs alone or in the pool."""
         try:
             content, content_type = images[asset.asset_id]
         except KeyError:
@@ -695,9 +695,25 @@ def _caption_inventory(
         caption = response.text.strip()
         if not caption:
             raise RuntimeError(_empty_caption_message(response))
-        updated[asset.asset_id] = asset.model_copy(update={"caption": caption})
-        costs.append(compute_cost(config.llm.pricing, parse_usage(response.usage)))
-        reported.append(reported_cost(response.usage))
+        return (
+            asset.model_copy(update={"caption": caption}),
+            compute_cost(config.llm.pricing, parse_usage(response.usage)),
+            reported_cost(response.usage),
+        )
+
+    concurrency = config.asset_caption.concurrency
+    if concurrency > 1:
+        # ``map`` yields in input order, so neither the inventory nor the cost totals depend on
+        # which caption finishes first. A failed caption still raises, so preparation still fails;
+        # shortcut: the captions already in flight when one fails still finish, upgrade to
+        # submit/cancel if a failing preparation's wasted calls ever matter.
+        with ThreadPoolExecutor(max_workers=concurrency) as pool:
+            results = list(pool.map(caption_one, targets))
+    else:
+        results = [caption_one(asset) for asset in targets]
+    updated = {asset.asset_id: asset for asset, _, _ in results}
+    costs = [cost for _, cost, _ in results]
+    reported = [cost for _, _, cost in results]
     return (
         [updated.get(asset.asset_id, asset) for asset in assets],
         sum(cost for cost in costs if cost is not None)

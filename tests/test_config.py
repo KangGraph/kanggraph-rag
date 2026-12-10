@@ -84,3 +84,10 @@ def test_api_key_comes_from_the_named_env_var(monkeypatch):
         llm.api_key()
     monkeypatch.setenv("KG_TEST_KEY", "secret")
     assert llm.api_key() == "secret"
+
+
+def test_caption_concurrency_defaults_to_serial_and_rejects_a_pool_below_one():
+    assert Config().asset_caption.concurrency == 1
+    assert parse_config({"asset_caption": {"concurrency": 4}}).asset_caption.concurrency == 4
+    with pytest.raises(ConfigError, match=r"\[asset_caption\] concurrency must be at least 1"):
+        parse_config({"asset_caption": {"concurrency": 0}})

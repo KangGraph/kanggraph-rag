@@ -3,6 +3,9 @@
 The eval harness reads these files for cost, latency and token counts, so every
 line carries ``run_id`` and an optional ``question_id``. Fields a provider does not report
 are logged as ``null``, never guessed.
+
+Thread-safe: every event goes through :meth:`Tracker.log`, which serialises the write behind a lock,
+so threads calling it concurrently (a caption pool) never interleave or corrupt a line.
 """
 
 from __future__ import annotations
