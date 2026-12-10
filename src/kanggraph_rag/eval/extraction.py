@@ -1,8 +1,11 @@
 """Official output parser, fixture extractor, and a transport-tested LLM adapter."""
 
 import os
+import random
 import re
+import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
@@ -46,34 +49,40 @@ def _value(block: str) -> str:
 
 
 def parse_extraction(text: str) -> Extraction:
-    """Parse the official two-field reply, tolerating presentation noise only."""
+    """Parse the official two-field reply, tolerating presentation noise only.
+
+    Repeated label pairs follow the pinned upstream parser's split semantics: it splits on
+    ``Answer format:`` and takes the first ``Extracted answer`` value, so a reply that restates the
+    pair is accepted there. This accepts such a reply only when every extracted answer value is
+    identical and at least one format value reduces to a recognized literal, then uses the first
+    recognized literal. Different answers, no recognized format at all, a missing field and an
+    empty answer stay refused as genuinely ambiguous.
+    """
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
     labels = list(_LABEL.finditer(normalized))
     if not labels:
         raise ValueError("invalid extractor output; expected official two-field format")
-    values = {}
+    values: dict[str, list[str]] = {}
     for index, label in enumerate(labels):
         end = labels[index + 1].start() if index + 1 < len(labels) else len(normalized)
-        values.setdefault(label[1].lower(), set()).add(_value(normalized[label.end() : end]))
-    answers = values.get("extracted answer", set())
-    formats = values.get("answer format", set())
+        values.setdefault(label[1].lower(), []).append(_value(normalized[label.end() : end]))
+    answers = values.get("extracted answer", [])
+    formats = values.get("answer format", [])
     if "" in answers:
         raise ValueError("invalid extractor output; extracted answer is empty")
     if not answers:
         raise ValueError("invalid extractor output; extracted answer is missing")
     # Two different answers mean the reply contradicts itself; there is no safe pick.
-    if len(answers) > 1:
-        raise ValueError(f"invalid extractor output; conflicting answers {sorted(answers)}")
+    if len(set(answers)) > 1:
+        raise ValueError(f"invalid extractor output; conflicting answers {sorted(set(answers))}")
     if not formats:
         raise ValueError("invalid extractor output; answer format is missing")
-    if len(formats) > 1:
-        raise ValueError(f"invalid extractor output; conflicting answer formats {sorted(formats)}")
-    (format_value,) = formats
-    literal = format_value.strip("*_`.,;: ")
-    if literal.lower() not in _FORMATS:
-        raise ValueError(f"invalid extractor output; unsupported answer format {literal!r}")
+    literals = [format_value.strip("*_`.,;: ") for format_value in formats]
+    recognized = [literal for literal in literals if literal.lower() in _FORMATS]
+    if not recognized:
+        raise ValueError(f"invalid extractor output; unsupported answer format {literals[0]!r}")
     return Extraction(
-        answer=answers.pop(), answer_format=_FORMATS[literal.lower()], raw_response=text
+        answer=answers[0], answer_format=_FORMATS[recognized[0].lower()], raw_response=text
     )
 
 
@@ -126,6 +135,34 @@ def _unparseable_message(finish_reason, reasoning_tokens, content_chars) -> str:
     if reason in _TRUNCATED:
         return f"LLM extraction output was not parseable, output truncated ({detail})"
     return f"LLM extraction output was not parseable ({detail})"
+
+
+# The paid paths' shared rule, applied to the extractor: four attempts in total, and only a
+# transient failure earns another. Run 10 lost 5 of 20 questions to a single transport error each,
+# because this adapter retried nothing.
+_EXTRACTOR_ATTEMPTS = 4
+_EXTRACTOR_RETRY_DELAYS = ((1.0, 2.0), (4.0, 8.0), (8.0, 16.0))
+_EXTRACTOR_SLEEP: Callable[[float], None] = time.sleep
+_EXTRACTOR_JITTER: Callable[[], float] = random.random
+
+
+def _retryable(error: Exception) -> bool:
+    """Whether the failed request can clear on its own; a malformed 200 cannot.
+
+    A timeout or dropped connection never got an answer, a 5xx means the provider was momentarily
+    unable to serve, and a 429 asks for a slower pace. Every other status is the request's own
+    fault, and a 200 whose body is not usable repeats on a retry.
+    """
+    if isinstance(error, httpx.HTTPStatusError):
+        status = error.response.status_code
+        return status == 429 or 500 <= status < 600
+    return isinstance(error, httpx.HTTPError)
+
+
+def _extractor_backoff(attempt: int) -> float:
+    """Jittered seconds to wait before the next attempt, given the attempt that just failed."""
+    low, high = _EXTRACTOR_RETRY_DELAYS[attempt - 1]
+    return low + (high - low) * _EXTRACTOR_JITTER()
 
 
 class OpenAICompatibleExtractor:
@@ -194,29 +231,40 @@ class OpenAICompatibleExtractor:
         }
         headers = {"Authorization": f"Bearer {self.key}"}
         url = self.base_url + "/chat/completions"
-        # Keep a valid unknown-cost record even if response/usage parsing fails.
-        record = Usage(
-            call_id=f"{self.provider}:{uuid.uuid4().hex}",
-            stage="extraction",
-            provider=self.provider,
-            model=None,
-            model_requested=self.model,
-        )
+        failed: list[Usage] = []
+        attempt = 1
+        client = self.client if self.client is not None else httpx.Client(timeout=60)
+        owned = None if self.client is not None else client
         try:
-            if self.client is not None:
-                result = self.client.post(url, headers=headers, json=payload)
-            else:
-                with httpx.Client(timeout=60) as client:
+            while True:
+                # Keep a valid unknown-cost record per attempt, even if response parsing fails.
+                record = Usage(
+                    call_id=f"{self.provider}:{uuid.uuid4().hex}",
+                    stage="extraction",
+                    provider=self.provider,
+                    model=None,
+                    model_requested=self.model,
+                )
+                try:
                     result = client.post(url, headers=headers, json=payload)
-            result.raise_for_status()
-            body = result.json()
-            if not isinstance(body, dict):
-                raise ValueError("expected a response object")
-        except (httpx.HTTPError, ValueError) as error:
-            raise StageError(
-                "Extraction provider request failed; usage is unknown",
-                usage=[record],
-            ) from error
+                    result.raise_for_status()
+                    body = result.json()
+                    if not isinstance(body, dict):
+                        raise ValueError("expected a response object")
+                except (httpx.HTTPError, ValueError) as error:
+                    if attempt >= _EXTRACTOR_ATTEMPTS or not _retryable(error):
+                        raise StageError(
+                            "Extraction provider request failed; usage is unknown",
+                            usage=[*failed, record],
+                        ) from error
+                    failed.append(record)
+                    _EXTRACTOR_SLEEP(_extractor_backoff(attempt))
+                    attempt += 1
+                    continue
+                break
+        finally:
+            if owned is not None:
+                owned.close()
         if isinstance(body.get("id"), str) and body["id"]:
             record.call_id = f"{self.provider}:{body['id']}"
         if isinstance(body.get("model"), str):
@@ -249,7 +297,7 @@ class OpenAICompatibleExtractor:
         except (ValueError, TypeError) as error:
             raise StageError(
                 "Extraction provider returned invalid usage; available charge retained",
-                usage=[record],
+                usage=[*failed, record],
             ) from error
         choices = body.get("choices")
         choice = (
@@ -268,6 +316,6 @@ class OpenAICompatibleExtractor:
             detail = _unparseable_message(
                 choice.get("finish_reason"), record.reasoning_tokens, len(content)
             )
-            raise StageError(detail, usage=[record]) from error
-        parsed.usage = [record]
+            raise StageError(detail, usage=[*failed, record]) from error
+        parsed.usage = [*failed, record]
         return parsed

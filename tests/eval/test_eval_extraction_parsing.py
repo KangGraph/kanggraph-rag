@@ -64,6 +64,22 @@ ACCEPTED = [
         "Integer",
         id="repeated-identical",
     ),
+    # The pinned upstream parser splits on the format label and takes the first answer, so a
+    # restated pair is accepted there. One answer plus one recognized literal is enough.
+    pytest.param(
+        "Extracted answer: 10\nAnswer format: Integer\n\n"
+        "Extracted answer: 10\nAnswer format: String",
+        "10",
+        "Integer",
+        id="repeated-pair-both-recognized-first-wins",
+    ),
+    pytest.param(
+        "Extracted answer: 10\nAnswer format: String\n\n"
+        "Extracted answer: 10\nAnswer format: The value is a piece of plain text",
+        "10",
+        "String",
+        id="repeated-pair-one-unrecognized",
+    ),
     pytest.param(
         "Extracted answer: Not answerable\nAnswer format: String",
         "Not answerable",
@@ -97,9 +113,10 @@ REJECTED = [
         id="conflicting-answers",
     ),
     pytest.param(
-        "Extracted answer: 8\nAnswer format: Integer\nAnswer format: String",
-        "conflicting answer formats",
-        id="conflicting-formats",
+        "Extracted answer: 8\nAnswer format: Array\n\n"
+        "Extracted answer: 8\nAnswer format: The value is a piece of plain text",
+        "unsupported answer format 'Array'",
+        id="only-unrecognized-formats",
     ),
 ]
 
