@@ -1,0 +1,6 @@
+Based on the analysis, the provider breached 10 regulations in total, so the count is 10.
+
+Extracted answer: 10
+Answer format: Integer
+
+That is the total number of breached regulations named in the report.

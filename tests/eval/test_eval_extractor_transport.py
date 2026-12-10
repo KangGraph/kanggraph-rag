@@ -120,3 +120,84 @@ def test_failed_extractor_request_records_unknown_cost(monkeypatch, tmp_path):
         assert error.value.usage[0].stage == "extraction"
         assert error.value.usage[0].cost_usd is None
         assert "synthetic-key" not in str(error.value)
+
+
+def extraction_failure(monkeypatch, tmp_path, body):
+    """Run one paid call whose 200 reply cannot be parsed and return the StageError."""
+    monkeypatch.setenv("TEST_EXTRACTOR_URL", "https://fixture.invalid/v1")
+    monkeypatch.setenv("TEST_EXTRACTOR_KEY", "synthetic-key")
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=body))
+    with httpx.Client(transport=transport) as client:
+        extractor = OpenAICompatibleExtractor(
+            {
+                "model": "requested",
+                "provider": "mock",
+                "base_url_env": "TEST_EXTRACTOR_URL",
+                "api_key_env": "TEST_EXTRACTOR_KEY",
+            },
+            tmp_path,
+            client=client,
+        )
+        with pytest.raises(StageError) as error:
+            extractor.extract("Which value?", "The value is 8.")
+    return error.value
+
+
+@pytest.mark.parametrize(
+    ("finish_reason", "content", "truncated"),
+    [
+        pytest.param("length", "", True, id="truncated-empty"),
+        pytest.param("max_tokens", "", True, id="truncated-vendor-spelling"),
+        pytest.param("length", "Extracted answer: 10", True, id="truncated-partial"),
+        pytest.param("stop", "Extracted answer: 10", False, id="formatting-partial"),
+        pytest.param("stop", "The answer is eighty SENTINEL", False, id="formatting-prose"),
+    ],
+)
+def test_unparseable_reply_distinguishes_truncation_from_formatting(
+    monkeypatch, tmp_path, finish_reason, content, truncated
+):
+    body = {
+        "id": "replay-1",
+        "model": "requested",
+        "choices": [{"message": {"content": content}, "finish_reason": finish_reason}],
+        "usage": {
+            "prompt_tokens": 400,
+            "completion_tokens": 226,
+            "completion_tokens_details": {"reasoning_tokens": 213},
+        },
+    }
+    error = extraction_failure(monkeypatch, tmp_path, body)
+    prefix = "LLM extraction output was not parseable"
+    if truncated:
+        prefix += ", output truncated"
+    assert str(error) == (
+        f"{prefix} (finish_reason={finish_reason}, reasoning_tokens=213, "
+        f"content_chars={len(content)})"
+    )
+    assert error.usage[0].reasoning_tokens == 213
+    assert not content or content not in str(error)
+    assert "The value is 8" not in str(error)
+
+
+@pytest.mark.parametrize(
+    "choice",
+    [
+        pytest.param({"message": {"content": "invalid"}}, id="absent"),
+        pytest.param({"message": {"content": "invalid"}, "finish_reason": None}, id="null"),
+        pytest.param({"message": {"content": "invalid"}, "finish_reason": 7}, id="non-string"),
+        pytest.param(
+            {"message": {"content": "invalid"}, "finish_reason": "STOP\nFORGED SENTINEL"},
+            id="unsafe-text",
+        ),
+    ],
+)
+def test_unparseable_reply_without_a_usable_finish_reason_does_not_crash(
+    monkeypatch, tmp_path, choice
+):
+    error = extraction_failure(monkeypatch, tmp_path, {"choices": [choice]})
+    assert str(error) == (
+        "LLM extraction output was not parseable "
+        "(finish_reason=unknown, reasoning_tokens=unknown, content_chars=7)"
+    )
+    for leaked in ("FORGED", "SENTINEL"):
+        assert leaked not in str(error)

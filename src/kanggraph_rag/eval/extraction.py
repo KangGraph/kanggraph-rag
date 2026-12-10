@@ -4,6 +4,7 @@ import os
 import re
 import uuid
 from pathlib import Path
+from typing import Literal
 
 import httpx
 
@@ -22,15 +23,58 @@ def usage_mapping(value):
     return value
 
 
+# A label starts a line, possibly behind markdown emphasis, a bullet or a quote marker;
+# a label quoted inside a sentence stays prose.
+_LABEL = re.compile(
+    r"^[ \t>*_#`-]*(extracted answer|answer format)[ \t*_`]*:[ \t*_`]*",
+    re.IGNORECASE | re.MULTILINE,
+)
+_FORMATS: dict[str, Literal["Integer", "Float", "String", "List"]] = {
+    "integer": "Integer",
+    "float": "Float",
+    "string": "String",
+    "list": "List",
+}
+
+
+def _value(block: str) -> str:
+    """A field value is its first non-blank line; later lines are prose, not part of it.
+
+    A value spanning lines is not reassembled, which keeps trailing commentary out.
+    """
+    return next((line.strip() for line in block.splitlines() if line.strip()), "")
+
+
 def parse_extraction(text: str) -> Extraction:
-    match = re.fullmatch(
-        r"\s*Extracted answer:\s*(.+?)\s*\nAnswer format:\s*(Integer|Float|String|List)\s*",
-        text,
-        flags=re.DOTALL,
-    )
-    if not match:
+    """Parse the official two-field reply, tolerating presentation noise only."""
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    labels = list(_LABEL.finditer(normalized))
+    if not labels:
         raise ValueError("invalid extractor output; expected official two-field format")
-    return Extraction(answer=match[1].strip(), answer_format=match[2], raw_response=text)
+    values = {}
+    for index, label in enumerate(labels):
+        end = labels[index + 1].start() if index + 1 < len(labels) else len(normalized)
+        values.setdefault(label[1].lower(), set()).add(_value(normalized[label.end() : end]))
+    answers = values.get("extracted answer", set())
+    formats = values.get("answer format", set())
+    if "" in answers:
+        raise ValueError("invalid extractor output; extracted answer is empty")
+    if not answers:
+        raise ValueError("invalid extractor output; extracted answer is missing")
+    # Two different answers mean the reply contradicts itself; there is no safe pick.
+    if len(answers) > 1:
+        raise ValueError(f"invalid extractor output; conflicting answers {sorted(answers)}")
+    if not formats:
+        raise ValueError("invalid extractor output; answer format is missing")
+    if len(formats) > 1:
+        raise ValueError(f"invalid extractor output; conflicting answer formats {sorted(formats)}")
+    (format_value,) = formats
+    literal = format_value.strip("*_`.,;: ")
+    if literal.lower() not in _FORMATS:
+        raise ValueError(f"invalid extractor output; unsupported answer format {literal!r}")
+    return Extraction(
+        answer=answers.pop(), answer_format=_FORMATS[literal.lower()], raw_response=text
+    )
 
 
 class FixtureExtractor:
@@ -44,6 +88,23 @@ class FixtureExtractor:
 
     def extract(self, question: str, response: str) -> Extraction:
         return parse_extraction(response)
+
+
+# Finish reasons that mean the output budget ran out, not that a format was wrong.
+_TRUNCATED = {"length", "max_tokens"}
+_SAFE_REASON = re.compile(r"[a-z0-9_]{1,24}")
+
+
+def _unparseable_message(finish_reason, reasoning_tokens, content_chars) -> str:
+    """Name only the discriminating facts, so no reply text reaches the journal."""
+    reason = finish_reason.lower() if isinstance(finish_reason, str) else ""
+    if not _SAFE_REASON.fullmatch(reason):
+        reason = "unknown"
+    tokens = "unknown" if reasoning_tokens is None else reasoning_tokens
+    detail = f"finish_reason={reason}, reasoning_tokens={tokens}, content_chars={content_chars}"
+    if reason in _TRUNCATED:
+        return f"LLM extraction output was not parseable, output truncated ({detail})"
+    return f"LLM extraction output was not parseable ({detail})"
 
 
 class OpenAICompatibleExtractor:
@@ -169,9 +230,22 @@ class OpenAICompatibleExtractor:
                 "Extraction provider returned invalid usage; available charge retained",
                 usage=[record],
             ) from error
+        choices = body.get("choices")
+        choice = (
+            choices[0]
+            if isinstance(choices, list) and choices and isinstance(choices[0], dict)
+            else {}
+        )
+        message = choice.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        # Missing or non-text content is a parse failure with nothing visible, not a crash.
+        content = content if isinstance(content, str) else ""
         try:
-            parsed = parse_extraction(body["choices"][0]["message"]["content"])
-        except (ValueError, KeyError, IndexError, TypeError) as error:
-            raise StageError("LLM extraction output was not parseable", usage=[record]) from error
+            parsed = parse_extraction(content)
+        except ValueError as error:
+            detail = _unparseable_message(
+                choice.get("finish_reason"), record.reasoning_tokens, len(content)
+            )
+            raise StageError(detail, usage=[record]) from error
         parsed.usage = [record]
         return parsed
