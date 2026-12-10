@@ -59,7 +59,9 @@ ocr = false
 # gateway leaves reasoning on at the model's max depth and silently ignores
 # thinking = { type = "disabled" }, so reasoning filled the 2048 answer cap and captions came back
 # empty. Captions take the documented lowest depth and their own budget, which fits reasoning plus
-# the caption. Measured: reasoning_tokens 1437 and finish_reason=stop in a 4096-token caption call.
+# the caption. Measured: reasoning_tokens 1437 and finish_reason=stop in a 4096-token call, but one
+# heavy real crop filled 4096 entirely with reasoning and returned no text, so the budget is 8192.
+# The cap is a ceiling, not a charge: only generated tokens are billed.
 # temperature 0 makes the caption text, and therefore the indexed text, reproducible between runs:
 # the benchmark needs identical preparation for identical settings, while the deployed worker keeps
 # its own sampling settings. B and C must share this caption setting. A stalled caption is retried
@@ -76,7 +78,7 @@ ocr = false
 # the same concurrency must be used for B and C.
 [asset_caption]
 extra_body = { reasoning_effort = "low" }
-max_output_tokens = 4096
+max_output_tokens = 8192
 concurrency = 4
 temperature = 0.0
 # Bounds a dead caption call while clearing the observed caption p95 (about 34 s) by a wide margin.

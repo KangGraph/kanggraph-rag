@@ -23,9 +23,10 @@ question count, not a spend cap, and the report is `partial` (exit code 2) by de
 
 The answer profile mirrors the private worker
 (`kanggraph-rag.worker-glm-5.3-flash.toml`): `z-ai/glm-5.3-flash`, temperature 1.0 and a
-2,048-token output cap. Captions share the model and prompt but use `reasoning_effort: low` and a
-4,096-token budget, because GLM-5.3-Flash cannot disable reasoning and reasoning tokens count
-against the cap; the worker's `thinking: disabled` switch is silently ignored by this gateway.
+2,048-token output cap. Captions share the model and prompt but use `reasoning_effort: low` and an
+8,192-token budget, because GLM-5.3-Flash cannot disable reasoning and reasoning tokens count
+against the cap (one heavy crop filled 4,096 entirely with reasoning and returned no caption); the
+worker's `thinking: disabled` switch is silently ignored by this gateway.
 Captions also run at temperature 0 in this profile so caption text, and therefore the indexed
 text, is reproducible between runs; the deployed worker keeps its own sampling settings, and
 Configs B and C must share this caption setting for their comparison to be meaningful. A stalled

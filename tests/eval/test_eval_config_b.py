@@ -528,7 +528,9 @@ def test_config_b_profile_keeps_worker_answer_settings_and_its_own_caption_budge
     # Captions differ deliberately: GLM-5.3-Flash cannot disable reasoning, so the worker's
     # thinking switch is ignored and B uses the documented lowest depth with its own budget.
     assert benchmark.asset_caption.extra_body == {"reasoning_effort": "low"}
-    assert benchmark.asset_caption.max_output_tokens == 4096
+    # A heavy real crop spent 4096 tokens entirely on reasoning and returned no caption, so the
+    # benchmark budget must exceed what reasoning alone can consume.
+    assert benchmark.asset_caption.max_output_tokens == 8192
     # Captions are deterministic in the benchmark; the worker keeps its own sampling settings.
     assert benchmark.asset_caption.temperature == 0.0
     assert worker.asset_caption.temperature is None
