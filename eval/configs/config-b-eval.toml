@@ -1,7 +1,8 @@
 # Configuration B evaluation profile: shared multimodal inventory + native Cloudflare vectors.
-# The answer and caption profile mirrors the private worker profile
+# The answer profile mirrors the private worker profile
 # (kanggraph-rag.worker-glm-5.3-flash.toml) so Configs B and C share one measured model,
-# temperature, output cap and thinking setting. The parser stays the local evaluation one.
+# temperature and answer budget. Captions share the model and prompt but take their own thinking
+# depth and output budget (see [asset_caption]). The parser stays the local evaluation one.
 # Paths are relative to eval/. Do not put API keys here.
 
 [llm]
@@ -54,10 +55,15 @@ max_chars = 1200
 provider = "docling"
 ocr = false
 
-# Captions share the answer model and prompt; only thinking is disabled for them, exactly as in
-# the private worker profile. B and C reuse this caption setting.
+# Captions share the answer model and prompt, but GLM-5.3-Flash cannot disable reasoning: this
+# gateway leaves reasoning on at the model's max depth and silently ignores
+# thinking = { type = "disabled" }, so reasoning filled the 2048 answer cap and captions came back
+# empty. Captions take the documented lowest depth and their own budget, which fits reasoning plus
+# the caption. Measured: reasoning_tokens 1437 and finish_reason=stop in a 4096-token caption call.
+# B and C reuse this caption setting.
 [asset_caption]
-extra_body = { thinking = { type = "disabled" } }
+extra_body = { reasoning_effort = "low" }
+max_output_tokens = 4096
 
 [paths]
 cache_dir = ".cache"

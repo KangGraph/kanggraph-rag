@@ -7,11 +7,19 @@ from types import SimpleNamespace
 import pytest
 
 from fakes import FakeBBox, FakeConverter, item, make_pdf
-from kanggraph_rag.config import Config, LLMConfig, ParserConfig, Pricing, WorkerConfig
+from kanggraph_rag.config import (
+    AssetCaptionConfig,
+    Config,
+    LLMConfig,
+    ParserConfig,
+    Pricing,
+    WorkerConfig,
+)
 from kanggraph_rag.llm import LLMResponse
 from kanggraph_rag.parsing import inventory as inventory_module
 from kanggraph_rag.parsing.inventory import process_document
 from kanggraph_rag.tracker import Tracker
+from kanggraph_rag.types import DocumentAsset
 
 
 class MemoryInventoryStore:
@@ -261,6 +269,62 @@ def test_llamaparse_inventory_captions_saved_crop_preserves_structure_and_reuses
     assert stages[0]["meta"]["caption_cost_usd"] == 0.00014
     assert stages[0]["meta"]["caption_reported_cost"] == 0.007
     assert [event["purpose"] for event in log if event["type"] == "llm_call"] == ["asset_caption"]
+
+
+class StaticCaptioner:
+    """Caption client with a fixed reply plus the provider facts the error must sanitize."""
+
+    def __init__(self, text="", finish_reason="length", reasoning_tokens=2048):
+        self.text = text
+        self.finish_reason = finish_reason
+        self.reasoning_tokens = reasoning_tokens
+
+    def complete(self, messages, *, purpose, question_id=None):
+        return LLMResponse(
+            text=self.text,
+            model_id="router/glm-5.3-flash",
+            usage={
+                "prompt_tokens": 1195,
+                "completion_tokens": 2048,
+                "completion_tokens_details": {"reasoning_tokens": self.reasoning_tokens},
+            },
+            finish_reason=self.finish_reason,
+        )
+
+
+def test_empty_caption_error_names_only_sanitized_provider_facts(tmp_path):
+    asset = DocumentAsset(asset_id="asset-0001", type="figure", page_number=1)
+    image = b"synthetic-figure-crop-bytes"
+    with Tracker.create(tmp_path / "runs") as tracker, pytest.raises(RuntimeError) as raised:
+        inventory_module._caption_inventory(
+            [asset],
+            {asset.asset_id: (image, "image/png")},
+            Config(),
+            tracker,
+            StaticCaptioner(),
+        )
+    assert str(raised.value) == (
+        "Caption provider returned an empty caption, output truncated "
+        "(finish_reason=length, reasoning_tokens=2048, content_chars=0)"
+    )
+    assert image.decode() not in str(raised.value)
+
+
+def test_caption_client_config_overrides_only_the_caption_budget_and_thinking():
+    config = Config(
+        asset_caption=AssetCaptionConfig(
+            extra_body={"reasoning_effort": "low"}, max_output_tokens=4096
+        )
+    )
+    built = inventory_module._caption_client_config(config)
+    assert built.max_output_tokens == 4096
+    assert built.extra_body == {"reasoning_effort": "low"}
+    assert (built.model, built.temperature) == (config.llm.model, config.llm.temperature)
+    # A profile without a caption budget keeps the answer cap: no default changes.
+    assert (
+        inventory_module._caption_client_config(Config()).max_output_tokens
+        == Config().llm.max_output_tokens
+    )
 
 
 def test_docling_evaluation_parser_returns_the_same_inventory_model(tmp_path, monkeypatch):

@@ -490,16 +490,20 @@ def test_in_process_inventory_needs_an_explicit_worker_limit_lift(tmp_path, monk
     assert harness.caption_calls == 1
 
 
-def test_config_b_profile_mirrors_worker_answer_and_caption_settings():
+def test_config_b_profile_keeps_worker_answer_settings_and_its_own_caption_budget():
     root = Path(__file__).parents[2]
     benchmark = load_rag_config(root / "eval/configs/config-b-eval.toml")
     worker = load_rag_config(root / "kanggraph-rag.worker-glm-5.3-flash.toml")
-    # B and C share the private worker's answer/caption profile, frozen in this file.
+    # B and C share the private worker's answer profile, frozen in this file.
     assert benchmark.llm == worker.llm
-    assert benchmark.asset_caption == worker.asset_caption
     assert benchmark.llm.model == "z-ai/glm-5.3-flash"
     assert benchmark.llm.temperature == 1.0
     assert benchmark.llm.max_output_tokens == 2048
+    # Captions differ deliberately: GLM-5.3-Flash cannot disable reasoning, so the worker's
+    # thinking switch is ignored and B uses the documented lowest depth with its own budget.
+    assert benchmark.asset_caption.extra_body == {"reasoning_effort": "low"}
+    assert benchmark.asset_caption.max_output_tokens == 4096
+    assert worker.asset_caption.extra_body == {"thinking": {"type": "disabled"}}
     # The evaluation parser stays the explicit local Docling path.
     assert benchmark.parser.provider == "docling"
     assert benchmark.parser.ocr is False

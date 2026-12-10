@@ -108,6 +108,9 @@ class ParserConfig:
 @dataclass(frozen=True)
 class AssetCaptionConfig:
     extra_body: dict[str, Any] = field(default_factory=lambda: {"thinking": {"type": "disabled"}})
+    # Reasoning tokens count against the output cap, so a caption model that cannot disable
+    # thinking needs its own budget. ``None`` keeps the ``[llm]`` cap.
+    max_output_tokens: int | None = None
 
 
 @dataclass(frozen=True)

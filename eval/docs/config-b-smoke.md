@@ -21,11 +21,14 @@ baseline cannot be labeled as B. The first 20 questions of the frozen seed-42 su
 `run.max_questions: 20`; per the pinned manifest they span 11 PDFs and 425 pages. That is a
 question count, not a spend cap, and the report is `partial` (exit code 2) by design.
 
-The answer and caption profile mirrors the private worker
-(`kanggraph-rag.worker-glm-5.3-flash.toml`): `z-ai/glm-5.3-flash`, temperature 1.0, a 2,048-token
-output cap, thinking enabled for answers and disabled for captions. Configs B and C share this
-model, prompt, parser and context budget. The parser stays the explicit local Docling path, and
-the answer extractor is KAN-11's separate calibrated model, not the answer model.
+The answer profile mirrors the private worker
+(`kanggraph-rag.worker-glm-5.3-flash.toml`): `z-ai/glm-5.3-flash`, temperature 1.0 and a
+2,048-token output cap. Captions share the model and prompt but use `reasoning_effort: low` and a
+4,096-token budget, because GLM-5.3-Flash cannot disable reasoning and reasoning tokens count
+against the cap; the worker's `thinking: disabled` switch is silently ignored by this gateway.
+Configs B and C share this model, prompt, parser and context budget. The parser stays the explicit
+local Docling path, and the answer extractor is KAN-11's separate calibrated model, not the answer
+model.
 
 ## Data and external providers involved
 

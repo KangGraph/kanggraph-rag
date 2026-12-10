@@ -17,8 +17,8 @@ from urllib.parse import unquote_to_bytes, urlsplit
 
 import httpx
 
-from ..config import MAX_WORKER_PAGES, MAX_WORKER_PDF_BYTES, Config, ConfigError
-from ..llm import LLMClient, OpenAICompatibleClient
+from ..config import MAX_WORKER_PAGES, MAX_WORKER_PDF_BYTES, Config, ConfigError, LLMConfig
+from ..llm import LLMClient, LLMResponse, OpenAICompatibleClient
 from ..tracker import Tracker, compute_cost, parse_usage, reported_cost
 from ..types import (
     DocumentAsset,
@@ -604,6 +604,35 @@ def _parse_docling(
     return pages, sections, assets, images
 
 
+# Finish reasons that mean the output budget ran out, not that the figure was unreadable.
+_TRUNCATED_FINISH = {"length", "max_tokens"}
+_SAFE_FINISH = re.compile(r"[a-z0-9_]{1,24}")
+
+
+def _caption_client_config(config: Config) -> LLMConfig:
+    """Captions share the answer model, but take their own thinking setting and output budget."""
+    return replace(
+        config.llm,
+        extra_body=config.asset_caption.extra_body,
+        max_output_tokens=config.asset_caption.max_output_tokens or config.llm.max_output_tokens,
+    )
+
+
+def _empty_caption_message(response: LLMResponse) -> str:
+    """Name only sanitized provider facts, so no caption text or image bytes reach the log."""
+    finish = response.finish_reason.lower() if isinstance(response.finish_reason, str) else ""
+    if not _SAFE_FINISH.fullmatch(finish):
+        finish = "unknown"
+    reasoning = parse_usage(response.usage).reasoning_tokens
+    tokens = "unknown" if reasoning is None else reasoning
+    detail = (
+        f"finish_reason={finish}, reasoning_tokens={tokens}, content_chars={len(response.text)}"
+    )
+    if finish in _TRUNCATED_FINISH:
+        return f"Caption provider returned an empty caption, output truncated ({detail})"
+    return f"Caption provider returned an empty caption ({detail})"
+
+
 def _caption_inventory(
     assets: list[DocumentAsset],
     images: Mapping[str, tuple[bytes, str]],
@@ -614,9 +643,7 @@ def _caption_inventory(
     targets = [asset for asset in assets if asset.type != "table"]
     if not targets:
         return assets, 0.0, 0.0
-    caption_llm = llm or OpenAICompatibleClient(
-        replace(config.llm, extra_body=config.asset_caption.extra_body), tracker
-    )
+    caption_llm = llm or OpenAICompatibleClient(_caption_client_config(config), tracker)
     costs: list[float | None] = []
     reported: list[float | None] = []
     updated: dict[str, DocumentAsset] = {}
@@ -648,7 +675,7 @@ def _caption_inventory(
         )
         caption = response.text.strip()
         if not caption:
-            raise RuntimeError("Caption provider returned an empty caption")
+            raise RuntimeError(_empty_caption_message(response))
         updated[asset.asset_id] = asset.model_copy(update={"caption": caption})
         costs.append(compute_cost(config.llm.pricing, parse_usage(response.usage)))
         reported.append(reported_cost(response.usage))

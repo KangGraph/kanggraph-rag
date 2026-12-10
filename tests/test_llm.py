@@ -26,6 +26,7 @@ def test_returns_model_id_from_the_response_and_logs_the_call(tracker, make_sdk)
 
     assert response.text == "hello"
     assert response.model_id == "provider/real-model-v2"
+    assert response.finish_reason == "stop"
     (event,) = read_events(tracker.path)
     assert event["type"] == "llm_call"
     assert event["purpose"] == "answer"

@@ -17,6 +17,7 @@ class LLMResponse:
     text: str
     model_id: str | None  # from the API response, not from config
     usage: dict[str, Any] = field(default_factory=dict)
+    finish_reason: str | None = None
 
 
 class LLMClient(Protocol):
@@ -66,6 +67,7 @@ class OpenAICompatibleClient:
             raise RuntimeError("Answer provider request failed") from None
 
         message = response.choices[0].message
+        finish_reason = response.choices[0].finish_reason
         extra = getattr(message, "model_extra", None) or {}
         reasoning = extra.get("reasoning_content") or extra.get("reasoning") or ""
         usage = response.usage.model_dump() if response.usage is not None else {}
@@ -78,4 +80,9 @@ class OpenAICompatibleClient:
             question_id=question_id,
             reasoning_chars=len(reasoning),
         )
-        return LLMResponse(text=message.content or "", model_id=response.model, usage=usage)
+        return LLMResponse(
+            text=message.content or "",
+            model_id=response.model,
+            usage=usage,
+            finish_reason=finish_reason,
+        )
