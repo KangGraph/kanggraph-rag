@@ -30,9 +30,11 @@ worker's `thinking: disabled` switch is silently ignored by this gateway.
 Captions also run at temperature 0 in this profile so caption text, and therefore the indexed
 text, is reproducible between runs; the deployed worker keeps its own sampling settings, and
 Configs B and C must share this caption setting for their comparison to be meaningful. A stalled
-caption is retried at most once, and only for a timeout or a dropped connection - never for a
-provider status code - with each attempt recorded as its own `llm_call` event carrying `attempt`
-and its own usage; nothing else in the run retries. Captions carry their own 180 s timeout, above
+caption is retried at most twice - three attempts in total, 1 + 2 - and only for a timeout or a
+dropped connection, never for a provider status code; each attempt is recorded as its own
+`llm_call` event carrying `attempt` and its own usage, and nothing else in the run retries. A single
+retry was measured insufficient: in run 05 one caption failed twice in a row on transport errors out
+of 160 attempts, and at about 600 captions that is roughly one fatal preparation per run. Captions carry their own 180 s timeout, above
 the observed caption p95, while the answer timeout is unchanged. Configs B
 and C share this model, prompt, parser and context budget. The parser stays the explicit local
 Docling path, and the answer extractor is KAN-11's separate calibrated model, not the answer model.

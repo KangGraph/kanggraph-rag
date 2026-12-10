@@ -65,8 +65,10 @@ ocr = false
 # temperature 0 makes the caption text, and therefore the indexed text, reproducible between runs:
 # the benchmark needs identical preparation for identical settings, while the deployed worker keeps
 # its own sampling settings. B and C must share this caption setting. A stalled caption is retried
-# at most once, and only for a timeout or a dropped connection; every attempt is its own tracked
-# call, and nothing else in the run retries.
+# at most twice (three attempts in total), and only for a timeout or a dropped connection; a provider
+# 4xx or 5xx is never retried, every attempt is its own tracked call, and nothing else in the run
+# retries. One retry was measured insufficient: run 05 lost a caption to two consecutive transport
+# failures in 160 attempts, which at ~600 captions is roughly one fatal preparation per run.
 #
 # Caption concurrency is opt-in and stays out of the preparation identity: it cannot change
 # prepared content, only how long preparation takes. A caption is network-bound; serial captioning

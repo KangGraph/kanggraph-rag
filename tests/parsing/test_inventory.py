@@ -522,15 +522,31 @@ def test_caption_provider_status_error_is_not_retried(tmp_path, monkeypatch):
     assert len(sdk.calls) == 1
 
 
-def test_caption_retry_is_capped_at_two_attempts(tmp_path, monkeypatch):
+def test_caption_two_timeouts_then_success_records_three_attempts(tmp_path, monkeypatch):
     request = httpx.Request("POST", "https://example.test/v1/chat/completions")
     script = [APITimeoutError(request=request), APITimeoutError(request=request)]
     captions, error, events, sdk = caption_attempts(script, tmp_path, monkeypatch)
+    assert error is None
+    assert captions[0].caption == "A synthetic caption."
+    # One initial attempt plus two retries: a second consecutive stall is still recoverable.
+    assert [(event["attempt"], event["status"], event["error"]) for event in events] == [
+        (1, "error", "APITimeoutError"),
+        (2, "error", "APITimeoutError"),
+        (3, "ok", None),
+    ]
+    assert len(sdk.calls) == 3
+
+
+def test_caption_retry_is_capped_at_three_attempts(tmp_path, monkeypatch):
+    request = httpx.Request("POST", "https://example.test/v1/chat/completions")
+    script = [APITimeoutError(request=request)] * 3
+    captions, error, events, sdk = caption_attempts(script, tmp_path, monkeypatch)
     assert captions is None
     assert isinstance(error, LLMRequestError) and error.retryable is True
-    assert [event["attempt"] for event in events] == [1, 2]
-    assert [event["status"] for event in events] == ["error", "error"]
-    assert len(sdk.calls) == 2
+    # The ceiling is three attempts in total: no fourth call is made even though one would succeed.
+    assert [event["attempt"] for event in events] == [1, 2, 3]
+    assert [event["status"] for event in events] == ["error", "error", "error"]
+    assert len(sdk.calls) == 3
 
 
 def _captioned_label(messages):

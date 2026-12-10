@@ -1,5 +1,6 @@
 """Route the Python pipeline's telemetry into the evaluator's one locked journal."""
 
+import threading
 from contextlib import contextmanager
 from datetime import UTC, datetime
 
@@ -28,6 +29,21 @@ class JournalTracker(PipelineTracker):
         self.records = []
         self.usage = []
         self.reported_cost_policy = cost_policy(reported_cost_policy)
+        # A caption pool logs from several threads at once, so the usage id is minted from a
+        # monotonic counter under a lock: two calls can never share an id, which is what lets
+        # ``metrics.costs()`` price them instead of rejecting a duplicate as conflicting. The id
+        # is minted once per logged call, so the same record repeated in a ``*_failed`` payload
+        # keeps its id and still collapses to one charge.
+        self._lock = threading.Lock()
+        # Seed from the journal so a resumed run mints ids above every id already written: each
+        # logged call appends an event, so the journal length is always >= the last serial.
+        self._call_serial = len(journal.events)
+
+    def _next_call_id(self) -> str:
+        with self._lock:
+            self._call_serial += 1
+            serial = self._call_serial
+        return f"{self.run_id}:pipeline:{serial}"
 
     @contextmanager
     def scope(self, phase, question_id=None):
@@ -91,7 +107,7 @@ class JournalTracker(PipelineTracker):
             )
         )
         return Usage(
-            call_id=f"{self.run_id}:pipeline:{len(self.journal.events)}",
+            call_id=self._next_call_id(),
             stage=stage,
             provider="llamaparse" if remote_parse else event.get("provider", self.answer_provider),
             model=event.get("model_id"),

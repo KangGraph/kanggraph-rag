@@ -637,8 +637,10 @@ def _empty_caption_message(response: LLMResponse) -> str:
     return f"Caption provider returned an empty caption ({detail})"
 
 
-# One initial caption call plus at most one retry, and only for a stall or a dropped connection.
-_CAPTION_ATTEMPTS = 2
+# One initial caption call plus at most two retries, and only for a stall or a dropped connection.
+# Run 05 lost one caption to two consecutive transport failures in 160 attempts, which at ~600
+# captions is roughly one fatal preparation per run at a single retry.
+_CAPTION_ATTEMPTS = 3
 
 
 def _caption_response(caption_llm: LLMClient, messages: list[dict[str, Any]]) -> LLMResponse:
