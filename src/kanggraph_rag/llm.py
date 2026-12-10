@@ -6,10 +6,18 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from openai import OpenAI
+from openai import APIConnectionError, APITimeoutError, OpenAI
 
 from .config import LLMConfig
 from .tracker import Tracker
+
+
+class LLMRequestError(RuntimeError):
+    """A failed provider request; only a stall or a dropped connection is worth one more try."""
+
+    def __init__(self, message: str, *, retryable: bool) -> None:
+        super().__init__(message)
+        self.retryable = retryable
 
 
 @dataclass(frozen=True)
@@ -22,7 +30,12 @@ class LLMResponse:
 
 class LLMClient(Protocol):
     def complete(
-        self, messages: list[dict[str, Any]], *, purpose: str, question_id: str | None = None
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        purpose: str,
+        question_id: str | None = None,
+        attempt: int = 1,
     ) -> LLMResponse: ...
 
 
@@ -42,7 +55,12 @@ class OpenAICompatibleClient:
         )
 
     def complete(
-        self, messages: list[dict[str, Any]], *, purpose: str, question_id: str | None = None
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        purpose: str,
+        question_id: str | None = None,
+        attempt: int = 1,
     ) -> LLMResponse:
         kwargs: dict[str, Any] = {
             "model": self._config.model,
@@ -66,10 +84,14 @@ class OpenAICompatibleClient:
                 usage_raw=None,
                 latency_s=time.perf_counter() - start,
                 question_id=question_id,
+                attempt=attempt,
                 status="error",
                 error=type(exc).__name__,
             )
-            raise RuntimeError("Answer provider request failed") from None
+            raise LLMRequestError(
+                "Answer provider request failed",
+                retryable=isinstance(exc, (APITimeoutError, APIConnectionError)),
+            ) from None
 
         message = response.choices[0].message
         finish_reason = response.choices[0].finish_reason
@@ -84,6 +106,7 @@ class OpenAICompatibleClient:
             latency_s=time.perf_counter() - start,
             question_id=question_id,
             reasoning_chars=len(reasoning),
+            attempt=attempt,
         )
         return LLMResponse(
             text=message.content or "",

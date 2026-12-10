@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections.abc import Mapping
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
@@ -35,7 +34,11 @@ from kanggraph_rag.eval.schemas import Page, PipelineResult
 from kanggraph_rag.indexing.embedder import load_embedder
 from kanggraph_rag.llm import OpenAICompatibleClient
 from kanggraph_rag.parsing.asset_storage import _prefix, _safe_user_id
-from kanggraph_rag.parsing.inventory import _inventory_parser_identity, process_document
+from kanggraph_rag.parsing.inventory import (
+    _caption_client_config,
+    _inventory_parser_identity,
+    process_document,
+)
 from kanggraph_rag.retrieval.vector import VectorRetriever
 from kanggraph_rag.types import AskResult, DocumentInventory, Embedder
 from kanggraph_rag.worker_storage import (
@@ -296,15 +299,17 @@ class ConfigBPipeline:
             "reported_cost_policy": self.reported_cost_policy,
         }
 
-    def bind_tracker(self, journal, *, run_id, strategy):
+    def bind_tracker(self, journal, *, run_id, strategy, manifest_hash=None):
         if strategy != STRATEGY:
             raise ValueError(
                 f"Configuration B requires strategy '{STRATEGY}'; it is not the legacy baseline"
             )
-        # Each run owns its prepared artifacts. A fresh run ID must not inherit another run's
-        # paid captions or vectors, while resume reopens the same scoped directory. The run ID
-        # is already validated by the runner; the digest suffix keeps the path safe regardless.
-        self._artifacts = LocalArtifactStore(self._artifact_root / _artifact_scope(run_id))
+        # Prepared artifacts are scoped by preparation identity, never by run ID: a fresh run that
+        # changes nothing about preparation reuses the paid inventories, crops and vectors with no
+        # provider calls, while any change to what decides prepared content forks a new scope
+        # instead of merging two identities. Run output and the journal stay per run ID.
+        identity = _preparation_identity(self.config, manifest_hash)
+        self._artifacts = LocalArtifactStore(self._artifact_root / _preparation_scope(identity))
         self.documents.clear()
         self._tracker = JournalTracker(
             journal,
@@ -459,11 +464,32 @@ class ConfigBPipeline:
         )
 
 
-def _artifact_scope(run_id: str) -> str:
-    """A per-run, path-safe artifact directory name; the same run ID is stable for resume."""
-    if not isinstance(run_id, str) or re.fullmatch(r"[A-Za-z0-9_-]{1,80}", run_id) is None:
-        raise ValueError("run ID is not path-safe")
-    return f"{run_id}-{digest(run_id)[:12]}"
+def _preparation_identity(config, manifest_hash: str | None) -> dict[str, Any]:
+    """Everything that decides prepared content: equal identity means equal artifacts."""
+    return {
+        "manifest": manifest_hash,
+        "parser": _inventory_parser_identity(config),
+        "chunking": asdict(config.chunking),
+        "caption": {
+            # A timeout cannot change prepared content, so it must not fork the scope.
+            "llm": {
+                name: value
+                for name, value in asdict(_caption_client_config(config)).items()
+                if name != "timeout_s"
+            },
+            "prompt": file_hash(Path(prompt.__file__)),
+        },
+        "embedding": {
+            "provider": config.vector_embedding.provider,
+            "model": config.vector_embedding.model,
+        },
+        "worker": asdict(config.worker),
+    }
+
+
+def _preparation_scope(identity: Mapping[str, Any]) -> str:
+    """A path-safe directory name: the same identity reuses, any change forks the scope."""
+    return f"prep-{digest(identity)[:16]}"
 
 
 def _ranked_pages(result: AskResult, evidence) -> list[Page]:

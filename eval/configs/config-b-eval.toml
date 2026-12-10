@@ -60,10 +60,17 @@ ocr = false
 # thinking = { type = "disabled" }, so reasoning filled the 2048 answer cap and captions came back
 # empty. Captions take the documented lowest depth and their own budget, which fits reasoning plus
 # the caption. Measured: reasoning_tokens 1437 and finish_reason=stop in a 4096-token caption call.
-# B and C reuse this caption setting.
+# temperature 0 makes the caption text, and therefore the indexed text, reproducible between runs:
+# the benchmark needs identical preparation for identical settings, while the deployed worker keeps
+# its own sampling settings. B and C must share this caption setting. A stalled caption is retried
+# at most once, and only for a timeout or a dropped connection; every attempt is its own tracked
+# call, and nothing else in the run retries.
 [asset_caption]
 extra_body = { reasoning_effort = "low" }
 max_output_tokens = 4096
+temperature = 0.0
+# Bounds a dead caption call while clearing the observed caption p95 (about 34 s) by a wide margin.
+timeout_s = 180.0
 
 [paths]
 cache_dir = ".cache"

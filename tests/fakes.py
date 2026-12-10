@@ -77,6 +77,6 @@ class FakeLLM:
     def __init__(self, text="ok", model_id="fake/model-1"):
         self.text, self.model_id, self.calls = text, model_id, []
 
-    def complete(self, messages, *, purpose, question_id=None):
+    def complete(self, messages, *, purpose, question_id=None, attempt=1):
         self.calls.append({"messages": messages, "purpose": purpose, "question_id": question_id})
         return LLMResponse(text=self.text, model_id=self.model_id, usage={})

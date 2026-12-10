@@ -7,6 +7,7 @@ and crops), hosted-vector configuration and pricing, a synthetic PDF above the p
 
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -131,7 +132,7 @@ class Harness:
             def __init__(self, config, tracker):
                 self.tracker = tracker
 
-            def complete(self, messages, *, purpose, question_id=None):
+            def complete(self, messages, *, purpose, question_id=None, attempt=1):
                 harness.caption_calls += 1
                 self.tracker.llm_call(
                     purpose=purpose,
@@ -152,7 +153,7 @@ class Harness:
             def __init__(self, config, tracker):
                 self.tracker = tracker
 
-            def complete(self, messages, *, purpose, question_id=None):
+            def complete(self, messages, *, purpose, question_id=None, attempt=1):
                 harness.answer_calls.append(question_id)
                 match = re.search(r"\[([^]]+)\]", messages[1]["content"])
                 assert match is not None
@@ -418,7 +419,7 @@ def test_config_b_resume_reuses_inventory_and_vectors_without_provider_calls(con
     assert harness.answer_calls == ["b-0", "b-1", "b-2"]
 
 
-def test_distinct_run_ids_never_reuse_another_runs_preparation(config_b_run):
+def test_identical_preparation_identity_reuses_artifacts_across_run_ids(config_b_run):
     config, workspace, harness = config_b_run
 
     def interrupt(stage):
@@ -431,22 +432,47 @@ def test_distinct_run_ids_never_reuse_another_runs_preparation(config_b_run):
     first_run_documents = [text for text in harness.embedded if text.startswith("title: ")]
     assert len(first_run_documents) == 5
 
-    # A distinct run ID prepares in its own scoped directory instead of inheriting the
-    # interrupted run's paid captions/vectors while reporting its own model and cost.
-    run(config, workspace, run_id="scoped-b")
-    assert harness.caption_calls == 2
-    assert len([text for text in harness.embedded if text.startswith("title: ")]) == 10
-
-    # Resume of the same run ID still reopens its own artifacts without preparation calls.
-    before_caption = harness.caption_calls
-    before_documents = [text for text in harness.embedded if text.startswith("title: ")]
-    _, metrics = run(config, workspace, resume="scoped-a")
+    # A fresh run ID with an unchanged preparation identity reuses the paid captions, crops and
+    # vectors: no caption or embedding call, and the questions still complete.
+    _, metrics = run(config, workspace, run_id="scoped-b")
     assert metrics["overall"]["completed"] == 3
-    assert harness.caption_calls == before_caption
-    assert [text for text in harness.embedded if text.startswith("title: ")] == before_documents
+    assert harness.caption_calls == 1
+    assert [text for text in harness.embedded if text.startswith("title: ")] == first_run_documents
+
+    # Resume of the same run ID still reopens those artifacts without preparation calls.
+    _, resumed = run(config, workspace, resume="scoped-a")
+    assert resumed["overall"]["completed"] == 3
+    assert harness.caption_calls == 1
     scopes = sorted(path.name for path in (workspace / "data/config-b-artifacts").iterdir())
-    assert len(scopes) == 2
-    assert all(name.startswith(("scoped-a-", "scoped-b-")) for name in scopes)
+    assert len(scopes) == 1
+    assert scopes[0].startswith("prep-")
+
+
+def test_preparation_identity_forks_on_manifest_caption_temperature_or_embedding_model():
+    root = Path(__file__).parents[2]
+    config = load_rag_config(root / "eval/configs/config-b-eval.toml")
+    scope = config_b._preparation_scope(config_b._preparation_identity(config, "manifest-hash"))
+
+    assert (
+        config_b._preparation_scope(config_b._preparation_identity(config, "manifest-hash"))
+        == scope
+    )
+    altered = {
+        "manifest": config_b._preparation_identity(config, "other-manifest"),
+        "caption temperature": config_b._preparation_identity(
+            replace(config, asset_caption=replace(config.asset_caption, temperature=0.5)),
+            "manifest-hash",
+        ),
+        "embedding model": config_b._preparation_identity(
+            replace(
+                config,
+                vector_embedding=replace(config.vector_embedding, model="@cf/google/other-model"),
+            ),
+            "manifest-hash",
+        ),
+    }
+    for change, identity in altered.items():
+        assert config_b._preparation_scope(identity) != scope, change
 
 
 def test_config_b_resume_fails_closed_when_vectors_are_missing(config_b_run):
@@ -503,6 +529,9 @@ def test_config_b_profile_keeps_worker_answer_settings_and_its_own_caption_budge
     # thinking switch is ignored and B uses the documented lowest depth with its own budget.
     assert benchmark.asset_caption.extra_body == {"reasoning_effort": "low"}
     assert benchmark.asset_caption.max_output_tokens == 4096
+    # Captions are deterministic in the benchmark; the worker keeps its own sampling settings.
+    assert benchmark.asset_caption.temperature == 0.0
+    assert worker.asset_caption.temperature is None
     assert worker.asset_caption.extra_body == {"thinking": {"type": "disabled"}}
     # The evaluation parser stays the explicit local Docling path.
     assert benchmark.parser.provider == "docling"
@@ -522,11 +551,17 @@ def test_config_b_profile_keeps_worker_answer_settings_and_its_own_caption_budge
     assert smoke.run.max_questions == 20
 
 
-def test_artifact_scope_is_path_safe_and_run_stable():
-    assert config_b._artifact_scope("run-a") == config_b._artifact_scope("run-a")
-    assert config_b._artifact_scope("run-a") != config_b._artifact_scope("run-b")
-    with pytest.raises(ValueError, match="path-safe"):
-        config_b._artifact_scope("../escape")
+def test_preparation_scope_is_a_stable_path_safe_name_for_the_identity():
+    root = Path(__file__).parents[2]
+    config = load_rag_config(root / "eval/configs/config-b-eval.toml")
+    identity = config_b._preparation_identity(config, "manifest-hash")
+    scope = config_b._preparation_scope(identity)
+
+    assert scope == config_b._preparation_scope(
+        config_b._preparation_identity(config, "manifest-hash")
+    )
+    # The name comes only from the identity digest, so it is path-safe and carries no run ID.
+    assert re.fullmatch(r"prep-[0-9a-f]{16}", scope)
 
 
 def test_config_b_refuses_a_local_embedding_profile(workspace):

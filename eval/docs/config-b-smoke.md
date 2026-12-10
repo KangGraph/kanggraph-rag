@@ -26,9 +26,15 @@ The answer profile mirrors the private worker
 2,048-token output cap. Captions share the model and prompt but use `reasoning_effort: low` and a
 4,096-token budget, because GLM-5.3-Flash cannot disable reasoning and reasoning tokens count
 against the cap; the worker's `thinking: disabled` switch is silently ignored by this gateway.
-Configs B and C share this model, prompt, parser and context budget. The parser stays the explicit
-local Docling path, and the answer extractor is KAN-11's separate calibrated model, not the answer
-model.
+Captions also run at temperature 0 in this profile so caption text, and therefore the indexed
+text, is reproducible between runs; the deployed worker keeps its own sampling settings, and
+Configs B and C must share this caption setting for their comparison to be meaningful. A stalled
+caption is retried at most once, and only for a timeout or a dropped connection - never for a
+provider status code - with each attempt recorded as its own `llm_call` event carrying `attempt`
+and its own usage; nothing else in the run retries. Captions carry their own 180 s timeout, above
+the observed caption p95, while the answer timeout is unchanged. Configs B
+and C share this model, prompt, parser and context budget. The parser stays the explicit local
+Docling path, and the answer extractor is KAN-11's separate calibrated model, not the answer model.
 
 ## Data and external providers involved
 
@@ -38,8 +44,11 @@ model.
   benchmark PDFs, not user documents.
 - **Local**: Docling parses the selected PDFs; no PDF leaves the machine. Inventories, crops and
   vectors live in `eval/data/config-b-artifacts` (gitignored disposable storage, never the
-  production S3 bucket), scoped to the run ID. A new run ID prepares its own copy; only `--resume`
-  of the same ID reuses the earlier paid preparation.
+  production S3 bucket), scoped to the preparation identity: the frozen manifest plus the settings
+  that change prepared content (parser identity, chunking, caption model, prompt and settings,
+  embedding provider and model, worker limits). A fresh run ID with an unchanged preparation
+  identity reuses the prepared artifacts with zero provider calls; changing any of those settings
+  forks a new scope instead of merging, and run output stays per run ID.
 - **Cloudflare Workers AI**: document excerpts and question text are embedded by
   `@cf/google/embeddinggemma-2` through the native `/ai/run` route. Needs
   `CLOUDFLARE_ACCOUNT_ID` and the token named by `vector_embedding.api_key_env`.

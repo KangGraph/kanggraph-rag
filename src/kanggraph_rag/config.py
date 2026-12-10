@@ -111,6 +111,10 @@ class AssetCaptionConfig:
     # Reasoning tokens count against the output cap, so a caption model that cannot disable
     # thinking needs its own budget. ``None`` keeps the ``[llm]`` cap.
     max_output_tokens: int | None = None
+    # ``None`` keeps ``[llm].temperature``; a benchmark sets 0 so captions are reproducible.
+    temperature: float | None = None
+    # ``None`` keeps ``[llm].timeout_s``; a stall must bound sooner than a dead call.
+    timeout_s: float | None = None
 
 
 @dataclass(frozen=True)

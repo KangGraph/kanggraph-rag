@@ -4,7 +4,9 @@ import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
+import httpx
 import pytest
+from openai import APIConnectionError, APIStatusError, APITimeoutError
 
 from fakes import FakeBBox, FakeConverter, item, make_pdf
 from kanggraph_rag.config import (
@@ -15,7 +17,7 @@ from kanggraph_rag.config import (
     Pricing,
     WorkerConfig,
 )
-from kanggraph_rag.llm import LLMResponse
+from kanggraph_rag.llm import LLMRequestError, LLMResponse, OpenAICompatibleClient
 from kanggraph_rag.parsing import inventory as inventory_module
 from kanggraph_rag.parsing.inventory import process_document
 from kanggraph_rag.tracker import Tracker
@@ -96,7 +98,7 @@ class TrackingCaptioner:
         self.image_bytes = image_bytes
         self.calls = []
 
-    def complete(self, messages, *, purpose, question_id=None):
+    def complete(self, messages, *, purpose, question_id=None, attempt=1):
         self.calls.append(messages)
         self.tracker.llm_call(
             purpose=purpose,
@@ -279,7 +281,7 @@ class StaticCaptioner:
         self.finish_reason = finish_reason
         self.reasoning_tokens = reasoning_tokens
 
-    def complete(self, messages, *, purpose, question_id=None):
+    def complete(self, messages, *, purpose, question_id=None, attempt=1):
         return LLMResponse(
             text=self.text,
             model_id="router/glm-5.3-flash",
@@ -313,18 +315,21 @@ def test_empty_caption_error_names_only_sanitized_provider_facts(tmp_path):
 def test_caption_client_config_overrides_only_the_caption_budget_and_thinking():
     config = Config(
         asset_caption=AssetCaptionConfig(
-            extra_body={"reasoning_effort": "low"}, max_output_tokens=4096
+            extra_body={"reasoning_effort": "low"},
+            max_output_tokens=4096,
+            temperature=0.0,
         )
     )
     built = inventory_module._caption_client_config(config)
     assert built.max_output_tokens == 4096
     assert built.extra_body == {"reasoning_effort": "low"}
-    assert (built.model, built.temperature) == (config.llm.model, config.llm.temperature)
-    # A profile without a caption budget keeps the answer cap: no default changes.
-    assert (
-        inventory_module._caption_client_config(Config()).max_output_tokens
-        == Config().llm.max_output_tokens
-    )
+    # A benchmark sets the caption temperature explicitly, including the falsy 0.0.
+    assert built.temperature == 0.0
+    assert (built.model, built.max_output_tokens) == (config.llm.model, 4096)
+    # A profile without caption overrides keeps the answer cap and sampling: no default changes.
+    default = inventory_module._caption_client_config(Config())
+    assert default.max_output_tokens == Config().llm.max_output_tokens
+    assert default.temperature == Config().llm.temperature
 
 
 def test_docling_evaluation_parser_returns_the_same_inventory_model(tmp_path, monkeypatch):
@@ -424,3 +429,103 @@ def test_cached_inventory_does_not_bypass_configured_pdf_size_limit(tmp_path, mo
                 store=store,
                 converter=converter,
             )
+
+
+class ScriptedCaptionSDK:
+    """An SDK whose successive calls raise from ``script`` and then answer with a caption."""
+
+    def __init__(self, script):
+        self.script = list(script)
+        self.calls = []
+        self.chat = self
+        self.completions = self
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        if self.script:
+            failure = self.script.pop(0)
+            if failure is not None:
+                raise failure
+        usage = SimpleNamespace(model_dump=lambda: {"prompt_tokens": 10, "completion_tokens": 4})
+        choice = SimpleNamespace(
+            message=SimpleNamespace(content="A synthetic caption."), finish_reason="stop"
+        )
+        return SimpleNamespace(model="router/caption-model", usage=usage, choices=[choice])
+
+
+def caption_attempts(script, tmp_path, monkeypatch):
+    """Run one caption through the real client with a scripted SDK; return the recorded events."""
+    monkeypatch.setenv("AI_API_KEY", "test-key")
+    asset = DocumentAsset(asset_id="asset-0001", type="figure", page_number=1)
+    config = Config(asset_caption=AssetCaptionConfig(extra_body={}, max_output_tokens=64))
+    sdk = ScriptedCaptionSDK(script)
+    with Tracker.create(tmp_path / "runs") as tracker:
+        client = OpenAICompatibleClient(
+            inventory_module._caption_client_config(config), tracker, sdk_client=sdk
+        )
+        captions, error = None, None
+        try:
+            captions, _, _ = inventory_module._caption_inventory(
+                [asset],
+                {asset.asset_id: (b"synthetic-crop", "image/png")},
+                config,
+                tracker,
+                client,
+            )
+        except Exception as exc:
+            error = exc
+        events = [json.loads(line) for line in tracker.path.read_text().splitlines()]
+    return captions, error, events, sdk
+
+
+def test_caption_timeout_is_retried_once_and_both_attempts_are_recorded(tmp_path, monkeypatch):
+    request = httpx.Request("POST", "https://example.test/v1/chat/completions")
+    captions, error, events, sdk = caption_attempts(
+        [APITimeoutError(request=request)], tmp_path, monkeypatch
+    )
+    assert error is None
+    assert captions[0].caption == "A synthetic caption."
+    assert [(event["attempt"], event["status"], event["error"]) for event in events] == [
+        (1, "error", "APITimeoutError"),
+        (2, "ok", None),
+    ]
+    assert len(sdk.calls) == 2
+
+
+def test_caption_connection_error_is_retried_once(tmp_path, monkeypatch):
+    request = httpx.Request("POST", "https://example.test/v1/chat/completions")
+    captions, error, events, sdk = caption_attempts(
+        [APIConnectionError(request=request)], tmp_path, monkeypatch
+    )
+    assert error is None
+    assert captions[0].caption == "A synthetic caption."
+    assert [(event["attempt"], event["status"], event["error"]) for event in events] == [
+        (1, "error", "APIConnectionError"),
+        (2, "ok", None),
+    ]
+    assert len(sdk.calls) == 2
+
+
+def test_caption_provider_status_error_is_not_retried(tmp_path, monkeypatch):
+    request = httpx.Request("POST", "https://example.test/v1/chat/completions")
+    failure = APIStatusError(
+        "bad request", response=httpx.Response(400, request=request), body=None
+    )
+    captions, error, events, sdk = caption_attempts([failure], tmp_path, monkeypatch)
+    assert captions is None
+    assert isinstance(error, LLMRequestError) and error.retryable is False
+    assert [(event["attempt"], event["status"], event["error"]) for event in events] == [
+        (1, "error", "APIStatusError")
+    ]
+    assert len(sdk.calls) == 1
+
+
+def test_caption_retry_is_capped_at_two_attempts(tmp_path, monkeypatch):
+    request = httpx.Request("POST", "https://example.test/v1/chat/completions")
+    script = [APITimeoutError(request=request), APITimeoutError(request=request)]
+    captions, error, events, sdk = caption_attempts(script, tmp_path, monkeypatch)
+    assert captions is None
+    assert isinstance(error, LLMRequestError) and error.retryable is True
+    assert [event["attempt"] for event in events] == [1, 2]
+    assert [event["status"] for event in events] == ["error", "error"]
+    assert len(sdk.calls) == 2

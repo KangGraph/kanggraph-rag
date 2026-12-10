@@ -1,8 +1,10 @@
+import httpx
 import pytest
+from openai import APIConnectionError, APIStatusError, APITimeoutError
 
 from conftest import read_events
 from kanggraph_rag.config import LLMConfig, Pricing
-from kanggraph_rag.llm import OpenAICompatibleClient
+from kanggraph_rag.llm import LLMRequestError, OpenAICompatibleClient
 from kanggraph_rag.tracker import Tracker
 
 MESSAGES = [{"role": "user", "content": "hi"}]
@@ -121,3 +123,30 @@ def test_client_is_constructed_with_implicit_sdk_retries_disabled(monkeypatch, t
     OpenAICompatibleClient(LLMConfig(), tracker)
 
     assert captured["max_retries"] == 0
+
+
+def test_only_transport_failures_are_marked_retryable(tracker, make_sdk):
+    request = httpx.Request("POST", "https://example.test/v1/chat/completions")
+
+    for failure, retryable in (
+        (APITimeoutError(request=request), True),
+        (APIConnectionError(request=request), True),
+        (
+            APIStatusError("bad request", response=httpx.Response(400, request=request), body=None),
+            False,
+        ),
+    ):
+        sdk, _ = make_sdk(error=failure)
+        client = OpenAICompatibleClient(LLMConfig(), tracker, sdk_client=sdk)
+        with pytest.raises(LLMRequestError) as raised:
+            client.complete(MESSAGES, purpose="answer")
+        assert raised.value.retryable is retryable, type(failure).__name__
+        # The user-facing message and the event field stay as they were.
+        assert str(raised.value) == "Answer provider request failed"
+    events = read_events(tracker.path)
+    assert [event["error"] for event in events] == [
+        "APITimeoutError",
+        "APIConnectionError",
+        "APIStatusError",
+    ]
+    assert [event["attempt"] for event in events] == [1, 1, 1]

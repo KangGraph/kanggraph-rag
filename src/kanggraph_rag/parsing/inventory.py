@@ -18,7 +18,7 @@ from urllib.parse import unquote_to_bytes, urlsplit
 import httpx
 
 from ..config import MAX_WORKER_PAGES, MAX_WORKER_PDF_BYTES, Config, ConfigError, LLMConfig
-from ..llm import LLMClient, LLMResponse, OpenAICompatibleClient
+from ..llm import LLMClient, LLMRequestError, LLMResponse, OpenAICompatibleClient
 from ..tracker import Tracker, compute_cost, parse_usage, reported_cost
 from ..types import (
     DocumentAsset,
@@ -611,10 +611,13 @@ _SAFE_FINISH = re.compile(r"[a-z0-9_]{1,24}")
 
 def _caption_client_config(config: Config) -> LLMConfig:
     """Captions share the answer model, but take their own thinking setting and output budget."""
+    caption = config.asset_caption
     return replace(
         config.llm,
-        extra_body=config.asset_caption.extra_body,
-        max_output_tokens=config.asset_caption.max_output_tokens or config.llm.max_output_tokens,
+        extra_body=caption.extra_body,
+        max_output_tokens=caption.max_output_tokens or config.llm.max_output_tokens,
+        temperature=config.llm.temperature if caption.temperature is None else caption.temperature,
+        timeout_s=config.llm.timeout_s if caption.timeout_s is None else caption.timeout_s,
     )
 
 
@@ -631,6 +634,22 @@ def _empty_caption_message(response: LLMResponse) -> str:
     if finish in _TRUNCATED_FINISH:
         return f"Caption provider returned an empty caption, output truncated ({detail})"
     return f"Caption provider returned an empty caption ({detail})"
+
+
+# One initial caption call plus at most one retry, and only for a stall or a dropped connection.
+_CAPTION_ATTEMPTS = 2
+
+
+def _caption_response(caption_llm: LLMClient, messages: list[dict[str, Any]]) -> LLMResponse:
+    """Bound a stalled caption: every attempt is its own tracked call with its own usage."""
+    attempt = 1
+    while True:
+        try:
+            return caption_llm.complete(messages, purpose="asset_caption", attempt=attempt)
+        except LLMRequestError as error:
+            if not error.retryable or attempt >= _CAPTION_ATTEMPTS:
+                raise
+            attempt += 1
 
 
 def _caption_inventory(
@@ -658,7 +677,8 @@ def _caption_inventory(
         except KeyError:
             raise RuntimeError("Visual asset image bytes are unavailable") from None
         encoded = base64.b64encode(content).decode("ascii")
-        response = caption_llm.complete(
+        response = _caption_response(
+            caption_llm,
             [
                 {
                     "role": "user",
@@ -671,7 +691,6 @@ def _caption_inventory(
                     ],
                 }
             ],
-            purpose="asset_caption",
         )
         caption = response.text.strip()
         if not caption:

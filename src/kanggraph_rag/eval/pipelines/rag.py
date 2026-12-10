@@ -120,7 +120,7 @@ class RagPipeline:
             "reported_cost_policy": self.reported_cost_policy,
         }
 
-    def bind_tracker(self, journal, *, run_id, strategy):
+    def bind_tracker(self, journal, *, run_id, strategy, manifest_hash=None):
         if strategy != "vector" and not self.factory:
             raise ValueError("non-vector strategy requires a retriever_factory; no fallback")
         self._tracker = JournalTracker(journal, run_id, self.config, self.reported_cost_policy)

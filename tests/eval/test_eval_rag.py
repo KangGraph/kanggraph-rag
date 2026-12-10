@@ -81,7 +81,7 @@ def live_setup(config, workspace, dataset, monkeypatch):
             self.tracker = tracker
             clients.append(self)
 
-        def complete(self, messages, *, purpose, question_id=None):
+        def complete(self, messages, *, purpose, question_id=None, attempt=1):
             calls.append(question_id)
             self.tracker.llm_call(
                 purpose=purpose,

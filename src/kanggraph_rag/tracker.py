@@ -204,6 +204,7 @@ class Tracker:
         latency_s: float,
         question_id: str | None = None,
         reasoning_chars: int = 0,
+        attempt: int = 1,
         status: str = "ok",
         error: str | None = None,
     ) -> dict[str, Any]:
@@ -212,6 +213,7 @@ class Tracker:
             "llm_call",
             purpose=purpose,
             question_id=question_id,
+            attempt=attempt,
             status=status,
             error=error,
             model_requested=model_requested,
