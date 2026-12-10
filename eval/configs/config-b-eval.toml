@@ -67,16 +67,17 @@ ocr = false
 # call, and nothing else in the run retries.
 #
 # Caption concurrency is opt-in and stays out of the preparation identity: it cannot change
-# prepared content, only how long preparation takes. A caption is network-bound at a measured
-# median of about 15-33 s per visual asset, so one at a time makes the 20-question gate about
-# 5.5 hours. 4 is the suggested starting value (nothing below); the router may rate-limit a fan-out,
-# which surfaces as a provider status error and fails preparation rather than silently dropping a
-# caption. Any value used for an experiment must be recorded in the run comparison settings
-# metadata (`caption_settings`), and the same concurrency must be used for B and C.
-# concurrency = 4
+# prepared content, only how long preparation takes. A caption is network-bound; serial captioning
+# made the 20-question gate hours long. A measured ceiling probe on this router put the knee at 4
+# (about 27 captions/min at p50 7.9 s), with 8 tolerated but slower per call (p50 16.8 s) and no
+# provider rate limiting at either level. A fan-out the router rejects surfaces as a provider
+# status error and fails preparation rather than silently dropping a caption. Any value used for
+# an experiment must be recorded in the run comparison settings metadata (`caption_settings`), and
+# the same concurrency must be used for B and C.
 [asset_caption]
 extra_body = { reasoning_effort = "low" }
 max_output_tokens = 4096
+concurrency = 4
 temperature = 0.0
 # Bounds a dead caption call while clearing the observed caption p95 (about 34 s) by a wide margin.
 timeout_s = 180.0
