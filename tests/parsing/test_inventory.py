@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from fakes import FakeBBox, make_pdf
+from fakes import FakeBBox, FakeConverter, item, make_pdf
 from kanggraph_rag.config import Config, LLMConfig, ParserConfig, Pricing, WorkerConfig
 from kanggraph_rag.llm import LLMResponse
 from kanggraph_rag.parsing import inventory as inventory_module
@@ -292,6 +292,41 @@ def test_docling_evaluation_parser_returns_the_same_inventory_model(tmp_path, mo
     assert result.sections[0].title == "Overview"
     assert result.pages[0].blocks[1].text == "Shared text"
     assert result.expires_at > datetime.now(UTC)
+
+
+def test_docling_table_without_structure_keeps_plain_text_as_markdown(tmp_path, monkeypatch):
+    pdf = make_pdf(tmp_path)
+    converter = FakeConverter([item("table", "Metric Value Samples 17", markdown=None)], pages=1)
+    store = MemoryInventoryStore()
+    config = Config(parser=ParserConfig(provider="docling"))
+    monkeypatch.setattr(inventory_module, "_pdf_dimensions", lambda *args: [(612.0, 792.0)])
+
+    with Tracker.create(tmp_path / "runs") as tracker:
+        inventory = process_document(
+            pdf, "user-a", config, tracker=tracker, store=store, converter=converter
+        )
+
+    table = next(asset for asset in inventory.assets if asset.type == "table")
+    assert table.table is not None
+    assert table.table.rows == []
+    assert table.table.markdown == "Metric Value Samples 17"
+    assert [block.text for block in inventory.pages[0].blocks] == ["Metric Value Samples 17"]
+
+
+def test_docling_table_without_rows_markdown_or_text_is_skipped(tmp_path, monkeypatch):
+    pdf = make_pdf(tmp_path)
+    converter = FakeConverter([item("table", None, markdown=None)], pages=1)
+    store = MemoryInventoryStore()
+    config = Config(parser=ParserConfig(provider="docling"))
+    monkeypatch.setattr(inventory_module, "_pdf_dimensions", lambda *args: [(612.0, 792.0)])
+
+    with Tracker.create(tmp_path / "runs") as tracker:
+        inventory = process_document(
+            pdf, "user-a", config, tracker=tracker, store=store, converter=converter
+        )
+
+    assert not [asset for asset in inventory.assets if asset.type == "table"]
+    assert inventory.pages[0].blocks == []
 
 
 def test_cached_inventory_does_not_bypass_configured_pdf_size_limit(tmp_path, monkeypatch):

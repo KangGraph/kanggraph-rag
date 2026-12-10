@@ -537,6 +537,11 @@ def _parse_docling(
         if label == "table":
             markdown = _text(item.export_to_markdown(doc=document))
             rows = _docling_rows(item, document)
+            if not rows and not markdown.strip():
+                markdown = text
+            if not rows and not markdown.strip():
+                # The schema forbids contentless table assets; inventing content would be worse.
+                continue
             assets.append(
                 DocumentAsset(
                     asset_id=f"asset-{len(assets) + 1:04d}",
