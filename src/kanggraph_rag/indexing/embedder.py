@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import ssl
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
@@ -190,11 +191,44 @@ def _http_failure(error: urllib.error.HTTPError) -> _FailureDetail:
     return _FailureDetail(status, detail.code, detail.error_type)
 
 
+# The caption path's rule, applied to the second paid stage that fans out across a document: three
+# attempts in total, and only a transient failure earns another. Run 08 lost preparation to a
+# single Workers AI transport failure after 40.9 s because this path retried nothing.
+_EMBED_ATTEMPTS = 3
+_EMBED_RETRY_DELAYS = ((1.0, 2.0), (4.0, 8.0))
+_EMBED_SLEEP: Callable[[float], None] = time.sleep
+_EMBED_JITTER: Callable[[], float] = random.random
+
+
+def _retryable_failure(detail: _FailureDetail) -> bool:
+    """Whether the failed route call is transient enough for another attempt.
+
+    No status means the request never got an answer (transport or timeout), a 5xx means the
+    provider was momentarily unable to serve, and a 429 asks for a slower pace; all three can clear
+    on their own. Every other status, and a 200 with an unusable body, is the request's own fault.
+    """
+    status = detail.status
+    return status is None or status == 429 or 500 <= status < 600
+
+
+def _embed_backoff(attempt: int) -> float:
+    """Jittered seconds to wait before the next attempt, given the attempt that just failed."""
+    low, high = _EMBED_RETRY_DELAYS[attempt - 1]
+    return low + (high - low) * _EMBED_JITTER()
+
+
 class CloudflareWorkersAIEmbedder:
     """Embeddings from the native Workers AI ``/ai/run/{model}`` route.
 
     Uses ``urllib`` rather than ``httpx`` because httpx logs each request URL at INFO, and this
     URL contains the account ID.
+
+    A transient failure - a timeout, a dropped connection, a 5xx, or a 429 - is retried at most
+    twice, three attempts in total, with a jittered 1-2 s wait before the second attempt and 4-8 s
+    before the third. Any other 4xx, and a 200 whose body is unusable, fails immediately: those
+    repeat on a retry. This is the caption path's rule, so the two paid stages that fan out across
+    a document - captions and embeddings - share one retry policy; every attempt is its own
+    tracked ``embedding_call`` with its own usage, and a first-attempt success never waits.
     """
 
     _REQUEST_TIMEOUT_S = 30
@@ -337,43 +371,52 @@ class CloudflareWorkersAIEmbedder:
         width: int | None = None
         for start in range(0, len(texts), self._batch_size):
             batch = list(texts[start : start + self._batch_size])
-            started = time.perf_counter()
-            model_id, usage_raw = None, None
-            try:
-                result = self._request(batch)
-                model_id = self._reported_model(result.get("model"))
-                usage_raw = self._reported_usage(result.get("usage"))
-                vectors = self._vectors(result, len(batch))
-                # A width change must fail here, inside this request's sanitized error path.
-                if width is None:
-                    width = vectors.shape[1]
-                elif vectors.shape[1] != width:
-                    raise ValueError
-            except Exception as error:
-                detail = self._failure_detail(error)
-                message = (
-                    f"{self._ERROR} "
-                    f"({detail.summary(len(batch), sum(len(text) for text in batch))})"
-                )
+            attempt = 1
+            while True:
+                started = time.perf_counter()
+                model_id, usage_raw = None, None
+                try:
+                    result = self._request(batch)
+                    model_id = self._reported_model(result.get("model"))
+                    usage_raw = self._reported_usage(result.get("usage"))
+                    vectors = self._vectors(result, len(batch))
+                    # A width change must fail here, inside this request's sanitized error path.
+                    if width is None:
+                        width = vectors.shape[1]
+                    elif vectors.shape[1] != width:
+                        raise ValueError
+                except Exception as error:
+                    detail = self._failure_detail(error)
+                    message = (
+                        f"{self._ERROR} "
+                        f"({detail.summary(len(batch), sum(len(text) for text in batch))})"
+                    )
+                    self._tracker.embedding_call(
+                        provider="cloudflare",
+                        model_requested=self.model_name,
+                        model_id=model_id,
+                        usage_raw=usage_raw,
+                        latency_s=time.perf_counter() - started,
+                        status="error",
+                        error=message,
+                        attempt=attempt,
+                    )
+                    if not _retryable_failure(detail) or attempt >= _EMBED_ATTEMPTS:
+                        raise RuntimeError(message) from None
+                    _EMBED_SLEEP(_embed_backoff(attempt))
+                    attempt += 1
+                    continue
+
                 self._tracker.embedding_call(
                     provider="cloudflare",
                     model_requested=self.model_name,
                     model_id=model_id,
                     usage_raw=usage_raw,
                     latency_s=time.perf_counter() - started,
-                    status="error",
-                    error=message,
+                    attempt=attempt,
                 )
-                raise RuntimeError(message) from None
-
-            self._tracker.embedding_call(
-                provider="cloudflare",
-                model_requested=self.model_name,
-                model_id=model_id,
-                usage_raw=usage_raw,
-                latency_s=time.perf_counter() - started,
-            )
-            batches.append(vectors)
+                batches.append(vectors)
+                break
         return np.concatenate(batches, axis=0)
 
 

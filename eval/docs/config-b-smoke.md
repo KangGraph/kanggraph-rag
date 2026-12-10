@@ -36,8 +36,8 @@ was momentarily unable to serve and a 429 means it asked for a slower pace, so e
 its own; any other 4xx (bad parameters, an auth failure, an unknown model) is the request's own fault
 and fails immediately with no retry, because trying again would repeat it. Each attempt is recorded
 as its own `llm_call` event carrying `attempt`, its own usage and the failure class with its numeric
-status (`InternalServerError:503`, `RateLimitError:429`), so a retry names its trigger, and nothing
-else in the run retries. The retries are spaced, not stacked: a jittered 1-2 s wait before the second
+status (`InternalServerError:503`, `RateLimitError:429`), so a retry names its trigger; the
+embedding request follows the same bounded rule below, and nothing else in the run retries. The retries are spaced, not stacked: a jittered 1-2 s wait before the second
 attempt and 4-8 s before the third. Run 06 showed why - its outage hit 11 concurrent captions inside
 the same second and the immediate retries re-hit the same outage - and run 07 showed the same shape
 with five 5xx responses inside one second, so two captions would otherwise burn every attempt and
@@ -48,6 +48,26 @@ the observed caption p95, while the answer timeout is unchanged. Configs B
 and C share this model, prompt, parser and context budget. The parser stays the explicit local
 Docling path, and the answer extractor is KAN-11's separate calibrated model, not the answer model.
 
+### Embedding retries
+
+The native Cloudflare Workers AI embedding request carries the same bounded rule, because it is the
+other paid stage that fans out across a document and used to have no retry at all: run 08 lost
+preparation to one transport failure after 40.9 s even though its captions were healthy. A
+transport failure or timeout, a 5xx and a 429 are retried at most twice - three attempts in total -
+with the same jittered wait windows (1-2 s before the second attempt, 4-8 s before the third). A
+5xx means the provider was momentarily unable to serve and a 429 asks for a slower pace, so either
+can clear on its own; any other 4xx repeats on a retry and fails immediately, and a 200 whose body
+is malformed is a logic error rather than an outage, so it is not retried either. Each attempt is
+its own tracked `embedding_call` carrying `attempt`, its own usage and the sanitized classification
+(`status=503, type=http_error`, `status=none, type=transport`), so cost accounting stays per
+attempt and the final message keeps its unchanged shape. The 30 s request timeout is unchanged, so
+three attempts still fit in a bounded step, and a request that succeeds first time never waits.
+
+Together with the caption rule above, both paid stages that fan out across a document now share one
+retry policy. The answer call takes the same transient classification but still makes exactly one
+attempt per stage, because a live run pins `run.max_attempts_per_stage: 1` and any paid retry has
+to be explicit rather than hidden.
+
 ### Caption concurrency (opt-in)
 
 A caption call is network- and token-bound rather than CPU-bound, at a measured median of about
@@ -57,8 +77,8 @@ bounded thread pool: **default 1**, which keeps the serial path exactly as befor
 starting value is **4**; raise it only while watching the run log. The router may rate-limit a
 fan-out, which appears as a provider status error and fails preparation (a failed caption is never
 dropped), so treat repeated failures as a signal to lower the value rather than raise it. Per-call
-behaviour is unchanged at any value: same prompt, same request, the same single timeout/connection
-retry, and the same usage and cost recording per attempt. Results are applied by asset ID, so the
+behaviour is unchanged at any value: same prompt, same request, the same bounded transient retry,
+and the same usage and cost recording per attempt. Results are applied by asset ID, so the
 inventory is identical for any pool size or completion order.
 
 Concurrency cannot change prepared content, so it is not part of the preparation identity (see the

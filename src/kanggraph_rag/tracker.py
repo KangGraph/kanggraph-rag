@@ -163,6 +163,7 @@ class Tracker:
         model_id: str | None,
         usage_raw: dict[str, Any] | None,
         latency_s: float,
+        attempt: int = 1,
         status: str = "ok",
         error: str | None = None,
     ) -> dict[str, Any]:
@@ -185,6 +186,7 @@ class Tracker:
         return self.log(
             "embedding_call",
             provider=provider,
+            attempt=attempt,
             status=status,
             error=error,
             model_requested=model_requested,

@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+import kanggraph_rag.indexing.embedder as embedder_module
 from kanggraph_rag.config import ConfigError, EmbeddingConfig, Pricing
 from kanggraph_rag.indexing.embedder import CloudflareWorkersAIEmbedder, load_embedder
 from kanggraph_rag.tracker import Tracker
@@ -70,7 +71,12 @@ class FakeHTTPErrorOpener:
 
     def open(self, request, timeout=None):
         raise urllib.error.HTTPError(
-            request.full_url, self.status, "refused", None, io.BytesIO(self.body)
+            request.full_url,
+            self.status,
+            "refused",
+            # urllib accepts None headers; only a thrown-away body is kept.
+            None,  # type: ignore[arg-type]
+            io.BytesIO(self.body),
         )
 
 
@@ -82,6 +88,44 @@ class RawOpener:
 
     def open(self, request, timeout=None):
         return FakeResponse(self.raw)
+
+
+class ScriptedOpener:
+    """Plays ``script`` one request at a time, then answers with the golden success envelope.
+
+    A script entry is an int (refuse with that HTTP status), an exception instance (raise it) or a
+    payload dict (answer with it), so a transient failure can be followed by a success.
+    """
+
+    def __init__(self, script: list[Any], payload: Any | None = None) -> None:
+        self.script = list(script)
+        self.payload = payload or envelope([(0, [3.0, 4.0]), (1, [0.0, 2.0])])
+        self.requests = []
+
+    def open(self, request, timeout=None):
+        self.requests.append((request, timeout))
+        step = self.script.pop(0) if self.script else None
+        if isinstance(step, int):
+            raise urllib.error.HTTPError(
+                request.full_url,
+                step,
+                "refused",
+                # urllib accepts None headers; only a thrown-away body is kept.
+                None,  # type: ignore[arg-type]
+                io.BytesIO(b"<html>unavailable</html>"),
+            )
+        if isinstance(step, BaseException):
+            raise step
+        return FakeResponse(json.dumps(step if step is not None else self.payload).encode())
+
+
+@pytest.fixture(autouse=True)
+def retry_hooks(monkeypatch):
+    """Inject the retry wait and jitter, so assertions are deterministic and nothing sleeps."""
+    waits: list[float] = []
+    monkeypatch.setattr(embedder_module, "_EMBED_SLEEP", waits.append)
+    monkeypatch.setattr(embedder_module, "_EMBED_JITTER", lambda: 0.5)
+    return waits
 
 
 def make_config(**overrides):
@@ -100,7 +144,7 @@ def cloudflare_env(monkeypatch):
     monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "test-token")
 
 
-def test_native_request_batching_order_and_tracker_fields(tmp_path, cloudflare_env):
+def test_native_request_batching_order_and_tracker_fields(tmp_path, cloudflare_env, retry_hooks):
     def payload_for(request):
         texts = json.loads(request.data)["input"]
         items = [(index, [float(len(text)), 3.0, 4.0]) for index, text in enumerate(texts)]
@@ -135,6 +179,9 @@ def test_native_request_batching_order_and_tracker_fields(tmp_path, cloudflare_e
 
     events = [json.loads(line) for line in tracker.path.read_text(encoding="utf-8").splitlines()]
     assert [(event["provider"], event["status"]) for event in events] == [("cloudflare", "ok")] * 3
+    assert {event["attempt"] for event in events} == {1}
+    # A first-attempt success never waits, in the pool or anywhere else.
+    assert retry_hooks == []
     assert {event["model_requested"] for event in events} == {MODEL}
     assert {event["model_id"] for event in events} == {MODEL}
     assert {event["input_tokens"] for event in events} == {11}
@@ -232,7 +279,7 @@ def test_bad_request_status_code_and_type_are_recorded(tmp_path, cloudflare_env)
         assert leaked not in message
 
 
-def test_server_error_status_is_recorded_without_a_json_body(tmp_path, cloudflare_env):
+def test_server_error_status_is_recorded_without_a_json_body(tmp_path, cloudflare_env, retry_hooks):
     config = make_config(batch_size=2)
     with Tracker.create(tmp_path / "runs") as tracker:
         embedder = CloudflareWorkersAIEmbedder(
@@ -240,7 +287,9 @@ def test_server_error_status_is_recorded_without_a_json_body(tmp_path, cloudflar
         )
         with pytest.raises(RuntimeError) as excinfo:
             embedder.embed(["first", "second"])
-        event = json.loads(tracker.path.read_text(encoding="utf-8"))
+        events = [
+            json.loads(line) for line in tracker.path.read_text(encoding="utf-8").splitlines()
+        ]
 
     message = str(excinfo.value)
     assert message.startswith(GENERIC_ERROR)
@@ -248,12 +297,19 @@ def test_server_error_status_is_recorded_without_a_json_body(tmp_path, cloudflar
     assert "code=none" in message
     assert "type=http_error" in message
     assert "inputs=2, input_chars=11" in message
-    assert event["error"] == message
+    # A 503 is transient: three attempts, each its own event, two spaced waits, same final message.
+    assert [(event["attempt"], event["status"]) for event in events] == [
+        (1, "error"),
+        (2, "error"),
+        (3, "error"),
+    ]
+    assert {event["error"] for event in events} == {message}
+    assert retry_hooks == [1.5, 6.0]
     for leaked in (*SECRETS, "upstream unavailable", "first", "second"):
         assert leaked not in message
 
 
-def test_rate_limit_status_and_code_are_recorded(tmp_path, cloudflare_env):
+def test_rate_limit_status_and_code_are_recorded(tmp_path, cloudflare_env, retry_hooks):
     body = json.dumps(
         {"success": False, "errors": [{"code": 971, "message": "slow down"}], "result": None}
     ).encode()
@@ -264,7 +320,9 @@ def test_rate_limit_status_and_code_are_recorded(tmp_path, cloudflare_env):
         )
         with pytest.raises(RuntimeError) as excinfo:
             embedder.embed(["first", "second"])
-        event = json.loads(tracker.path.read_text(encoding="utf-8"))
+        events = [
+            json.loads(line) for line in tracker.path.read_text(encoding="utf-8").splitlines()
+        ]
 
     message = str(excinfo.value)
     assert message.startswith(GENERIC_ERROR)
@@ -272,9 +330,87 @@ def test_rate_limit_status_and_code_are_recorded(tmp_path, cloudflare_env):
     assert "code=971" in message
     assert "type=provider_error" in message
     assert "inputs=2, input_chars=11" in message
-    assert event["error"] == message
+    # A 429 asks for a slower pace, so it is retried on the same schedule as a 5xx.
+    assert [(event["attempt"], event["status"]) for event in events] == [
+        (1, "error"),
+        (2, "error"),
+        (3, "error"),
+    ]
+    assert {event["error"] for event in events} == {message}
+    assert retry_hooks == [1.5, 6.0]
     for leaked in (*SECRETS, "slow down", "first", "second"):
         assert leaked not in message
+
+
+TRANSIENT_STEPS = {
+    "transport": OSError("connection reset"),
+    "server_error": 503,
+    "rate_limit": 429,
+}
+
+
+@pytest.mark.parametrize("step", TRANSIENT_STEPS.values(), ids=TRANSIENT_STEPS.keys())
+def test_transient_failure_is_retried_once_and_still_succeeds(
+    tmp_path, cloudflare_env, retry_hooks, step
+):
+    opener = ScriptedOpener([step])
+    config = make_config(batch_size=2)
+    with Tracker.create(tmp_path / "runs") as tracker:
+        vectors = CloudflareWorkersAIEmbedder(config, tracker, opener=opener).embed(
+            ["first", "second"]
+        )
+        events = [
+            json.loads(line) for line in tracker.path.read_text(encoding="utf-8").splitlines()
+        ]
+
+    np.testing.assert_allclose(vectors, [[0.6, 0.8], [0.0, 1.0]])
+    assert len(opener.requests) == 2
+    assert [(event["attempt"], event["status"]) for event in events] == [(1, "error"), (2, "ok")]
+    assert events[0]["error"].startswith(GENERIC_ERROR)
+    assert events[1]["error"] is None
+    # Exactly one wait, the jittered 1-2 s window before the second attempt.
+    assert retry_hooks == [1.5]
+
+
+def test_client_error_is_fatal_with_one_attempt_and_no_wait(tmp_path, cloudflare_env, retry_hooks):
+    opener = ScriptedOpener([400])
+    config = make_config(batch_size=2)
+    with Tracker.create(tmp_path / "runs") as tracker:
+        embedder = CloudflareWorkersAIEmbedder(config, tracker, opener=opener)
+        with pytest.raises(RuntimeError) as excinfo:
+            embedder.embed(["first", "second"])
+        events = [
+            json.loads(line) for line in tracker.path.read_text(encoding="utf-8").splitlines()
+        ]
+
+    # A 400 repeats on a retry, so it fails immediately and is never delayed.
+    assert len(opener.requests) == 1
+    assert [(event["attempt"], event["status"]) for event in events] == [(1, "error")]
+    assert retry_hooks == []
+    assert "status=400" in str(excinfo.value)
+    assert str(excinfo.value).startswith(GENERIC_ERROR)
+
+
+def test_retry_is_capped_at_three_attempts(tmp_path, cloudflare_env, retry_hooks):
+    opener = ScriptedOpener([OSError("reset"), OSError("reset"), OSError("reset"), None])
+    config = make_config(batch_size=2)
+    with Tracker.create(tmp_path / "runs") as tracker:
+        embedder = CloudflareWorkersAIEmbedder(config, tracker, opener=opener)
+        with pytest.raises(RuntimeError) as excinfo:
+            embedder.embed(["first", "second"])
+        events = [
+            json.loads(line) for line in tracker.path.read_text(encoding="utf-8").splitlines()
+        ]
+
+    # The ceiling is three attempts in total: the fourth scripted call is never made.
+    assert len(opener.requests) == 3
+    assert [event["attempt"] for event in events] == [1, 2, 3]
+    assert retry_hooks == [1.5, 6.0]
+    message = str(excinfo.value)
+    # The sanitized classification survives the retry chain unchanged in shape.
+    assert message.startswith(GENERIC_ERROR)
+    assert "status=none, code=none, type=transport, inputs=2, input_chars=11" in message
+    assert {event["error"] for event in events} == {message}
 
 
 def test_malformed_success_body_is_classified_without_leaking_it(tmp_path, cloudflare_env):
