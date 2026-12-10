@@ -471,11 +471,12 @@ def _preparation_identity(config, manifest_hash: str | None) -> dict[str, Any]:
         "parser": _inventory_parser_identity(config),
         "chunking": asdict(config.chunking),
         "caption": {
-            # A timeout cannot change prepared content, so it must not fork the scope.
+            # Neither a timeout nor a price can change prepared content, so neither may fork the
+            # scope: a run that only learns what a call costs must reuse what it already prepared.
             "llm": {
                 name: value
                 for name, value in asdict(_caption_client_config(config)).items()
-                if name != "timeout_s"
+                if name not in {"timeout_s", "pricing"}
             },
             "prompt": file_hash(Path(prompt.__file__)),
         },

@@ -475,6 +475,21 @@ def test_preparation_identity_forks_on_manifest_caption_temperature_or_embedding
         assert config_b._preparation_scope(identity) != scope, change
 
 
+def test_preparation_identity_ignores_prices_and_timeouts():
+    """Learning what a call costs must not force re-preparing the documents."""
+    root = Path(__file__).parents[2]
+    config = load_rag_config(root / "eval/configs/config-b-eval.toml")
+    scope = config_b._preparation_scope(config_b._preparation_identity(config, "manifest-hash"))
+
+    priced = replace(
+        config,
+        llm=replace(config.llm, pricing=replace(config.llm.pricing, input=99.0, output=99.0)),
+        asset_caption=replace(config.asset_caption, timeout_s=5.0),
+    )
+    repriced = config_b._preparation_identity(priced, "manifest-hash")
+    assert config_b._preparation_scope(repriced) == scope
+
+
 def test_config_b_resume_fails_closed_when_vectors_are_missing(config_b_run):
     config, workspace, harness = config_b_run
 
