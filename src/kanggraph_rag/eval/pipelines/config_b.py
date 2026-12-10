@@ -25,7 +25,7 @@ from typing import Any
 import kanggraph_rag
 from kanggraph_rag import pipeline
 from kanggraph_rag.answering import prompt
-from kanggraph_rag.config import MAX_WORKER_INDEX_BYTES, PathsConfig, load_config
+from kanggraph_rag.config import MAX_WORKER_INDEX_BYTES, PathsConfig, Pricing, load_config
 from kanggraph_rag.eval.io import digest, file_hash, inside
 from kanggraph_rag.eval.pipelines.protocol import StageError
 from kanggraph_rag.eval.pipelines.rag_tracker import JournalTracker
@@ -464,6 +464,14 @@ class ConfigBPipeline:
         )
 
 
+def _caption_identity(config) -> dict[str, Any]:
+    """The caption client fields that decide prepared text, with prices normalised away."""
+    fields = asdict(_caption_client_config(config))
+    fields.pop("timeout_s", None)
+    fields["pricing"] = asdict(Pricing())
+    return fields
+
+
 def _preparation_identity(config, manifest_hash: str | None) -> dict[str, Any]:
     """Everything that decides prepared content: equal identity means equal artifacts."""
     return {
@@ -473,11 +481,8 @@ def _preparation_identity(config, manifest_hash: str | None) -> dict[str, Any]:
         "caption": {
             # Neither a timeout nor a price can change prepared content, so neither may fork the
             # scope: a run that only learns what a call costs must reuse what it already prepared.
-            "llm": {
-                name: value
-                for name, value in asdict(_caption_client_config(config)).items()
-                if name not in {"timeout_s", "pricing"}
-            },
+            # Prices are normalised rather than dropped so the hash keeps its shape.
+            "llm": _caption_identity(config),
             "prompt": file_hash(Path(prompt.__file__)),
         },
         "embedding": {
