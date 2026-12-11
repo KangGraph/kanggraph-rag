@@ -1,0 +1,36 @@
+# Manual integration check, NOT a representative B/C benchmark.
+# First run: uv run python scripts/prepare_eval_smoke.py
+workspace: ..
+strategy: vector
+dataset:
+  factory: kanggraph_rag.eval.loaders.canonical:CanonicalLoader
+  options:
+    source_path: data/kiyara-smoke/dataset.json
+manifest_dir: data/manifests/kiyara-smoke
+sampling:
+  size: 2
+  seed: 42
+pipeline:
+  factory: kanggraph_rag.eval.pipelines.rag:RagPipeline
+  options:
+    rag_config_path: configs/rag-eval.toml
+    context_max_chars: 12000
+    reported_cost_policy: usd_assumed
+extractor:
+  factory: kanggraph_rag.eval.extraction:OpenAICompatibleExtractor
+  options:
+    provider: kiyara
+    model: deepseek-ai/deepseek-v4.1-flash
+    base_url_env: KG_EVAL_EXTRACTOR_URL
+    api_key_env: AI_API_KEY
+    reported_cost_policy: usd_assumed
+    request_parameters:
+      temperature: 0
+      max_tokens: 512
+recall_k: [1, 3, 5, 10]
+run:
+  mode: live
+  output_dir: runs
+  max_questions: 2
+  max_attempts_per_stage: 1
+pricing: {}

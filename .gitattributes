@@ -1,0 +1,2 @@
+# Preserve the vendored extraction prompt, including upstream trailing spaces.
+src/kanggraph_rag/eval/resources/extraction_prompt.md text eol=lf whitespace=-blank-at-eol

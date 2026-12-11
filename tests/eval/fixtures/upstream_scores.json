@@ -1,0 +1,156 @@
+{
+  "source": "https://raw.githubusercontent.com/mayubo2333/MMLongBench-Doc/d73f0dc0be7e0a2ff6a403d5fe65fcd96461f384/eval/eval_score.py",
+  "sha256": "cafa268358b08521cfc9a805c67d86732d943677e4408c5751f336123d09631f",
+  "cases": [
+    {
+      "reference": "8",
+      "prediction": "8",
+      "source_kind": "Int",
+      "expected": 1.0
+    },
+    {
+      "reference": "8",
+      "prediction": "8.9",
+      "source_kind": "Int",
+      "expected": 1.0
+    },
+    {
+      "reference": "8",
+      "prediction": "no",
+      "source_kind": "Int",
+      "expected": 0.0
+    },
+    {
+      "reference": "12.5%",
+      "prediction": "0.125",
+      "source_kind": "Float",
+      "expected": 1.0
+    },
+    {
+      "reference": "100",
+      "prediction": "100.9",
+      "source_kind": "Float",
+      "expected": 1.0
+    },
+    {
+      "reference": "100",
+      "prediction": "103",
+      "source_kind": "Float",
+      "expected": 0.0
+    },
+    {
+      "reference": "$5.50",
+      "prediction": "5.5",
+      "source_kind": "Float",
+      "expected": 1.0
+    },
+    {
+      "reference": "0",
+      "prediction": "0",
+      "source_kind": "Float",
+      "expected": 1.0
+    },
+    {
+      "reference": "Revenue",
+      "prediction": "revenu",
+      "source_kind": "Str",
+      "expected": 0.8571428571428572
+    },
+    {
+      "reference": "abc",
+      "prediction": "axc",
+      "source_kind": "Str",
+      "expected": 0.6666666666666667
+    },
+    {
+      "reference": "ab",
+      "prediction": "ax",
+      "source_kind": "Str",
+      "expected": 0.0
+    },
+    {
+      "reference": "",
+      "prediction": "",
+      "source_kind": "Str",
+      "expected": 1.0
+    },
+    {
+      "reference": "Report (2024)",
+      "prediction": "report",
+      "source_kind": "Str",
+      "expected": 1.0
+    },
+    {
+      "reference": "10 miles",
+      "prediction": "10",
+      "source_kind": "Str",
+      "expected": 0.0
+    },
+    {
+      "reference": "https://abc.com",
+      "prediction": "https://abd.com",
+      "source_kind": "Str",
+      "expected": 0.0
+    },
+    {
+      "reference": "page 2",
+      "prediction": "page 3",
+      "source_kind": "Str",
+      "expected": 0.0
+    },
+    {
+      "reference": "2024-03",
+      "prediction": "2024-04",
+      "source_kind": "Str",
+      "expected": 0.0
+    },
+    {
+      "reference": "user@a.com",
+      "prediction": "user@b.com",
+      "source_kind": "Str",
+      "expected": 0.0
+    },
+    {
+      "reference": "['blue','green']",
+      "prediction": "['green','blue']",
+      "source_kind": "List",
+      "expected": 1.0
+    },
+    {
+      "reference": "['one','two']",
+      "prediction": "['one']",
+      "source_kind": "List",
+      "expected": 0.0
+    },
+    {
+      "reference": "['2','10']",
+      "prediction": "['10','2']",
+      "source_kind": "List",
+      "expected": 1.0
+    },
+    {
+      "reference": "['blue','green']",
+      "prediction": "['blue','gree']",
+      "source_kind": "List",
+      "expected": 0.8
+    },
+    {
+      "reference": "Not answerable",
+      "prediction": "Not answerable",
+      "source_kind": "None",
+      "expected": 1.0
+    },
+    {
+      "reference": "Not answerable",
+      "prediction": "not answerable",
+      "source_kind": "None",
+      "expected": 1.0
+    },
+    {
+      "reference": "Not answerable",
+      "prediction": "Fail to answer",
+      "source_kind": "None",
+      "expected": 0.0
+    }
+  ]
+}

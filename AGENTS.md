@@ -31,7 +31,12 @@ tests/fakes.py                            shared fakes (converter, embedder, LLM
 
 The `types.py` leaf also holds the `Embedder` protocol and `DocIndex`, so stages never import each other. Only `pipeline.py` composes them.
 
-Planned, not created yet: `graph/` (KAN-12, 15, 17), `eval/` (KAN-11, location to agree with its owner), and an HTTP wrapper for the backend (KAN-19). Add a folder when its ticket starts, not before. Test file names must be unique across `tests/`.
+Evaluation (KAN-11) is the `src/kanggraph_rag/eval/` package, with tests in `tests/eval/`.
+Top-level `eval/` holds configs, examples, snapshots, documentation and ignored local data/runs.
+`kg-eval` is an entry point of the root package. Evaluation-only dependencies remain in the
+root development group; production `--no-dev` installs omit those dependencies. Test names
+are unique across stage directories. Evaluation calls the shared Python pipeline.
+Planned: `graph/` (KAN-12, 15, 17). Add a folder when its ticket starts, not before.
 
 ## Rules
 
