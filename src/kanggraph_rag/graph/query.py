@@ -6,6 +6,13 @@ text is code, never a model. The caller chooses the visible graphs; no template 
 ``GRAPH``, ``SERVICE`` or ``LOAD``, and only ``SELECT`` bodies are accepted.
 
 Deferred until KAN-17 explores cross-document paths: ``cross_doc_path``.
+
+``mentioned_units``, ``entity_names``, ``document_owners`` and ``document_assets`` exist for
+KAN-16's retrieval: the existing set can reach units from an asset or a section but cannot go from
+an entity to the units that mention it, cannot list a document's entity names (indexed and owned in
+Python, never fuzzy matched in SPARQL), cannot read a document's ``kg:ownerId`` so that the
+retriever checks scope in code instead of trusting the caller, and cannot resolve the "Figure 3" a
+question names to the asset whose own caption declares that number.
 """
 
 from __future__ import annotations
@@ -247,6 +254,77 @@ ORDER BY ?page ?evidence
 """,
 )
 
+MENTIONED_UNITS = Template(
+    name="mentioned_units",
+    parameters={"entity": "iri"},
+    body=f"""PREFIX kg: <{kg.KG}>
+SELECT DISTINCT ?node ?nodeType ?relation ?page ?chunkId WHERE {{
+  {_VALUES}
+  {{
+    ?node kg:mentions ?entity .
+    BIND("mentions" AS ?relation)
+  }} UNION {{
+    ?node kg:depicts ?entity .
+    BIND("depicts" AS ?relation)
+  }} UNION {{
+    ?node kg:explains ?entity .
+    BIND("explains" AS ?relation)
+  }}
+  ?node a ?nodeType .
+  OPTIONAL {{ ?node kg:pageNumber ?page }}
+  OPTIONAL {{ ?node kg:chunkId ?chunkId }}
+}}
+ORDER BY ?relation ?node
+""",
+)
+
+ENTITY_NAMES = Template(
+    name="entity_names",
+    parameters={"owner": "literal"},
+    body=f"""PREFIX kg: <{kg.KG}>
+SELECT DISTINCT ?entity ?label ?normalizedName ?alias WHERE {{
+  {_VALUES}
+  ?entity a kg:Entity ;
+          kg:ownerId ?owner ;
+          kg:normalizedName ?normalizedName .
+  OPTIONAL {{ ?entity kg:label ?label }}
+  OPTIONAL {{ ?entity kg:alias ?alias }}
+}}
+ORDER BY ?entity ?alias
+""",
+)
+
+DOCUMENT_OWNERS = Template(
+    name="document_owners",
+    parameters={"doc": "iri"},
+    body=f"""PREFIX kg: <{kg.KG}>
+SELECT ?owner ?docId WHERE {{
+  {_VALUES}
+  ?doc a kg:Document ;
+       kg:ownerId ?owner ;
+       kg:docId ?docId .
+}}
+""",
+)
+
+DOCUMENT_ASSETS = Template(
+    name="document_assets",
+    parameters={"doc": "iri"},
+    body=f"""PREFIX kg: <{kg.KG}>
+SELECT DISTINCT ?asset ?assetId ?type ?readingOrder ?sourceCaption ?chunkId WHERE {{
+  {_VALUES}
+  ?doc kg:contains ?page .
+  ?page kg:contains ?asset .
+  ?asset kg:assetId ?assetId ;
+         a ?type .
+  OPTIONAL {{ ?asset kg:readingOrder ?readingOrder }}
+  OPTIONAL {{ ?asset kg:sourceCaption ?sourceCaption }}
+  OPTIONAL {{ ?asset kg:chunkId ?chunkId }}
+}}
+ORDER BY ?readingOrder ?asset
+""",
+)
+
 TEMPLATES = {
     template.name: template
     for template in (
@@ -257,5 +335,9 @@ TEMPLATES = {
         DEPICTS_OR_EXPLAINS,
         CO_OCCURRING,
         EVIDENCE_FOR,
+        MENTIONED_UNITS,
+        ENTITY_NAMES,
+        DOCUMENT_OWNERS,
+        DOCUMENT_ASSETS,
     )
 }
