@@ -46,8 +46,6 @@ from kanggraph_rag.retrieval.base import PrecomputedRetriever
 from kanggraph_rag.retrieval.graph import GraphRetriever
 from kanggraph_rag.types import DocumentInventory, RetrievedChunk
 from kanggraph_rag.worker_storage import (
-    MAX_WORKER_GRAPH_BYTES,
-    MAX_WORKER_GRAPH_TRIPLES,
     WorkerArtifactError,
     WorkerArtifactTooLarge,
     WorkerDocument,
@@ -59,10 +57,28 @@ from kanggraph_rag.worker_vector import worker_answer
 
 STRATEGY = "config-c"
 _CROP_LIMIT = MAX_WORKER_INDEX_BYTES
+# The benchmark writes and reads its graph files on local disk, so the private worker's 4 MiB cap
+# does not apply; that cap is sized for worker uploads of at most ten pages. The gate's documents
+# run to hundreds of pages and the largest measured real graph is 4.22 MiB, so 64 MiB is ~15x the
+# observed maximum while still refusing a runaway build.
+_GRAPH_LIMIT = 64 * 1024 * 1024
+# The same 4.22 MiB graph held about 40,000 triples, under the worker's 100,000; a document several
+# times longer could reach it, so the benchmark states its own ceiling rather than inheriting one.
+_GRAPH_TRIPLE_LIMIT = 1_000_000
 
 
 class LocalGraphStore(LocalArtifactStore):
     """B's inventory and crop store plus one bounded graph file per document."""
+
+    def __init__(
+        self,
+        root: Path,
+        max_graph_bytes: int = _GRAPH_LIMIT,
+        max_graph_triples: int = _GRAPH_TRIPLE_LIMIT,
+    ) -> None:
+        super().__init__(root)
+        self.max_graph_bytes = max_graph_bytes
+        self.max_graph_triples = max_graph_triples
 
     def load_bytes(self, key: str, limit: int = _CROP_LIMIT) -> bytes:
         content = self._read(key, limit)
@@ -72,7 +88,7 @@ class LocalGraphStore(LocalArtifactStore):
 
     def load_graph(self, owner_id: str, document_id: str) -> str | None:
         prefix = _document_prefix(owner_id, document_id)
-        content = self._read(f"{prefix}/graph.ttl", MAX_WORKER_GRAPH_BYTES)
+        content = self._read(f"{prefix}/graph.ttl", self.max_graph_bytes)
         if content is None:
             return None
         try:
@@ -85,13 +101,13 @@ class LocalGraphStore(LocalArtifactStore):
         if not isinstance(turtle_text, str):
             raise ValueError("document graph must be serialized Turtle text")
         encoded = turtle_text.encode("utf-8")
-        if not encoded or len(encoded) > MAX_WORKER_GRAPH_BYTES:
+        if not encoded or len(encoded) > self.max_graph_bytes:
             raise WorkerArtifactTooLarge("Stored graph exceeds the size limit")
         try:
             triples = sum(1 for _ in parse(input=encoded, format=RdfFormat.TURTLE))
         except Exception:
             raise WorkerArtifactError("Graph text is not valid Turtle") from None
-        if triples > MAX_WORKER_GRAPH_TRIPLES:
+        if triples > self.max_graph_triples:
             raise WorkerArtifactTooLarge("Stored graph exceeds the triple limit")
         self._write(f"{prefix}/graph.ttl", encoded)
 
