@@ -1,0 +1,190 @@
+"""Guarded SPARQL templates over the structural graph: fixed query text, bound values only.
+
+Every template declares the parameters it accepts and injects them as one ``VALUES`` row (the
+spike measured it ~50x faster than pyoxigraph ``substitutions`` on a property path). The query
+text is code, never a model. The caller chooses the visible graphs; no template names ``FROM``,
+``GRAPH``, ``SERVICE`` or ``LOAD``, and only ``SELECT`` bodies are accepted.
+
+Deferred until KAN-15 creates entities and evidence nodes: ``depicts_or_explains``,
+``co_occurring``, ``cross_doc_path`` and ``evidence_for``.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from itertools import islice
+
+from pyoxigraph import (
+    BlankNode,
+    DefaultGraph,
+    NamedNode,
+    QuerySolution,
+    QuerySolutions,
+    RdfFormat,
+    Store,
+)
+
+from . import ontology as kg
+
+MAX_ROWS = 1000
+_VALUES = "{values}"
+_FORBIDDEN = ("FROM", "GRAPH", "SERVICE", "LOAD")
+_IRI = re.compile(r"^https?://[^\s<>\"{}|^`\\]+$")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_INTEGER = re.compile(r"^-?(?:0|[1-9][0-9]*)$")
+_PREFIXES = re.compile(r"^\s*(?:PREFIX\s+[A-Za-z][\w-]*:\s*<[^<>]*>\s*)+", re.IGNORECASE)
+# A comment starts at the line start or after whitespace, so a '#' inside an IRI is kept.
+_COMMENT = re.compile(r"(?:^|(?<=\s))#[^\n]*", re.MULTILINE)
+
+
+class QueryError(ValueError):
+    """A template, parameter or query form the guard refuses."""
+
+
+@dataclass(frozen=True)
+class Template:
+    """A fixed SPARQL body plus the parameter names it accepts and their RDF term kinds."""
+
+    name: str
+    parameters: Mapping[str, str]
+    body: str
+    max_rows: int = MAX_ROWS
+
+    def __post_init__(self) -> None:
+        if set(self.parameters.values()) - {"iri", "literal", "integer"}:
+            raise QueryError(f"template {self.name} declares an unsupported parameter kind")
+        if _VALUES not in self.body:
+            raise QueryError(f"template {self.name} has no {_VALUES} placeholder")
+        text = _COMMENT.sub("", self.body).upper()
+        for keyword in _FORBIDDEN:
+            if re.search(rf"\b{keyword}\b", text):
+                raise QueryError(f"template {self.name} must not name {keyword}")
+        form = _PREFIXES.sub("", text).split(None, 1)
+        if not form or form[0].upper() != "SELECT":
+            raise QueryError(f"template {self.name} must be a read-only SELECT")
+
+    def render(self, values: Mapping[str, str | int]) -> str:
+        """Bind ``values`` as one VALUES row; reject unknown and missing parameters."""
+        unknown = sorted(set(values) - set(self.parameters))
+        if unknown:
+            raise QueryError(f"template {self.name} does not accept {', '.join(unknown)}")
+        missing = sorted(set(self.parameters) - set(values))
+        if missing:
+            raise QueryError(f"template {self.name} requires {', '.join(missing)}")
+        names = list(self.parameters)
+        terms = [_term(self.parameters[name], str(values[name])) for name in names]
+        row = f"VALUES ({' '.join('?' + name for name in names)}) {{ ({' '.join(terms)}) }}"
+        return self.body.replace(_VALUES, row)
+
+
+def _term(kind: str, value: str) -> str:
+    if kind == "iri":
+        if not _IRI.fullmatch(value):
+            raise QueryError("parameter is not a valid absolute IRI")
+        return f"<{value}>"
+    if kind == "integer":
+        if not _INTEGER.fullmatch(value):
+            raise QueryError("parameter is not an integer")
+        return value
+    if _CONTROL.search(value):
+        raise QueryError("parameter contains a control character")
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def run_query(
+    store: Store,
+    template: Template,
+    values: Mapping[str, str | int],
+    *,
+    graphs: Sequence[str] | None = None,
+    max_rows: int = MAX_ROWS,
+) -> list[QuerySolution]:
+    """Run one template read-only; ``graphs`` are the named graphs visible as the default graph."""
+    query = template.render(values)
+    visible: list[NamedNode | BlankNode | DefaultGraph] | None = None
+    if graphs is not None:
+        visible = [NamedNode(graph) for graph in graphs]
+    try:
+        result = store.query(query, default_graph=visible, named_graphs=[])
+    except Exception:
+        raise QueryError(f"template {template.name} could not be executed") from None
+    if not isinstance(result, QuerySolutions):
+        raise QueryError(f"template {template.name} did not return solutions")
+    return list(islice(result, min(max_rows, template.max_rows)))
+
+
+def load_document_graph(store: Store, graph_iri: str, turtle: str) -> int:
+    """Load one single-graph Turtle document into its own named graph; returns new triples."""
+    before = len(store)
+    store.load(input=turtle.encode("utf-8"), format=RdfFormat.TURTLE, to_graph=NamedNode(graph_iri))
+    return len(store) - before
+
+
+ASSETS_ON_PAGE = Template(
+    name="assets_on_page",
+    parameters={"doc": "iri", "page": "integer"},
+    body=f"""PREFIX kg: <{kg.KG}>
+SELECT DISTINCT ?node ?type ?readingOrder ?text ?chunkId WHERE {{
+  {_VALUES}
+  ?doc kg:contains ?pageNode .
+  ?pageNode kg:pageNumber ?page ;
+            kg:contains ?node .
+  ?node a ?type .
+  OPTIONAL {{ ?node kg:readingOrder ?readingOrder }}
+  OPTIONAL {{ ?node kg:text ?text }}
+  OPTIONAL {{ ?node kg:chunkId ?chunkId }}
+}}
+ORDER BY ?readingOrder ?node
+""",
+)
+
+TEXT_REFERRING_TO = Template(
+    name="text_referring_to",
+    parameters={"asset": "iri"},
+    body=f"""PREFIX kg: <{kg.KG}>
+SELECT DISTINCT ?block ?text ?chunkId WHERE {{
+  {_VALUES}
+  ?block (kg:refersToFigure|kg:refersToTable) ?asset .
+  ?block kg:text ?text .
+  OPTIONAL {{ ?block kg:chunkId ?chunkId }}
+}}
+ORDER BY ?block
+""",
+)
+
+SECTION_ITEMS = Template(
+    name="section_items",
+    parameters={"section": "iri"},
+    body=f"""PREFIX kg: <{kg.KG}>
+SELECT DISTINCT ?node ?type ?text ?chunkId WHERE {{
+  {_VALUES}
+  ?section kg:contains+ ?node .
+  ?node a ?type .
+  OPTIONAL {{ ?node kg:text ?text }}
+  OPTIONAL {{ ?node kg:chunkId ?chunkId }}
+}}
+ORDER BY ?node
+""",
+)
+
+SECTION_TRAIL = Template(
+    name="section_trail",
+    parameters={"asset": "iri"},
+    body=f"""PREFIX kg: <{kg.KG}>
+SELECT DISTINCT ?section ?title ?level WHERE {{
+  {_VALUES}
+  ?section kg:contains+ ?asset .
+  ?section a kg:Section ;
+           kg:title ?title ;
+           kg:level ?level .
+}}
+ORDER BY DESC(?level) ?section
+""",
+)
+
+TEMPLATES = {
+    template.name: template
+    for template in (ASSETS_ON_PAGE, TEXT_REFERRING_TO, SECTION_ITEMS, SECTION_TRAIL)
+}
