@@ -9,6 +9,7 @@ import ipaddress
 import math
 import re
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -17,8 +18,9 @@ from urllib.parse import unquote_to_bytes, urlsplit
 
 import httpx
 
-from ..config import MAX_WORKER_PAGES, MAX_WORKER_PDF_BYTES, Config, ConfigError
-from ..llm import LLMClient, OpenAICompatibleClient
+from ..config import MAX_WORKER_PAGES, MAX_WORKER_PDF_BYTES, Config, ConfigError, LLMConfig
+from ..llm import LLMClient, LLMResponse, OpenAICompatibleClient
+from ..retry import run as retry_run
 from ..tracker import Tracker, compute_cost, parse_usage, reported_cost
 from ..types import (
     DocumentAsset,
@@ -48,7 +50,12 @@ ParsedAssetParts = tuple[
     list[InventorySection],
     list[DocumentAsset],
     ImageData,
+    list[str],
 ]
+
+
+class DoclingCropError(RuntimeError):
+    """A figure crop cannot be produced. Its message is built here, so it is log-safe."""
 
 
 def _get(value: Any, key: str, default: Any = None) -> Any:
@@ -116,8 +123,9 @@ def _inventory_parser_identity(config: Config) -> str:
     return f"{parser_signature(config.parser)};inventory={INVENTORY_FORMAT_VERSION}"
 
 
-def _pdf_dimensions(path: Path, config: Config) -> list[tuple[float, float]]:
-    if path.stat().st_size > min(config.worker.max_pdf_bytes, MAX_WORKER_PDF_BYTES):
+def _pdf_dimensions(path: Path, max_pdf_bytes: int, max_pages: int) -> list[tuple[float, float]]:
+    """The caller supplies the bound: worker HTTP caps or an in-process benchmark limit."""
+    if path.stat().st_size > max_pdf_bytes:
         raise ValueError("PDF exceeds the configured file-size limit")
     with path.open("rb") as source:
         if source.read(5) != b"%PDF-":
@@ -130,7 +138,7 @@ def _pdf_dimensions(path: Path, config: Config) -> list[tuple[float, float]]:
         count = len(document)
         if count < 1:
             raise ValueError("PDF has no pages")
-        if count > min(config.worker.max_pages, MAX_WORKER_PAGES):
+        if count > max_pages:
             raise ValueError("PDF exceeds the configured page limit")
         dimensions = []
         for position in range(count):
@@ -472,7 +480,24 @@ def _docling_rows(item: Any, document: Any) -> list[list[str | int | float | Non
         return []
 
 
-def _docling_image(path: Path, page_number: int, box: InventoryBBox, document: Any) -> bytes:
+def _crop_box(box: InventoryBBox, page_number: int, width: float, height: float) -> InventoryBBox:
+    """Clamp a figure box to the page rectangle, as Docling itself does.
+
+    Slightly out-of-page boxes are normal in this corpus, so clamping keeps the crop instead of
+    losing the document; only a box with no area left inside the page is unusable.
+    """
+    x0, x1 = min(max(box.x0, 0.0), width), min(max(box.x1, 0.0), width)
+    y0, y1 = min(max(box.y0, 0.0), height), min(max(box.y1, 0.0), height)
+    if x0 >= x1 or y0 >= y1:
+        raise DoclingCropError(
+            f"Docling image crop box has no area inside page {page_number} "
+            f"(x0={box.x0:.1f}, y0={box.y0:.1f}, x1={box.x1:.1f}, y1={box.y1:.1f}; "
+            f"page={width:.1f}x{height:.1f} points)"
+        )
+    return InventoryBBox(x0=x0, y0=y0, x1=x1, y1=y1)
+
+
+def _docling_image(path: Path, page_number: int, box: InventoryBBox) -> bytes:
     import pypdfium2 as pdfium
 
     pdf = None
@@ -480,19 +505,27 @@ def _docling_image(path: Path, page_number: int, box: InventoryBBox, document: A
         pdf = pdfium.PdfDocument(str(path))
         page = pdf[page_number - 1]
         width, height = float(page.get_width()), float(page.get_height())
-        if box.x0 < 0 or box.y0 < 0 or box.x1 > width or box.y1 > height:
-            raise RuntimeError("Docling image crop is outside the page")
-        bitmap = page.render(scale=2, crop=(box.x0, height - box.y1, width - box.x1, box.y0))
+        crop = _crop_box(box, page_number, width, height)
+        bitmap = page.render(scale=2, crop=(crop.x0, height - crop.y1, width - crop.x1, crop.y0))
         image = bitmap.to_pil()
         output = io.BytesIO()
         image.save(output, format="PNG")
         page.close()
         return output.getvalue()
+    except DoclingCropError:
+        raise
     except Exception:
-        raise RuntimeError("Docling image crop could not be created") from None
+        # The generic message is for a genuine renderer failure; a box problem keeps its reason.
+        raise DoclingCropError("Docling image crop could not be created") from None
     finally:
         if pdf is not None:
             pdf.close()
+
+
+def _crop_skip_reason(page_number: int, error: Exception) -> str:
+    """One sanitized line for the run log: a page number and a cause, never a path."""
+    detail = str(error) if isinstance(error, DoclingCropError) else type(error).__name__
+    return f"page {page_number}: {detail}"
 
 
 def _parse_docling(
@@ -510,6 +543,7 @@ def _parse_docling(
     sections: list[InventorySection] = []
     assets: list[DocumentAsset] = []
     images: dict[str, tuple[bytes, str]] = {}
+    skipped: list[str] = []
 
     for item, _level in document.iterate_items():
         provenance = _get(item, "prov", []) or []
@@ -536,6 +570,11 @@ def _parse_docling(
         if label == "table":
             markdown = _text(item.export_to_markdown(doc=document))
             rows = _docling_rows(item, document)
+            if not rows and not markdown.strip():
+                markdown = text
+            if not rows and not markdown.strip():
+                # The schema forbids contentless table assets; inventing content would be worse.
+                continue
             assets.append(
                 DocumentAsset(
                     asset_id=f"asset-{len(assets) + 1:04d}",
@@ -550,17 +589,26 @@ def _parse_docling(
         elif label in {"picture", "chart", "figure", "diagram"}:
             if box is None:
                 raise RuntimeError("Docling visual asset has no bounding box")
-            asset_id = f"asset-{len(assets) + 1:04d}"
             caption = _text(_get(item, "caption")) or None
-            image = _get(item, "get_image")
-            original = image(document) if callable(image) else None
-            save_image = getattr(original, "save", None)
-            if not callable(save_image):
-                content = _docling_image(path, page_number, box, document)
-            else:
-                output = io.BytesIO()
-                save_image(output, format="PNG")
-                content = output.getvalue()
+            try:
+                # The recorded bounds and the crop are the same clamped rectangle, so a citation
+                # highlight never points outside the page.
+                box = _crop_box(box, page_number, page_width, page_height)
+                image = _get(item, "get_image")
+                original = image(document) if callable(image) else None
+                save_image = getattr(original, "save", None)
+                if callable(save_image):
+                    output = io.BytesIO()
+                    save_image(output, format="PNG")
+                    content = output.getvalue()
+                else:
+                    content = _docling_image(path, page_number, box)
+            except Exception as error:
+                # One unreadable figure must not cost the whole multi-hour run: no crop and no
+                # caption is invented, the asset is left out, and the skip is counted and named.
+                skipped.append(_crop_skip_reason(page_number, error))
+                continue
+            asset_id = f"asset-{len(assets) + 1:04d}"
             asset = DocumentAsset(
                 asset_id=asset_id,
                 type=_caption_kind(label, caption),
@@ -595,7 +643,64 @@ def _parse_docling(
         )
         for page_number in range(1, len(dimensions) + 1)
     ]
-    return pages, sections, assets, images
+    return pages, sections, assets, images, skipped
+
+
+# Finish reasons that mean the output budget ran out, not that the figure was unreadable.
+_TRUNCATED_FINISH = {"length", "max_tokens"}
+_SAFE_FINISH = re.compile(r"[a-z0-9_]{1,24}")
+
+
+def _caption_client_config(config: Config) -> LLMConfig:
+    """Captions share the answer model, but take their own thinking setting and output budget."""
+    caption = config.asset_caption
+    return replace(
+        config.llm,
+        extra_body=caption.extra_body,
+        max_output_tokens=caption.max_output_tokens or config.llm.max_output_tokens,
+        temperature=config.llm.temperature if caption.temperature is None else caption.temperature,
+        timeout_s=config.llm.timeout_s if caption.timeout_s is None else caption.timeout_s,
+    )
+
+
+def _finish_reason(response: LLMResponse) -> str:
+    finish = response.finish_reason.lower() if isinstance(response.finish_reason, str) else ""
+    return finish if _SAFE_FINISH.fullmatch(finish) else "unknown"
+
+
+def _truncated_empty_caption(response: LLMResponse) -> bool:
+    """The one rule for a skippable caption: the output budget ran out and no text came back."""
+    return _finish_reason(response) in _TRUNCATED_FINISH and not response.text.strip()
+
+
+def _empty_caption_message(response: LLMResponse) -> str:
+    """Name only sanitized provider facts, so no caption text or image bytes reach the log."""
+    reasoning = parse_usage(response.usage).reasoning_tokens
+    tokens = "unknown" if reasoning is None else reasoning
+    detail = (
+        f"finish_reason={_finish_reason(response)}, reasoning_tokens={tokens}, "
+        f"content_chars={len(response.text)}"
+    )
+    if _truncated_empty_caption(response):
+        return f"Caption provider returned an empty caption, output truncated ({detail})"
+    return f"Caption provider returned an empty caption ({detail})"
+
+
+def _caption_response(caption_llm: LLMClient, messages: list[dict[str, Any]]) -> LLMResponse:
+    """Bound a stalled caption: every attempt is its own tracked call with its own usage.
+
+    The shared policy waits a jittered 1-2 s before the second attempt, 4-8 s before the third and
+    8-16 s before the fourth, so a pool-wide outage is not re-hit in lockstep. A caption that
+    succeeds first time never waits, and a non-retryable provider error is never delayed.
+    """
+    return retry_run(
+        lambda attempt: caption_llm.complete(messages, purpose="asset_caption", attempt=attempt)
+    )
+
+
+def _caption_skip_reason(asset: DocumentAsset, message: str) -> str:
+    """One sanitized line for the run log: which figure, on which page, and why."""
+    return f"{asset.asset_id} page {asset.page_number}: {message}"
 
 
 def _caption_inventory(
@@ -604,28 +709,38 @@ def _caption_inventory(
     config: Config,
     tracker: Tracker,
     llm: LLMClient | None,
-) -> tuple[list[DocumentAsset], float | None, float | None]:
+    *,
+    skip_truncated: bool = False,
+) -> tuple[list[DocumentAsset], float | None, float | None, list[str]]:
+    """Caption every visual asset; return the assets, both cost totals and the caption skips.
+
+    ``skip_truncated`` lets one figure whose reply spent the whole output budget on reasoning
+    and returned no text be left uncaptioned instead of aborting preparation. It is off by
+    default, so the private worker still fails closed; only the evaluation adapter enables it.
+    Every other caption failure - a provider error, a bad request, a reply that parsed badly -
+    still raises exactly as before.
+    """
     targets = [asset for asset in assets if asset.type != "table"]
     if not targets:
-        return assets, 0.0, 0.0
-    caption_llm = llm or OpenAICompatibleClient(
-        replace(config.llm, extra_body=config.asset_caption.extra_body), tracker
-    )
-    costs: list[float | None] = []
-    reported: list[float | None] = []
-    updated: dict[str, DocumentAsset] = {}
+        return assets, 0.0, 0.0, []
+    caption_llm = llm or OpenAICompatibleClient(_caption_client_config(config), tracker)
     prompt = (
         "Describe only what is visible in this document figure. Preserve exact labels, numbers, "
         "units, legend entries, axes, and relationships; do not infer missing values. If any text "
         "is unreadable, say so. Keep the caption concise."
     )
-    for asset in targets:
+
+    def caption_one(
+        asset: DocumentAsset,
+    ) -> tuple[DocumentAsset, float | None, float | None, str | None]:
+        """One caption, retry included: identical whether it runs alone or in the pool."""
         try:
             content, content_type = images[asset.asset_id]
         except KeyError:
             raise RuntimeError("Visual asset image bytes are unavailable") from None
         encoded = base64.b64encode(content).decode("ascii")
-        response = caption_llm.complete(
+        response = _caption_response(
+            caption_llm,
             [
                 {
                     "role": "user",
@@ -638,14 +753,40 @@ def _caption_inventory(
                     ],
                 }
             ],
-            purpose="asset_caption",
         )
         caption = response.text.strip()
+        cost = compute_cost(config.llm.pricing, parse_usage(response.usage))
+        reported = reported_cost(response.usage)
         if not caption:
-            raise RuntimeError("Caption provider returned an empty caption")
-        updated[asset.asset_id] = asset.model_copy(update={"caption": caption})
-        costs.append(compute_cost(config.llm.pricing, parse_usage(response.usage)))
-        reported.append(reported_cost(response.usage))
+            message = _empty_caption_message(response)
+            # A truncated empty reply still fails closed unless the caller opted in; the asset is
+            # real and costs the same either way, so a skip keeps its price and names the figure.
+            # The caption is cleared, never left stale: a skipped caption means no caption.
+            if not (skip_truncated and _truncated_empty_caption(response)):
+                raise RuntimeError(message)
+            return (
+                asset.model_copy(update={"caption": None}),
+                cost,
+                reported,
+                _caption_skip_reason(asset, message),
+            )
+        return asset.model_copy(update={"caption": caption}), cost, reported, None
+
+    concurrency = config.asset_caption.concurrency
+    if concurrency > 1:
+        # ``map`` yields in input order, so neither the inventory nor the cost totals depend on
+        # which caption finishes first. A failed caption still raises, so preparation still fails;
+        # shortcut: the captions already in flight when one fails still finish, upgrade to
+        # submit/cancel if a failing preparation's wasted calls ever matter.
+        with ThreadPoolExecutor(max_workers=concurrency) as pool:
+            results = list(pool.map(caption_one, targets))
+    else:
+        results = [caption_one(asset) for asset in targets]
+    # A skipped caption keeps its asset, which stays in the inventory without a caption.
+    updated = {asset.asset_id: asset for asset, _, _, _ in results}
+    costs = [cost for _, cost, _, _ in results]
+    reported = [cost for _, _, cost, _ in results]
+    skipped = [skip for _, _, _, skip in results if skip is not None]
     return (
         [updated.get(asset.asset_id, asset) for asset in assets],
         sum(cost for cost in costs if cost is not None)
@@ -654,6 +795,7 @@ def _caption_inventory(
         sum(cost for cost in reported if cost is not None)
         if all(cost is not None for cost in reported)
         else None,
+        skipped,
     )
 
 
@@ -668,12 +810,29 @@ def process_document(
     llamaparse_client: Any | None = None,
     converter: Any | None = None,
     image_fetcher: ImageFetcher | None = None,
+    enforce_worker_limits: bool = True,
+    skip_truncated_captions: bool = False,
 ) -> DocumentInventory:
-    """Parse, caption, cache and return the shared document inventory."""
+    """Parse, caption, cache and return the shared document inventory.
+
+    ``enforce_worker_limits=False`` is for in-process runs that are not HTTP uploads (the
+    evaluation benchmark): the configured ``[worker]`` bound still applies, but it may exceed
+    the private worker's own hard caps.
+
+    ``skip_truncated_captions=True`` leaves one figure uncaptioned when its caption reply spent
+    the whole output budget on reasoning and returned no text, and counts it as a skipped
+    caption instead of aborting the document. It defaults to off, so the private worker still
+    fails closed; only the evaluation adapter opts in, and no caption setting changes.
+    """
     path = Path(pdf_path)
     if not path.is_file():
         raise FileNotFoundError(path)
-    dimensions = _pdf_dimensions(path, config)
+    max_pdf_bytes = config.worker.max_pdf_bytes
+    max_pages = config.worker.max_pages
+    if enforce_worker_limits:
+        max_pdf_bytes = min(max_pdf_bytes, MAX_WORKER_PDF_BYTES)
+        max_pages = min(max_pages, MAX_WORKER_PAGES)
+    dimensions = _pdf_dimensions(path, max_pdf_bytes, max_pages)
     sha256 = pdf_sha256(path)
     parser_identity = _inventory_parser_identity(config)
     active_store = store or S3AssetStore.from_config(config.asset_storage)
@@ -707,14 +866,20 @@ def process_document(
                 cost if isinstance(cost, int | float) and not isinstance(cost, bool) else None
             )
         elif config.parser.provider == "docling":
-            pages, sections, assets, images = _parse_docling(
+            pages, sections, assets, images, skipped_crops = _parse_docling(
                 path, config, dimensions, converter=converter
             )
+            meta.update(skipped_crop_count=len(skipped_crops), skipped_crops=skipped_crops)
         else:
             raise ConfigError(f"Unsupported parser provider: {config.parser.provider}")
 
-        captions, caption_cost, reported_caption_cost = _caption_inventory(
-            assets, images, config, tracker, llm
+        captions, caption_cost, reported_caption_cost, skipped_captions = _caption_inventory(
+            assets,
+            images,
+            config,
+            tracker,
+            llm,
+            skip_truncated=skip_truncated_captions,
         )
         inventory = DocumentInventory(
             doc_id=sha256[:12],
@@ -731,6 +896,8 @@ def process_document(
         meta.update(
             asset_count=len(stored.assets),
             caption_count=sum(asset.caption is not None for asset in stored.assets),
+            skipped_caption_count=len(skipped_captions),
+            skipped_captions=skipped_captions,
             pages=stored.num_pages,
             caption_cost_usd=caption_cost,
             caption_reported_cost=reported_caption_cost,

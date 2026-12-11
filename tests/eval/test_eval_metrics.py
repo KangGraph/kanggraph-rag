@@ -52,6 +52,37 @@ def test_cost_handles_cache_and_reasoning_without_double_counting():
     assert usage_cost(usage, pricing) == 0.003
 
 
+def test_cost_falls_back_to_the_requested_model_when_the_router_renames_it():
+    usage = Usage(
+        call_id="renamed",
+        stage="extraction",
+        provider="evaluation-extractor",
+        model="cb/deepseek-v4.1-flash",
+        model_requested="deepseek-ai/deepseek-v4.1-flash",
+        input_tokens=1000,
+        output_tokens=400,
+    )
+    pricing = {
+        "evaluation-extractor/deepseek-ai/deepseek-v4.1-flash": {
+            "as_of": "2026-12-10",
+            "input_per_million": 0.0126,
+            "output_per_million": 0.0378,
+        }
+    }
+    # The reported alias is unknown, so the requested id prices the call.
+    assert usage_cost(usage, pricing) == pytest.approx((1000 * 0.0126 + 400 * 0.0378) / 1e6)
+    # A reported id that is itself priced wins over the requested id.
+    reported = {
+        **pricing,
+        "evaluation-extractor/cb/deepseek-v4.1-flash": {
+            "as_of": "2026-12-10",
+            "input_per_million": 1.0,
+            "output_per_million": 1.0,
+        },
+    }
+    assert usage_cost(usage, reported) == pytest.approx((1000 + 400) / 1e6)
+
+
 def test_retry_costs_sum_but_duplicate_events_do_not():
     def event(call_id, cost):
         return {

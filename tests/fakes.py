@@ -1,12 +1,16 @@
 """Fakes shared by the tests: no network, no model downloads."""
 
+import hashlib
 import re
 import zlib
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import numpy as np
 
 from kanggraph_rag.llm import LLMResponse
+from kanggraph_rag.types import DocumentInventory, InventoryPage
+from kanggraph_rag.worker_storage import WorkerChunk, WorkerDocument
 
 PAGE_W, PAGE_H = 612.0, 792.0
 
@@ -77,6 +81,46 @@ class FakeLLM:
     def __init__(self, text="ok", model_id="fake/model-1"):
         self.text, self.model_id, self.calls = text, model_id, []
 
-    def complete(self, messages, *, purpose, question_id=None):
+    def complete(self, messages, *, purpose, question_id=None, attempt=1):
         self.calls.append({"messages": messages, "purpose": purpose, "question_id": question_id})
         return LLMResponse(text=self.text, model_id=self.model_id, usage={})
+
+
+class WideEmbedder:
+    """One flat vector per text: few chunks and many bytes, so a size cap is easy to cross."""
+
+    model_name = "fake-embedder"
+
+    def __init__(self, dim=4096):
+        self.dim, self.calls = dim, 0
+
+    def embed(self, texts):
+        self.calls += 1
+        return np.ones((len(texts), self.dim), dtype=np.float32)
+
+
+def wide_vector_document(owner_id, parser_identity, count=240, dim=4096):
+    """A worker document whose vector artifact serializes past the worker's 8 MiB cap."""
+    digest = hashlib.sha256(f"wide-vector-{count}-{dim}".encode()).hexdigest()
+    expires_at = datetime.now(UTC) + timedelta(hours=1)
+    inventory = DocumentInventory(
+        doc_id=digest[:12],
+        sha256=digest,
+        filename="synthetic-wide.pdf",
+        num_pages=1,
+        parser_identity=parser_identity,
+        expires_at=expires_at,
+        pages=[InventoryPage(page_number=1, markdown="wide")],
+    )
+    document = WorkerDocument(
+        owner_id=owner_id,
+        document_id=digest,
+        num_pages=1,
+        chunks=tuple(
+            WorkerChunk(id=f"{digest[:12]}-p1-{index}", page=1, kind="text", text="wide")
+            for index in range(count)
+        ),
+        expires_at=expires_at,
+        inventory=inventory,
+    )
+    return document, WideEmbedder(dim)

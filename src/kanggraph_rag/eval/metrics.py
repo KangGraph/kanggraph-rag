@@ -46,6 +46,10 @@ def usage_cost(usage: Usage, pricing):
     if usage.model is None:
         return None
     rate = pricing.get(f"{usage.provider}/{usage.model}")
+    if not rate and usage.model_requested:
+        # This router reports the same requested model under several upstream aliases, so a
+        # reported id can miss; fall back to the requested id the run actually asked for.
+        rate = pricing.get(f"{usage.provider}/{usage.model_requested}")
     if (
         not rate
         or not rate.get("as_of")

@@ -3,6 +3,9 @@
 The eval harness reads these files for cost, latency and token counts, so every
 line carries ``run_id`` and an optional ``question_id``. Fields a provider does not report
 are logged as ``null``, never guessed.
+
+Thread-safe: every event goes through :meth:`Tracker.log`, which serialises the write behind a lock,
+so threads calling it concurrently (a caption pool) never interleave or corrupt a line.
 """
 
 from __future__ import annotations
@@ -160,6 +163,7 @@ class Tracker:
         model_id: str | None,
         usage_raw: dict[str, Any] | None,
         latency_s: float,
+        attempt: int = 1,
         status: str = "ok",
         error: str | None = None,
     ) -> dict[str, Any]:
@@ -182,6 +186,7 @@ class Tracker:
         return self.log(
             "embedding_call",
             provider=provider,
+            attempt=attempt,
             status=status,
             error=error,
             model_requested=model_requested,
@@ -204,6 +209,7 @@ class Tracker:
         latency_s: float,
         question_id: str | None = None,
         reasoning_chars: int = 0,
+        attempt: int = 1,
         status: str = "ok",
         error: str | None = None,
     ) -> dict[str, Any]:
@@ -212,6 +218,7 @@ class Tracker:
             "llm_call",
             purpose=purpose,
             question_id=question_id,
+            attempt=attempt,
             status=status,
             error=error,
             model_requested=model_requested,

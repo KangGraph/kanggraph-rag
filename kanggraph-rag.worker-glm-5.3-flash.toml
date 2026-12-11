@@ -17,6 +17,19 @@ version = "fastembed-0.9.1"
 batch_size = 32
 max_seq_length = 128
 
+# Configuration B (strategy "vector") reads this hosted stanza only. The KG route and the
+# legacy pipeline keep the FastEmbed [embedding] above and never load this provider.
+# The adapter also needs CLOUDFLARE_ACCOUNT_ID from the environment; no credential goes here.
+[vector_embedding]
+provider = "cloudflare"
+model = "@cf/google/embeddinggemma-2"
+api_key_env = "CLOUDFLARE_API_TOKEN"
+batch_size = 8
+
+# USD per 1M input tokens from the model page; usage the provider omits is logged as null.
+[vector_embedding.pricing]
+input = 0.0017
+
 [retrieval]
 backend = "llamaindex"
 top_k = 5

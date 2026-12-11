@@ -1,0 +1,114 @@
+# Configuration B evaluation profile: shared multimodal inventory + native Cloudflare vectors.
+# The answer profile mirrors the private worker profile
+# (kanggraph-rag.worker-glm-5.3-flash.toml) so Configs B and C share one measured model,
+# temperature and answer budget. Captions share the model and prompt but take their own thinking
+# depth and output budget (see [asset_caption]). The parser stays the local evaluation one.
+# Paths are relative to eval/. Do not put API keys here.
+
+[llm]
+base_url = "https://kiyararouter.web.id/v1"
+model = "z-ai/glm-5.3-flash"
+api_key_env = "AI_API_KEY"   # name of the environment variable that holds the key
+# Benchmark answers sample deterministically so accuracy is reproducible between runs, the
+# same way captions are. The deployed worker keeps its own sampling settings.
+temperature = 0.0
+max_output_tokens = 2048
+timeout_s = 120.0
+extra_body = { thinking = { type = "enabled", clear_thinking = false } }
+
+# USD per 1M tokens, from the router's published rates. The evaluation profile keys off the
+# provider-reported model, with a documented fallback to the requested id because this router
+# remaps the same model onto several upstream names (zai/, cb/, mv/ prefixes seen live).
+[llm.pricing]
+input = 0.01
+output = 0.125
+cached_input = 0.002
+
+[embedding]
+# Legacy profile. Configuration B fails closed instead of loading it: there is no local fallback.
+model = "BAAI/bge-m3"
+device = "cpu"
+batch_size = 8
+max_seq_length = 1024
+
+# Configuration B reads only this hosted stanza. Add CLOUDFLARE_ACCOUNT_ID and the token named
+# by api_key_env to the process environment (or a gitignored .env); no credential goes in a file.
+[vector_embedding]
+provider = "cloudflare"
+model = "@cf/google/embeddinggemma-2"
+api_key_env = "CLOUDFLARE_API_TOKEN"
+batch_size = 8
+
+# USD per 1M input tokens from the model page, the same documented rate as the private worker.
+# Usage the provider omits stays null and keeps the cost report incomplete rather than zero.
+[vector_embedding.pricing]
+input = 0.0017
+
+[retrieval]
+backend = "numpy"
+top_k = 5
+# Shared Configuration B formatted-excerpt budget (characters, not tokens). The worker and this
+# adapter pass the same bound into ask(); whole excerpts are admitted in rank order.
+context_max_chars = 12000
+
+[chunking]
+max_chars = 1200
+
+[parser]
+# Local Docling extractor: PDFs do not leave the machine. Figure crops still go to the answer
+# model for captions, so that model must be approved for image input (see docs/config-b-smoke.md).
+provider = "docling"
+ocr = false
+
+# Captions share the answer model and prompt, but GLM-5.3-Flash cannot disable reasoning: this
+# gateway leaves reasoning on at the model's max depth and silently ignores
+# thinking = { type = "disabled" }, so reasoning filled the 2048 answer cap and captions came back
+# empty. Captions take the documented lowest depth and their own budget, which fits reasoning plus
+# the caption. Measured: reasoning_tokens 1437 and finish_reason=stop in a 4096-token call, but one
+# heavy real crop filled 4096 entirely with reasoning and returned no text, so the budget is 8192.
+# The cap is a ceiling, not a charge: only generated tokens are billed.
+# temperature 0 makes the caption text, and therefore the indexed text, reproducible between runs:
+# the benchmark needs identical preparation for identical settings, while the deployed worker keeps
+# its own sampling settings. B and C must share this caption setting. A stalled caption is retried
+# at most three times (four attempts in total), and only for a transient provider failure: a timeout,
+# a dropped connection, a 5xx, or a 429. A 5xx means the provider was momentarily unable to serve and
+# a 429 means it asked for a slower pace, so either can clear on its own; every other 4xx (bad
+# parameters, an auth failure, an unknown model) is the request's own fault and fails immediately
+# without a retry, because trying again would only repeat it. Retrying again is not the fix, retrying
+# later is: run 06's outage hit 11 concurrent captions inside one second, run 07 lost five captions
+# to 5xx responses inside one second, and run 09 failed 8 of 56 attempts (~14%) and exhausted the
+# old three-attempt ceiling once. At 14% per attempt a three-attempt ceiling leaves ~0.27% per
+# caption, about 1.6 expected fatal stalls over a run's ~600 captions; the fourth attempt takes that
+# to ~0.23 and a fifth to ~0.03, so four removes almost all of the risk for one extra window. The
+# pool therefore waits a jittered 1-2 s before the second attempt, 4-8 s before the third and 8-16 s
+# before the fourth. The jitter stops concurrent captions from retrying in lockstep and re-creating
+# the burst, every bound sits far below the 180 s caption timeout, and a caption that succeeds first
+# time waits for nothing. The journal records the failing class with its numeric status on every
+# attempt (for example `InternalServerError:503`), so a retry names its trigger. The native Workers
+# AI embedding request shares this ceiling and these windows, so all three paid call paths agree.
+#
+# Caption concurrency is opt-in and stays out of the preparation identity: it cannot change
+# prepared content, only how long preparation takes. A caption is network-bound; serial captioning
+# made the 20-question gate hours long. A measured ceiling probe on this router put the knee at 4
+# (about 27 captions/min at p50 7.9 s), with 8 tolerated but slower per call (p50 16.8 s) and no
+# provider rate limiting at either level. A fan-out the router rejects surfaces as a provider
+# status error and fails preparation rather than silently dropping a caption. Any value used for
+# an experiment must be recorded in the run comparison settings metadata (`caption_settings`), and
+# the same concurrency must be used for B and C.
+[asset_caption]
+extra_body = { reasoning_effort = "low" }
+max_output_tokens = 8192
+concurrency = 4
+temperature = 0.0
+# Bounds a dead caption call while clearing the observed caption p95 (about 34 s) by a wide margin.
+timeout_s = 180.0
+
+[paths]
+cache_dir = ".cache"
+runs_dir = "runs"
+
+# An in-process benchmark is not an HTTP upload, so this bound is deliberately above the private
+# worker's 5 MiB / 10 pages. Exceeding it fails closed; the PDF is never truncated.
+[worker]
+max_pdf_bytes = 134217728   # 128 MiB
+max_pages = 500

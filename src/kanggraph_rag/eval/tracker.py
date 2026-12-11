@@ -2,6 +2,7 @@
 
 import json
 import os
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -12,6 +13,9 @@ class Tracker:
     def __init__(self, path: Path):
         self.path = path
         self.events = []
+        # Appends arrive from a caption pool's threads: one lock keeps ``seq`` unique and each
+        # line whole, so a resumed journal still validates and no line is interleaved.
+        self._lock = threading.Lock()
 
     def __enter__(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -64,20 +68,21 @@ class Tracker:
                 os.fsync(self.stream.fileno())
 
     def append(self, event, sample_id=None, **data):
-        row = {
-            "seq": len(self.events),
-            "time": datetime.now(UTC).isoformat(),
-            "event": event,
-            "sample_id": sample_id,
-            "data": data,
-        }
-        encoded = (canonical(row) + "\n").encode()
-        self.stream.seek(0, 2)
-        self.stream.write(encoded)
-        self.stream.flush()
-        os.fsync(self.stream.fileno())
-        self.events.append(row)
-        return row
+        with self._lock:
+            row = {
+                "seq": len(self.events),
+                "time": datetime.now(UTC).isoformat(),
+                "event": event,
+                "sample_id": sample_id,
+                "data": data,
+            }
+            encoded = (canonical(row) + "\n").encode()
+            self.stream.seek(0, 2)
+            self.stream.write(encoded)
+            self.stream.flush()
+            os.fsync(self.stream.fileno())
+            self.events.append(row)
+            return row
 
     def last(self, event, sample_id=None):
         return next(

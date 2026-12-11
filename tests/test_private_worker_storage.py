@@ -1,3 +1,4 @@
+import hashlib
 import json
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
@@ -5,6 +6,7 @@ from io import BytesIO
 import pytest
 from botocore.exceptions import ClientError
 
+from kanggraph_rag.config import MAX_WORKER_INDEX_BYTES
 from kanggraph_rag.types import DocumentAsset, DocumentInventory, InventoryPage, InventoryTextBlock
 from kanggraph_rag.worker_storage import (
     MAX_WORKER_GRAPH_BYTES,
@@ -196,3 +198,20 @@ def test_optional_graph_read_is_bounded_and_parse_errors_are_safe():
     client.objects[graph_key]["body"] = b"x" * (MAX_WORKER_GRAPH_BYTES + 1)
     with pytest.raises(WorkerArtifactTooLarge, match="size limit"):
         store.load_graph(OWNER, digest)
+
+
+def test_worker_vector_artifacts_are_owner_scoped_and_bounded():
+    client = MemoryS3()
+    store = S3WorkerStore("private-test-bucket", client)
+    digest = hashlib.sha256(b"synthetic vectors").hexdigest()
+    store.save_vectors(OWNER, digest, '{"schema_version":1}')
+    key = ("private-test-bucket", f"docs/{OWNER}/{digest}/vectors.json")
+    assert key in client.objects
+    assert store.load_vectors(OWNER, digest) == '{"schema_version":1}'
+    assert store.load_vectors("other-owner", digest) is None
+    assert store.load_vectors(OWNER, hashlib.sha256(b"other vectors").hexdigest()) is None
+    with pytest.raises(WorkerArtifactTooLarge, match="size limit"):
+        store.save_vectors(OWNER, digest, "x" * (MAX_WORKER_INDEX_BYTES + 1))
+    client.objects[key]["body"] = b"\xff"
+    with pytest.raises(WorkerArtifactError, match="vectors"):
+        store.load_vectors(OWNER, digest)

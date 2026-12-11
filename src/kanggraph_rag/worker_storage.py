@@ -135,6 +135,10 @@ class WorkerObjectStore(AssetObjectStore, Protocol):
 
     def load_graph(self, owner_id: str, document_id: str) -> Any | None: ...
 
+    def load_vectors(self, owner_id: str, document_id: str) -> str | None: ...
+
+    def save_vectors(self, owner_id: str, document_id: str, artifact: str) -> None: ...
+
 
 def _safe_document_identity(owner_id: str, document_id: str) -> bool:
     try:
@@ -348,6 +352,35 @@ class S3WorkerStore(S3AssetStore):
             raise
         except Exception:
             raise WorkerArtifactError("Stored graph is invalid") from None
+
+    def load_vectors(self, owner_id: str, document_id: str) -> str | None:
+        prefix = _document_prefix(owner_id, document_id)
+        content = self._read_bytes(
+            f"{prefix}/vectors.json", MAX_WORKER_INDEX_BYTES, missing_ok=True
+        )
+        if content is None:
+            return None
+        try:
+            return content.decode("utf-8")
+        except UnicodeDecodeError:
+            raise WorkerArtifactError("Stored document vectors are invalid") from None
+
+    def save_vectors(self, owner_id: str, document_id: str, artifact: str) -> None:
+        prefix = _document_prefix(owner_id, document_id)
+        if not isinstance(artifact, str):
+            raise ValueError("document vectors must be serialized text")
+        encoded = artifact.encode("utf-8")
+        if not encoded or len(encoded) > MAX_WORKER_INDEX_BYTES:
+            raise WorkerArtifactTooLarge("Stored document vectors exceed the size limit")
+        try:
+            self._client.put_object(
+                Bucket=self._bucket,
+                Key=f"{prefix}/vectors.json",
+                Body=encoded,
+                ContentType="application/json",
+            )
+        except (ClientError, BotoCoreError):
+            raise AssetStorageError("Document vectors could not be stored") from None
 
     def _head(self, key: str) -> dict[str, Any]:
         try:

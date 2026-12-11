@@ -118,7 +118,12 @@ def run(config, root: Path, run_id=None, resume=None, _checkpoint=lambda stage: 
         )
         try:
             if hasattr(pipeline, "bind_tracker"):
-                pipeline.bind_tracker(tracker, run_id=identity, strategy=config.strategy)
+                pipeline.bind_tracker(
+                    tracker,
+                    run_id=identity,
+                    strategy=config.strategy,
+                    manifest_hash=manifest["manifest_hash"],
+                )
             selected = dataset.samples[: config.run.max_questions]
             selected_ids = {doc_id for sample in selected for doc_id in sample.document_ids}
             documents = [d for d in dataset.documents if d.document_id in selected_ids]

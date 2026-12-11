@@ -25,6 +25,7 @@ def make_sdk():
         message_extra=None,
         choices=True,
         error=None,
+        finish_reason="stop",
     ):
         calls = []
 
@@ -36,7 +37,9 @@ def make_sdk():
             return SimpleNamespace(
                 model=model,
                 usage=_Usage(usage) if usage is not None else None,
-                choices=[SimpleNamespace(message=message)] if choices else [],
+                choices=[SimpleNamespace(message=message, finish_reason=finish_reason)]
+                if choices
+                else [],
             )
 
         sdk = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))

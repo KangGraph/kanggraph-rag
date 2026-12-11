@@ -123,7 +123,10 @@ class Usage(Record):
     @model_validator(mode="after")
     def token_totals(self):
         if self.input_tokens is not None and (self.cached_input_tokens or 0) > self.input_tokens:
-            raise ValueError("cached input exceeds input tokens")
+            # One router reported more cached tokens than input tokens in run 08, and raising here
+            # failed the whole question. The cached count is a subset of the input, so clamp it and
+            # leave the reported value visible in the raw usage fields instead of losing the call.
+            self.cached_input_tokens = self.input_tokens
         if self.output_tokens is not None and (self.reasoning_tokens or 0) > self.output_tokens:
             raise ValueError("reasoning tokens exceed output tokens")
         return self
