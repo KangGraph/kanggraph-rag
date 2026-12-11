@@ -28,8 +28,8 @@ from .worker_retrieval import WorkerAnswer, WorkerCitation
 from .worker_storage import (
     WorkerArtifactError,
     WorkerArtifactTooLarge,
-    WorkerChunk,
     WorkerDocument,
+    evidence_chunks,
 )
 
 _VECTOR_SCHEMA_VERSION = 1
@@ -260,7 +260,7 @@ def load_document_vectors(
                 raise WorkerVectorError("Stored document vectors are missing")
             vectors = decode_vector_artifact(value, document, config, max_bytes)
             if document.chunks:
-                chunks.extend(_evidence_chunk(document, chunk) for chunk in document.chunks)
+                chunks.extend(evidence_chunks(document))
                 matrices.append(vectors)
         meta["chunks"] = len(chunks)
         meta["dimension"] = matrices[0].shape[1] if matrices else 0
@@ -301,16 +301,6 @@ def worker_answer(result: AskResult, documents: Sequence[WorkerDocument]) -> Wor
             )
         )
     return WorkerAnswer(answer=result.answer, citations=citations)
-
-
-def _evidence_chunk(document: WorkerDocument, chunk: WorkerChunk) -> Chunk:
-    return Chunk(
-        id=chunk.id,
-        doc_id=document.document_id[:12],
-        page=chunk.page,
-        kind=chunk.kind,
-        text=chunk.text,
-    )
 
 
 def _unit_rows(matrix: np.ndarray, count: int) -> np.ndarray:

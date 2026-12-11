@@ -10,7 +10,7 @@ from kanggraph_rag.config import Config, EmbeddingConfig, PathsConfig, Retrieval
 from kanggraph_rag.llm import LLMRequestError, LLMResponse
 from kanggraph_rag.pipeline import ask, index_pdf
 from kanggraph_rag.tracker import Tracker
-from kanggraph_rag.types import NOT_ANSWERABLE
+from kanggraph_rag.types import NOT_ANSWERABLE, RetrievedChunk
 
 
 @pytest.fixture
@@ -192,3 +192,40 @@ def test_the_answer_retry_stops_at_four_attempts_and_keeps_the_message(
 
     assert llm.attempts == [1, 2, 3, 4]
     assert retry_hooks == [1.5, 6.0, 12.0]
+
+
+def test_a_crop_for_an_excerpt_the_budget_dropped_never_reaches_the_model(index, config, tracker):
+    captured = {}
+
+    class Recorder(FakeLLM):
+        def complete(self, messages, *, purpose, question_id=None, attempt=1):
+            captured["content"] = messages[1]["content"]
+            return super().complete(
+                messages, purpose=purpose, question_id=question_id, attempt=attempt
+            )
+
+    kept = index.chunks[0].id
+    dropped = index.chunks[1].id
+    images = [(kept, b"kept", "image/png"), (dropped, b"dropped", "image/png")]
+
+    ask(
+        index,
+        "How often does the shuttle bus run?",
+        config=config,
+        tracker=tracker,
+        embedder=FakeEmbedder(),
+        llm=Recorder(text=f"Every hour [{kept}]."),
+        # One excerpt fits; the second would exceed the budget and is dropped with its crop.
+        max_context_chars=len(prompt.format_excerpt(RetrievedChunk(index.chunks[0], 1.0, 1))) + 1,
+        images=images,
+    )
+
+    parts = captured["content"]
+    assert [part for part in parts if part["type"] == "image_url"] == [
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,a2VwdA=="}}
+    ]
+
+
+def test_ask_needs_an_index_or_a_retriever(config, tracker):
+    with pytest.raises(ValueError, match="index to rank"):
+        ask(None, "anything", config=config, tracker=tracker, llm=FakeLLM())

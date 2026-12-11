@@ -5,7 +5,7 @@ The CLI, the eval harness and a later HTTP wrapper call only these.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -105,7 +105,7 @@ def index_pdf(
 
 
 def ask(
-    index: DocIndex,
+    index: DocIndex | None,
     question: str,
     *,
     config: Config,
@@ -115,13 +115,22 @@ def ask(
     embedder: Embedder | None = None,
     question_id: str | None = None,
     max_context_chars: int | None = None,
+    images: Sequence[tuple[str, bytes, str]] | None = None,
 ) -> AskResult:
-    """Answer ``question`` from ``index``, citing chunks and pages that were in the context."""
+    """Answer ``question`` from ``index``, citing chunks and pages that were in the context.
+
+    ``index`` is needed only when ``ask`` builds the retriever itself: Configuration C ranks the
+    graph and supplies its own retriever, so it passes ``None``. ``images`` are the crops of
+    excerpts in the final context, as ``(chunk_id, data, media type)``; the crops of an excerpt the
+    character budget dropped never reach the model.
+    """
     if max_context_chars is not None and (
         type(max_context_chars) is not int or max_context_chars <= 0
     ):
         raise ValueError("max_context_chars must be a positive integer")
     if retriever is None:
+        if index is None:
+            raise ValueError("ask needs an index to rank, or a retriever that already ranked")
         active_embedder = embedder or load_embedder(config.embedding, tracker)
         if config.retrieval.backend == "numpy":
             retriever = VectorRetriever(index, active_embedder, tracker, config.retrieval.top_k)
@@ -137,6 +146,9 @@ def ask(
     # None keeps the legacy callers unbounded; Configuration B passes its configured budget.
     if max_context_chars is not None:
         retrieved = _within_budget(retrieved, max_context_chars)
+    # A crop whose excerpt the budget dropped is not part of the context either.
+    context_chunks = {item.chunk.id for item in retrieved}
+    context_images = [image for image in images or () if image[0] in context_chunks]
 
     if not retrieved:
         # Nothing to ground an answer on, for example a scanned PDF with OCR off. Do not call the
@@ -155,7 +167,7 @@ def ask(
         )
 
     llm = llm or OpenAICompatibleClient(config.llm, tracker)
-    messages = build_messages(question, retrieved)
+    messages = build_messages(question, retrieved, images=context_images)
     # The answer call shares the paid paths' bounded retry: run 08 lost 20 of 200 questions to a
     # single transient provider error each, and every attempt is its own tracked call.
     response = retry_run(

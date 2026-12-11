@@ -145,8 +145,71 @@ def test_every_shipped_toml_still_parses_unaffected_by_the_extraction_section(pa
     with path.open("rb") as handle:
         config = parse_config(tomllib.load(handle))
 
-    # The new section defaults everywhere, so no existing profile changes meaning.
+    if path.name == "config-c-eval.toml":
+        # Configuration C is the profile that owns those two sections; see its own test below.
+        assert config.graph.question_analysis == "llm"
+        assert config.extraction.temperature == 0.0
+        return
+    # The new sections default everywhere, so no existing profile changes meaning.
     assert config.extraction == Config().extraction
+    assert config.graph == Config().graph
+
+
+def test_graph_section_defaults_and_its_bounds_are_enforced():
+    graph = Config().graph
+
+    assert graph.hops == 2
+    assert graph.max_seeds == 12
+    assert graph.max_nodes == 40
+    assert graph.max_image_assets == 3
+    assert graph.question_analysis == "llm"
+    assert graph.fts_limit == 20
+
+    parsed = parse_config(
+        {
+            "graph": {
+                "hops": 1,
+                "max_seeds": 4,
+                "max_nodes": 8,
+                "max_image_assets": 0,
+                "question_analysis": "deterministic",
+                "fts_limit": 5,
+            }
+        }
+    ).graph
+    assert parsed.hops == 1
+    assert parsed.max_image_assets == 0
+    assert parsed.question_analysis == "deterministic"
+    for section, message in (
+        ({"hops": -1}, "hops must be an integer"),
+        ({"max_seeds": 0}, "max_seeds must be an integer"),
+        ({"max_nodes": "many"}, "max_nodes must be an integer"),
+        ({"max_image_assets": -1}, "max_image_assets must be an integer"),
+        ({"fts_limit": 0}, "fts_limit must be an integer"),
+        ({"question_analysis": "fuzzy"}, "question_analysis"),
+        ({"unknown": 1}, "Unknown key"),
+    ):
+        with pytest.raises(ConfigError, match=message):
+            parse_config({"graph": section})
+
+
+def test_the_configuration_c_profile_shares_preparation_with_b():
+    c = load_config(Path(__file__).parents[1] / "eval" / "configs" / "config-c-eval.toml")
+    b = load_config(Path(__file__).parents[1] / "eval" / "configs" / "config-b-eval.toml")
+
+    # Identical preparation and answer settings: A/B/C differ only in retrieval.
+    assert c.llm == b.llm
+    assert c.asset_caption == b.asset_caption
+    assert c.chunking == b.chunking
+    assert c.parser == b.parser
+    assert c.retrieval == b.retrieval
+    assert c.worker == b.worker
+    # Inherited only so the preparation identity matches B's; C never embeds.
+    assert c.vector_embedding == b.vector_embedding
+    assert c.graph.question_analysis == "llm"
+    assert c.graph.max_image_assets == 3
+    assert c.extraction.model is None  # keeps [llm].model, the same answer model B uses
+    assert c.extraction.temperature == 0.0
 
 
 def test_the_configuration_b_profile_keeps_its_measured_settings():

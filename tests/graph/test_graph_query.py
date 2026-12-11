@@ -8,7 +8,11 @@ from kanggraph_rag.graph.query import (
     ASSETS_ON_PAGE,
     CO_OCCURRING,
     DEPICTS_OR_EXPLAINS,
+    DOCUMENT_ASSETS,
+    DOCUMENT_OWNERS,
+    ENTITY_NAMES,
     EVIDENCE_FOR,
+    MENTIONED_UNITS,
     SECTION_ITEMS,
     SECTION_TRAIL,
     TEMPLATES,
@@ -49,12 +53,18 @@ def probe(name: str, where: str) -> Template:
     )
 
 
-def test_only_the_seven_provable_templates_ship():
+def test_only_the_provable_templates_ship():
+    # KAN-16 added the four retrieval genuinely lacked: entity to its mentioning units, a
+    # document's entity names, a document's declared owner, and its assets with their own captions.
     assert sorted(TEMPLATES) == [
         "assets_on_page",
         "co_occurring",
         "depicts_or_explains",
+        "document_assets",
+        "document_owners",
+        "entity_names",
         "evidence_for",
+        "mentioned_units",
         "section_items",
         "section_trail",
         "text_referring_to",
@@ -480,3 +490,120 @@ def test_a_same_as_link_is_visible_only_while_both_graphs_are(
         row["label"].value for row in run_query(store, follow, values, graphs=[base, other])
     ] == ["Pipeline"]
     assert run_query(store, follow, values, graphs=[other]) == []
+
+
+def test_mentioned_units_returns_the_page_that_mentions_and_the_asset_that_depicts(
+    inventory: DocumentInventory, owner: str
+):
+    base = document_iri(inventory.doc_id)
+    store = Store()
+    extraction = DocumentExtraction(
+        doc_id=inventory.doc_id,
+        units=(
+            UnitExtraction(
+                unit="page/2",
+                page=2,
+                kind="text",
+                excerpt="page 2 text",
+                entities=(ExtractedEntity(name="Pipeline", confidence=0.9),),
+                model_id="test/model-returned",
+            ),
+            UnitExtraction(
+                unit="asset/asset-0002",
+                page=2,
+                kind="visual",
+                excerpt="Figure on page 2",
+                entities=(ExtractedEntity(name="Pipeline", confidence=0.8),),
+                model_id="test/model-returned",
+            ),
+        ),
+    )
+    load_document_graph(
+        store, base, build_turtle(inventory, owner, semantic_payload(inventory, extraction))
+    )
+
+    rows = run_query(store, MENTIONED_UNITS, {"entity": f"{base}entity/pipeline"}, graphs=[base])
+
+    assert [(row["node"].value, row["relation"].value) for row in rows] == [
+        (f"{base}asset/asset-0002", "depicts"),
+        (f"{base}page/2", "mentions"),
+    ]
+    # A page has no chunk of its own; the asset carries its caption's canonical chunk.
+    assert [row["chunkId"] is None for row in rows] == [False, True]
+    assert rows[0]["chunkId"].value == f"{inventory.doc_id}-p2-1"
+
+
+def test_entity_names_lists_only_one_owners_normalised_names_and_aliases(
+    inventory: DocumentInventory, other_inventory: DocumentInventory, owner: str
+):
+    store = Store()
+    for document, document_owner, names in (
+        (inventory, owner, ("Pipeline",)),
+        (other_inventory, "owner-b", ("Router",)),
+    ):
+        extraction = DocumentExtraction(
+            doc_id=document.doc_id,
+            units=(
+                UnitExtraction(
+                    unit="page/1",
+                    page=1,
+                    kind="text",
+                    excerpt="page 1 text",
+                    entities=tuple(
+                        ExtractedEntity(name=name, aliases=["KG-Pipe"], confidence=0.9)
+                        for name in names
+                    ),
+                    model_id="test/model-returned",
+                ),
+            ),
+        )
+        base = document_iri(document.doc_id)
+        load_document_graph(
+            store,
+            base,
+            build_turtle(document, document_owner, semantic_payload(document, extraction)),
+        )
+
+    rows = run_query(
+        store,
+        ENTITY_NAMES,
+        {"owner": owner},
+        graphs=[document_iri(inventory.doc_id), document_iri(other_inventory.doc_id)],
+    )
+
+    # The owner filter is in the query: owner-b's entity is absent even though its graph is visible.
+    assert [
+        (row["normalizedName"].value, row["label"].value, row["alias"].value) for row in rows
+    ] == [("pipeline", "Pipeline", "KG-Pipe")]
+
+
+def test_document_owners_reports_the_stored_owner_and_document_id(
+    inventory: DocumentInventory, owner: str
+):
+    base = document_iri(inventory.doc_id)
+
+    rows = run_query(graph_with([inventory], owner), DOCUMENT_OWNERS, {"doc": base}, graphs=[base])
+
+    assert [(row["owner"].value, row["docId"].value) for row in rows] == [(owner, inventory.doc_id)]
+    assert run_query(graph_with([inventory], owner), DOCUMENT_OWNERS, {"doc": base}) == []
+
+
+def test_document_assets_returns_each_asset_with_its_own_caption_in_reading_order(
+    inventory: DocumentInventory, owner: str
+):
+    base = document_iri(inventory.doc_id)
+
+    rows = run_query(graph_with([inventory], owner), DOCUMENT_ASSETS, {"doc": base}, graphs=[base])
+
+    assert [(row["assetId"].value, row["type"].value) for row in rows] == [
+        ("asset-0001", kg.TABLE),
+        ("asset-0002", kg.FIGURE),
+    ]
+    assert [row["sourceCaption"].value for row in rows] == [
+        "Table 1: accuracy per split",
+        "Figure 1: pipeline overview",
+    ]
+    assert [row["chunkId"].value for row in rows] == [
+        f"{inventory.doc_id}-p1-1",
+        f"{inventory.doc_id}-p2-1",
+    ]

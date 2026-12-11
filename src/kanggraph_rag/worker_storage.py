@@ -20,7 +20,7 @@ from .parsing.asset_storage import (
     _missing_object,
     _safe_user_id,
 )
-from .types import DocumentInventory
+from .types import Chunk, DocumentInventory
 
 MAX_WORKER_GRAPH_BYTES = 4 * 1024 * 1024
 MAX_WORKER_GRAPH_TRIPLES = 100_000
@@ -137,6 +137,8 @@ class WorkerObjectStore(AssetObjectStore, Protocol):
 
     def save_graph(self, owner_id: str, document_id: str, turtle_text: str) -> None: ...
 
+    def load_asset(self, owner_id: str, document_id: str, object_key: str) -> bytes: ...
+
     def load_vectors(self, owner_id: str, document_id: str) -> str | None: ...
 
     def save_vectors(self, owner_id: str, document_id: str, artifact: str) -> None: ...
@@ -190,6 +192,20 @@ def chunks_from_inventory(inventory: DocumentInventory) -> list[WorkerChunk]:
             text = text or asset.table.markdown or asset.table.csv or asset.table.html or ""
         add(asset.page_number, asset.type, text, asset.asset_id)
     return chunks
+
+
+def evidence_chunks(document: WorkerDocument) -> list[Chunk]:
+    """The document's canonical chunks: the same objects vectors rank and a graph node names."""
+    return [
+        Chunk(
+            id=chunk.id,
+            doc_id=document.document_id[:12],
+            page=chunk.page,
+            kind=chunk.kind,
+            text=chunk.text,
+        )
+        for chunk in document.chunks
+    ]
 
 
 class S3WorkerStore(S3AssetStore):
@@ -379,6 +395,15 @@ class S3WorkerStore(S3AssetStore):
             )
         except (ClientError, BotoCoreError):
             raise AssetStorageError("Document graph could not be stored") from None
+
+    def load_asset(self, owner_id: str, document_id: str, object_key: str) -> bytes:
+        """Read one stored crop; the key must stay inside this document's own asset prefix."""
+        prefix = f"{_document_prefix(owner_id, document_id)}/assets/"
+        if not isinstance(object_key, str) or not object_key.startswith(prefix):
+            raise WorkerArtifactError("Stored asset key is outside the requested document")
+        content = self._read_bytes(object_key, MAX_WORKER_INDEX_BYTES)
+        assert content is not None
+        return content
 
     def load_vectors(self, owner_id: str, document_id: str) -> str | None:
         prefix = _document_prefix(owner_id, document_id)

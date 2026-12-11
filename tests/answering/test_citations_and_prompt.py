@@ -39,3 +39,32 @@ def test_messages_list_excerpts_by_rank_with_ids_pages_and_the_question():
     assert body.index("[d-p2-1] (page 2, table)") < body.index("[d-p5-0] (page 5, text)")
     assert "| a | b |" in body
     assert body.endswith("Question: What is a?")
+
+
+def test_messages_without_images_are_the_text_only_ones_every_existing_caller_sends():
+    items = [
+        RetrievedChunk(Chunk("d-p5-0", "d", 5, "text", "less relevant"), score=0.1, rank=2),
+        RetrievedChunk(Chunk("d-p2-1", "d", 2, "table", "| a | b |"), score=0.9, rank=1),
+    ]
+
+    legacy = build_messages("What is a?", items)
+
+    assert build_messages("What is a?", items, images=None) == legacy
+    assert build_messages("What is a?", items, images=[]) == legacy
+    assert isinstance(legacy[1]["content"], str)
+
+
+def test_images_ride_along_as_content_parts_named_by_chunk_id():
+    item = RetrievedChunk(Chunk("d-p2-1", "d", 2, "figure", "A diagram."), score=0.9, rank=1)
+
+    system, user = build_messages("What is a?", [item], images=[("d-p2-1", b"png", "image/png")])
+
+    assert system == {"role": "system", "content": SYSTEM_PROMPT}
+    parts = user["content"]
+    # The excerpts and the question stay one text part, so the citations still point at them.
+    assert parts[0]["type"] == "text"
+    assert "Excerpts:" in parts[0]["text"] and "Question: What is a?" in parts[0]["text"]
+    assert {"type": "text", "text": "[d-p2-1] original image"} in parts
+    image = parts[-1]
+    assert image["type"] == "image_url"
+    assert image["image_url"]["url"] == "data:image/png;base64,cG5n"

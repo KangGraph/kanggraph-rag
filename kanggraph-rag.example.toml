@@ -57,6 +57,20 @@ concurrency = 1
 # output = 0.0
 # cached_input = 0.0
 
+# Knowledge-graph retrieval (Configuration C, KAN-16): no embeddings, only the document graph.
+# hops is how far expansion walks from a seed; max_seeds caps each of the three seed sources (exact
+# names, FTS5 keyword search, page/figure anchors); max_nodes bounds the expanded node set and the
+# number of context chunks; max_image_assets caps how many original crops ride along; fts_limit caps
+# the keyword search before its hits are resolved to nodes; question_analysis is "llm" for the paid
+# analysis call or "deterministic" for the ablation.
+[graph]
+hops = 2
+max_seeds = 12
+max_nodes = 40
+max_image_assets = 3
+question_analysis = "llm"
+fts_limit = 20
+
 # Names only; keep endpoint and credentials in the corresponding environment variables.
 [asset_storage]
 endpoint_url_env = "RAG_ASSET_S3_ENDPOINT_URL"
