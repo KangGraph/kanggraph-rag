@@ -4,21 +4,22 @@ from __future__ import annotations
 
 import json
 import os
-import random
 import re
 import ssl
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import Any
 
 import numpy as np
 from openai import OpenAI
 
 from ..config import ConfigError, EmbeddingConfig
+from ..retry import RetryableError
+from ..retry import run as retry_run
 from ..tracker import Tracker
 from ..types import Embedder
 
@@ -191,17 +192,9 @@ def _http_failure(error: urllib.error.HTTPError) -> _FailureDetail:
     return _FailureDetail(status, detail.code, detail.error_type)
 
 
-# The caption path's rule, applied to the second paid stage that fans out across a document: four
-# attempts in total, and only a transient failure earns another, so the two fanned-out paid paths
-# agree on the ceiling. Run 08 lost preparation to a single Workers AI transport failure after
-# 40.9 s because this path retried nothing; the extra window costs 8-16 s and keeps four 30 s
-# requests plus waits well inside a bounded preparation step.
-_EMBED_ATTEMPTS = 4
-_EMBED_RETRY_DELAYS = ((1.0, 2.0), (4.0, 8.0), (8.0, 16.0))
-_EMBED_SLEEP: Callable[[float], None] = time.sleep
-_EMBED_JITTER: Callable[[], float] = random.random
-
-
+# Run 08 lost preparation to a single Workers AI transport failure after 40.9 s because this path
+# retried nothing; the shared policy's extra window costs 8-16 s and keeps four 30 s requests plus
+# waits well inside a bounded preparation step.
 def _retryable_failure(detail: _FailureDetail) -> bool:
     """Whether the failed route call is transient enough for another attempt.
 
@@ -213,25 +206,17 @@ def _retryable_failure(detail: _FailureDetail) -> bool:
     return status is None or status == 429 or 500 <= status < 600
 
 
-def _embed_backoff(attempt: int) -> float:
-    """Jittered seconds to wait before the next attempt, given the attempt that just failed."""
-    low, high = _EMBED_RETRY_DELAYS[attempt - 1]
-    return low + (high - low) * _EMBED_JITTER()
-
-
 class CloudflareWorkersAIEmbedder:
     """Embeddings from the native Workers AI ``/ai/run/{model}`` route.
 
     Uses ``urllib`` rather than ``httpx`` because httpx logs each request URL at INFO, and this
     URL contains the account ID.
 
-    A transient failure - a timeout, a dropped connection, a 5xx, or a 429 - is retried at most
-    three times, four attempts in total, with a jittered 1-2 s wait before the second attempt, 4-8 s
-    before the third and 8-16 s before the fourth. Any other 4xx, and a 200 whose body is unusable,
-    fails immediately: those repeat on a retry. This is the caption path's rule and ceiling, so the
-    two paid stages that fan out across a document - captions and embeddings - share one retry
-    policy; every attempt is its own tracked ``embedding_call`` with its own usage, and a
-    first-attempt success never waits.
+    A transient failure - a timeout, a dropped connection, a 5xx, or a 429 - is retried by the
+    shared policy: at most three times, four attempts in total, with a jittered 1-2 s wait before
+    the second attempt, 4-8 s before the third and 8-16 s before the fourth. Any other 4xx, and a
+    200 whose body is unusable, fails immediately: those repeat on a retry. Every attempt is its
+    own tracked ``embedding_call`` with its own usage, and a first-attempt success never waits.
     """
 
     _REQUEST_TIMEOUT_S = 30
@@ -374,53 +359,50 @@ class CloudflareWorkersAIEmbedder:
         width: int | None = None
         for start in range(0, len(texts), self._batch_size):
             batch = list(texts[start : start + self._batch_size])
-            attempt = 1
-            while True:
-                started = time.perf_counter()
-                model_id, usage_raw = None, None
-                try:
-                    result = self._request(batch)
-                    model_id = self._reported_model(result.get("model"))
-                    usage_raw = self._reported_usage(result.get("usage"))
-                    vectors = self._vectors(result, len(batch))
-                    # A width change must fail here, inside this request's sanitized error path.
-                    if width is None:
-                        width = vectors.shape[1]
-                    elif vectors.shape[1] != width:
-                        raise ValueError
-                except Exception as error:
-                    detail = self._failure_detail(error)
-                    message = (
-                        f"{self._ERROR} "
-                        f"({detail.summary(len(batch), sum(len(text) for text in batch))})"
-                    )
-                    self._tracker.embedding_call(
-                        provider="cloudflare",
-                        model_requested=self.model_name,
-                        model_id=model_id,
-                        usage_raw=usage_raw,
-                        latency_s=time.perf_counter() - started,
-                        status="error",
-                        error=message,
-                        attempt=attempt,
-                    )
-                    if not _retryable_failure(detail) or attempt >= _EMBED_ATTEMPTS:
-                        raise RuntimeError(message) from None
-                    _EMBED_SLEEP(_embed_backoff(attempt))
-                    attempt += 1
-                    continue
-
-                self._tracker.embedding_call(
-                    provider="cloudflare",
-                    model_requested=self.model_name,
-                    model_id=model_id,
-                    usage_raw=usage_raw,
-                    latency_s=time.perf_counter() - started,
-                    attempt=attempt,
-                )
-                batches.append(vectors)
-                break
+            vectors = retry_run(partial(self._embed_batch, batch, width))
+            if width is None:
+                width = vectors.shape[1]
+            batches.append(vectors)
         return np.concatenate(batches, axis=0)
+
+    def _embed_batch(self, batch: list[str], width: int | None, attempt: int) -> np.ndarray:
+        """One request, retried by the shared policy; every attempt is its own tracked call."""
+        started = time.perf_counter()
+        model_id, usage_raw = None, None
+        try:
+            result = self._request(batch)
+            model_id = self._reported_model(result.get("model"))
+            usage_raw = self._reported_usage(result.get("usage"))
+            vectors = self._vectors(result, len(batch))
+            # A width change must fail here, inside this request's sanitized error path.
+            if width is not None and vectors.shape[1] != width:
+                raise ValueError
+        except Exception as error:
+            detail = self._failure_detail(error)
+            message = (
+                f"{self._ERROR} ({detail.summary(len(batch), sum(len(text) for text in batch))})"
+            )
+            self._tracker.embedding_call(
+                provider="cloudflare",
+                model_requested=self.model_name,
+                model_id=model_id,
+                usage_raw=usage_raw,
+                latency_s=time.perf_counter() - started,
+                status="error",
+                error=message,
+                attempt=attempt,
+            )
+            raise RetryableError(message, retryable=_retryable_failure(detail)) from None
+
+        self._tracker.embedding_call(
+            provider="cloudflare",
+            model_requested=self.model_name,
+            model_id=model_id,
+            usage_raw=usage_raw,
+            latency_s=time.perf_counter() - started,
+            attempt=attempt,
+        )
+        return vectors
 
 
 @lru_cache(maxsize=2)

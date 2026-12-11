@@ -1,11 +1,8 @@
 """Official output parser, fixture extractor, and a transport-tested LLM adapter."""
 
 import os
-import random
 import re
-import time
 import uuid
-from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
@@ -15,6 +12,7 @@ from kanggraph_rag.eval.io import digest
 from kanggraph_rag.eval.pipelines.protocol import StageError
 from kanggraph_rag.eval.provider_cost import cost_policy, provider_cost_fields
 from kanggraph_rag.eval.schemas import Extraction, Usage
+from kanggraph_rag.retry import run as retry_run
 
 
 def usage_mapping(value):
@@ -140,12 +138,6 @@ def _unparseable_message(finish_reason, reasoning_tokens, content_chars) -> str:
 # The paid paths' shared rule, applied to the extractor: four attempts in total, and only a
 # transient failure earns another. Run 10 lost 5 of 20 questions to a single transport error each,
 # because this adapter retried nothing.
-_EXTRACTOR_ATTEMPTS = 4
-_EXTRACTOR_RETRY_DELAYS = ((1.0, 2.0), (4.0, 8.0), (8.0, 16.0))
-_EXTRACTOR_SLEEP: Callable[[float], None] = time.sleep
-_EXTRACTOR_JITTER: Callable[[], float] = random.random
-
-
 def _retryable(error: Exception) -> bool:
     """Whether the failed request can clear on its own; a malformed 200 cannot.
 
@@ -157,12 +149,6 @@ def _retryable(error: Exception) -> bool:
         status = error.response.status_code
         return status == 429 or 500 <= status < 600
     return isinstance(error, httpx.HTTPError)
-
-
-def _extractor_backoff(attempt: int) -> float:
-    """Jittered seconds to wait before the next attempt, given the attempt that just failed."""
-    low, high = _EXTRACTOR_RETRY_DELAYS[attempt - 1]
-    return low + (high - low) * _EXTRACTOR_JITTER()
 
 
 class OpenAICompatibleExtractor:
@@ -232,36 +218,35 @@ class OpenAICompatibleExtractor:
         headers = {"Authorization": f"Bearer {self.key}"}
         url = self.base_url + "/chat/completions"
         failed: list[Usage] = []
-        attempt = 1
         client = self.client if self.client is not None else httpx.Client(timeout=60)
         owned = None if self.client is not None else client
+
+        def attempt_once(attempt: int) -> tuple[dict, Usage]:
+            # Keep a valid unknown-cost record per attempt, even if response parsing fails.
+            record = Usage(
+                call_id=f"{self.provider}:{uuid.uuid4().hex}",
+                stage="extraction",
+                provider=self.provider,
+                model=None,
+                model_requested=self.model,
+            )
+            try:
+                result = client.post(url, headers=headers, json=payload)
+                result.raise_for_status()
+                body = result.json()
+                if not isinstance(body, dict):
+                    raise ValueError("expected a response object")
+            except (httpx.HTTPError, ValueError) as error:
+                failed.append(record)
+                raise StageError(
+                    "Extraction provider request failed; usage is unknown",
+                    usage=list(failed),
+                    retryable=_retryable(error),
+                ) from error
+            return body, record
+
         try:
-            while True:
-                # Keep a valid unknown-cost record per attempt, even if response parsing fails.
-                record = Usage(
-                    call_id=f"{self.provider}:{uuid.uuid4().hex}",
-                    stage="extraction",
-                    provider=self.provider,
-                    model=None,
-                    model_requested=self.model,
-                )
-                try:
-                    result = client.post(url, headers=headers, json=payload)
-                    result.raise_for_status()
-                    body = result.json()
-                    if not isinstance(body, dict):
-                        raise ValueError("expected a response object")
-                except (httpx.HTTPError, ValueError) as error:
-                    if attempt >= _EXTRACTOR_ATTEMPTS or not _retryable(error):
-                        raise StageError(
-                            "Extraction provider request failed; usage is unknown",
-                            usage=[*failed, record],
-                        ) from error
-                    failed.append(record)
-                    _EXTRACTOR_SLEEP(_extractor_backoff(attempt))
-                    attempt += 1
-                    continue
-                break
+            body, record = retry_run(attempt_once)
         finally:
             if owned is not None:
                 owned.close()

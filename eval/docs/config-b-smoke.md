@@ -68,15 +68,32 @@ cost accounting stays per attempt and the final message keeps its unchanged shap
 timeout is unchanged, so four attempts plus their jittered waits still fit in a bounded step, and a
 request that succeeds first time never waits.
 
+### Extraction output budget
+
+The extractor's output cap in the B profile is 2048 tokens, up from 256. The cap is a ceiling, not
+a charge: only generated tokens are billed, so a budget the reply does not use costs nothing. The
+extractor is a reasoning model and reasoning counts against the same cap, so 256 was less than
+reasoning alone consumed: in run 08's full subset 10 of 200 questions came back with
+`finish_reason=length`, 256 reasoning tokens and an empty reply, which the parser could only report
+as `LLM extraction output was not parseable, output truncated`. Run 08 measured reasoning on the
+extractor at p90 170 tokens with the tail censored by the old cap, and completed replies at a
+median 82 output tokens, so 2048 leaves eight times the highest observed reasoning plus room for
+the two-field reply, and matches the budget the answer call already completes within. The cap stays
+a comparison setting: `request_parameters` is part of `extractor_metadata` and therefore of the
+comparison hash, while the preparation identity is untouched, so cached preparation is still
+reused.
+
 Together with the caption rule above, all four paid call paths - caption, answer, embedding and
-extraction - now share one retry policy and one ceiling of four attempts. The answer call takes
-the same transient classification but still makes exactly one attempt per stage, because a live
-run pins `run.max_attempts_per_stage: 1` and any paid retry has to be explicit rather than hidden.
-The evaluator's answer extractor makes up to four attempts on a timeout, dropped connection, 5xx
-or 429 (any other status is fatal on the first attempt) with the same 1-2 s, 4-8 s and 8-16 s
-windows; run 10 lost 5 of 20 questions to one transport error each because it retried nothing.
-Each attempt, including a failed one, is journaled as its own unknown-cost `usage` row, so a
-retry cannot hide a paid call from the cost report.
+extraction - share one retry policy and one ceiling of four attempts. The answer call takes the
+same transient classification inside the shared `ask` pipeline, so every answer caller inherits it:
+run 08 lost 20 of 200 questions to a single transient provider error each, because the answer path
+retried nothing. `run.max_attempts_per_stage: 1` still means the runner never re-runs a whole
+stage; the bounded retry happens inside one stage attempt, and every answer attempt is its own
+tracked `llm_call` with `attempt` set, so a retry cannot hide a paid call. The evaluator's answer
+extractor makes up to four attempts on a timeout, dropped connection, 5xx or 429 (any other status
+is fatal on the first attempt) with the same 1-2 s, 4-8 s and 8-16 s windows; run 10 lost 5 of 20
+questions to one transport error each because it retried nothing. Each attempt, including a failed
+one, is journaled as its own unknown-cost `usage` row.
 
 ### Caption concurrency (opt-in)
 
@@ -124,15 +141,16 @@ comparison, and B and C must use the same value to stay comparable.
   profile already used in the Kiyara checks; replace it with the exact approved ID if different.
 
 No backend, production storage, database, deployment or KG/hybrid path is touched. For the
-20-question bound, exactly one answer call and one query embedding happen per question, and each
-question's extraction makes one attempt plus at most three more for a transient failure. Caption
+20-question bound, exactly one answer call happens per question plus at most three more for a
+transient failure, and one query embedding; each question's extraction makes one attempt plus at
+most three more for a transient failure. Caption
 calls equal the number of visual assets (images, charts, diagrams; tables
 are not captioned) in the selected PDFs, and embedding requests equal the text/table/caption
 chunks summed per document and split by `vector_embedding.batch_size` — so both depend on document
 content and chunking, not one call per PDF. `max_attempts_per_stage: 1` means the runner never
-retries a whole stage; the only retries are the explicit bounded per-call ones above, and the
-answer/caption client constructs the OpenAI SDK with `max_retries=0`, so the SDK adds no hidden
-retries of its own. Each document's
+retries a whole stage; the only retries are the explicit bounded per-call ones above, which
+include the answer call, and the answer/caption client constructs the OpenAI SDK with
+`max_retries=0`, so the SDK adds no hidden retries of its own. Each document's
 vector artifact is capped at 64 MiB, the evaluation-only bound that replaces the private worker's
 8 MiB HTTP artifact cap, and fails closed rather than truncating.
 

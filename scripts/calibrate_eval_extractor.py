@@ -30,10 +30,14 @@ def main():
     with Tracker(directory / "tracker.jsonl") as tracker:
         if tracker.events:
             raise ValueError("Existing calibration journal; choose a new run ID for new calls.")
-        if config.extractor.factory != "kanggraph_rag.eval.extraction:OpenAICompatibleExtractor":
+        extractor_config = config.extractor
+        if (
+            extractor_config is None
+            or extractor_config.factory != "kanggraph_rag.eval.extraction:OpenAICompatibleExtractor"
+        ):
             raise ValueError("This manual check requires the live OpenAI-compatible extractor.")
         with httpx.Client(timeout=60) as client:
-            extractor = OpenAICompatibleExtractor(config.extractor.options, root, client=client)
+            extractor = OpenAICompatibleExtractor(extractor_config.options, root, client=client)
             tracker.append(
                 "calibration_header",
                 run_id=args.run_id,

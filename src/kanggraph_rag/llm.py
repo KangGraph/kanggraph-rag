@@ -9,15 +9,12 @@ from typing import Any, Protocol
 from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
 
 from .config import LLMConfig
+from .retry import RetryableError
 from .tracker import Tracker
 
 
-class LLMRequestError(RuntimeError):
+class LLMRequestError(RetryableError):
     """A failed provider request; a transient failure is worth another attempt, a bad one is not."""
-
-    def __init__(self, message: str, *, retryable: bool) -> None:
-        super().__init__(message)
-        self.retryable = retryable
 
 
 def _retryable_failure(exc: BaseException) -> bool:

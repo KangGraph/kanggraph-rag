@@ -20,6 +20,7 @@ from .llm import LLMClient, OpenAICompatibleClient
 from .parsing.docling_parser import parse_pdf, parser_signature, pdf_sha256
 from .retrieval.base import Retriever
 from .retrieval.vector import VectorRetriever
+from .retry import run as retry_run
 from .tracker import Tracker
 from .types import NOT_ANSWERABLE, AskResult, DocIndex, Embedder, RetrievedChunk, ranked_pages
 
@@ -154,8 +155,13 @@ def ask(
         )
 
     llm = llm or OpenAICompatibleClient(config.llm, tracker)
-    response = llm.complete(
-        build_messages(question, retrieved), purpose="answer", question_id=question_id
+    messages = build_messages(question, retrieved)
+    # The answer call shares the paid paths' bounded retry: run 08 lost 20 of 200 questions to a
+    # single transient provider error each, and every attempt is its own tracked call.
+    response = retry_run(
+        lambda attempt: llm.complete(
+            messages, purpose="answer", question_id=question_id, attempt=attempt
+        )
     )
     answer = response.text.strip()
     if is_not_answerable(answer):

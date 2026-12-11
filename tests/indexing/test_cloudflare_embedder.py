@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-import kanggraph_rag.indexing.embedder as embedder_module
+from kanggraph_rag import retry
 from kanggraph_rag.config import ConfigError, EmbeddingConfig, Pricing
 from kanggraph_rag.indexing.embedder import CloudflareWorkersAIEmbedder, load_embedder
 from kanggraph_rag.tracker import Tracker
@@ -123,8 +123,8 @@ class ScriptedOpener:
 def retry_hooks(monkeypatch):
     """Inject the retry wait and jitter, so assertions are deterministic and nothing sleeps."""
     waits: list[float] = []
-    monkeypatch.setattr(embedder_module, "_EMBED_SLEEP", waits.append)
-    monkeypatch.setattr(embedder_module, "_EMBED_JITTER", lambda: 0.5)
+    monkeypatch.setattr(retry, "sleep", waits.append)
+    monkeypatch.setattr(retry, "jitter", lambda: 0.5)
     return waits
 
 

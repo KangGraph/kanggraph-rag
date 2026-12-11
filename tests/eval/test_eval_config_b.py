@@ -624,6 +624,22 @@ def test_config_b_profile_keeps_worker_answer_settings_and_its_own_caption_budge
     assert smoke.run.max_questions == 20
 
 
+def test_b_profiles_give_the_extractor_room_for_reasoning_and_the_reply():
+    root = Path(__file__).parents[2]
+    profiles = [
+        load_config(root / "eval/configs/mmlongbench-doc-config-b.yaml")[0],
+        load_config(root / "eval/configs/mmlongbench-doc-config-b-full.yaml")[0],
+    ]
+    for profile in profiles:
+        assert profile.extractor is not None
+        parameters = profile.extractor.options["request_parameters"]
+        # Run 08 lost 10 of 200 questions to replies truncated at 256, because the model's
+        # reasoning alone filled that cap before the two-field reply was written. The cap is a
+        # ceiling rather than a charge, so it must fit reasoning plus the reply.
+        assert parameters["max_tokens"] == 2048
+        assert parameters["temperature"] == 0
+
+
 def test_preparation_scope_is_a_stable_path_safe_name_for_the_identity():
     root = Path(__file__).parents[2]
     config = load_rag_config(root / "eval/configs/config-b-eval.toml")

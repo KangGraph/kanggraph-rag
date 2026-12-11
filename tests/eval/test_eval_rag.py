@@ -14,7 +14,7 @@ from kanggraph_rag.eval.metrics import costs
 from kanggraph_rag.eval.pipelines import rag
 from kanggraph_rag.eval.pipelines.rag_tracker import JournalTracker
 from kanggraph_rag.eval.runner import run
-from kanggraph_rag.eval.schemas import Extraction
+from kanggraph_rag.eval.schemas import Extraction, Usage
 from kanggraph_rag.eval.tracker import Tracker
 from kanggraph_rag.llm import LLMResponse
 from kanggraph_rag.parsing import docling_parser
@@ -95,8 +95,9 @@ def live_setup(config, workspace, dataset, monkeypatch):
                 },
                 latency_s=0.01,
             )
-            chunk_id = re.search(r"\[([^]]+)\]", messages[1]["content"])[1]
-            return LLMResponse(text=f"8 [{chunk_id}]", model_id="actual-model")
+            match = re.search(r"\[([^]]+)\]", messages[1]["content"])
+            assert match is not None
+            return LLMResponse(text=f"8 [{match[1]}]", model_id="actual-model")
 
     monkeypatch.setattr(rag, "OpenAICompatibleClient", LoggingLLM)
     return config, workspace, converter, clients, calls
@@ -233,3 +234,48 @@ def test_remote_parse_unknown_cost_and_embedding_attribution_survive_failure(tmp
         assert bridge.usage[-1].model is None
         assert bridge.usage[-1].cached_input_tokens is None
         assert journal.events[-1]["sample_id"] == "q1"
+
+
+def test_usage_clamps_cached_tokens_above_input_tokens_instead_of_raising():
+    """The exact run-08 shape: one answer usage row reported more cached than input tokens."""
+    usage = Usage(
+        call_id="run:pipeline:1",
+        stage="generation",
+        provider="https://router.invalid/v1",
+        model="reported",
+        input_tokens=900,
+        cached_input_tokens=1024,
+        output_tokens=40,
+    )
+    assert (usage.input_tokens, usage.cached_input_tokens) == (900, 900)
+    # Consistent numbers are never reduced: the clamp touches the cached count only.
+    consistent = usage.model_copy(update={"cached_input_tokens": 100})
+    assert (consistent.input_tokens, consistent.cached_input_tokens) == (900, 100)
+    uncached = usage.model_copy(update={"cached_input_tokens": None})
+    assert (uncached.input_tokens, uncached.cached_input_tokens) == (900, None)
+
+
+def test_the_journal_records_the_clamped_cached_count_and_the_reported_one(tmp_path):
+    config = rag.load_config()
+    raw = {
+        "prompt_tokens": 900,
+        "completion_tokens": 40,
+        "prompt_tokens_details": {"cached_tokens": 1024},
+    }
+    with Tracker(tmp_path / "tracker.jsonl") as journal:
+        bridge = JournalTracker(journal, "usage-clamp", config)
+        with bridge.scope("question", "q1"):
+            bridge.llm_call(
+                purpose="answer",
+                model_requested="requested",
+                model_id="reported",
+                usage_raw=raw,
+                latency_s=0.01,
+            )
+        usage = bridge.usage[-1]
+        assert (usage.input_tokens, usage.cached_input_tokens) == (900, 900)
+        event = journal.events[-1]["data"]["pipeline_event"]
+        assert event["cached_tokens"] == 900
+        # The provider's own report stays visible next to the clamped count.
+        assert event["usage_raw"]["cached_tokens_clamped"] == 1024
+        assert event["usage_raw"]["prompt_tokens_details"] == {"cached_tokens": 1024}

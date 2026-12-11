@@ -4,8 +4,10 @@ import pytest
 
 from conftest import read_events
 from fakes import FakeConverter, FakeEmbedder, FakeLLM, item, make_pdf
+from kanggraph_rag import retry
 from kanggraph_rag.answering import prompt
 from kanggraph_rag.config import Config, EmbeddingConfig, PathsConfig, RetrievalConfig
+from kanggraph_rag.llm import LLMRequestError, LLMResponse
 from kanggraph_rag.pipeline import ask, index_pdf
 from kanggraph_rag.tracker import Tracker
 from kanggraph_rag.types import NOT_ANSWERABLE
@@ -130,3 +132,63 @@ def test_a_budget_below_one_excerpt_skips_the_model_and_abstains(index, config, 
     assert result.retrieved == []
     assert result.answer == NOT_ANSWERABLE
     assert llm.calls == []
+
+
+class ScriptedAnswerLLM:
+    """An answer client that raises from ``script``, then answers; it records each attempt."""
+
+    def __init__(self, script=(), text="Every hour [fake-chunk]."):
+        self.script, self.text, self.attempts = list(script), text, []
+
+    def complete(self, messages, *, purpose, question_id=None, attempt=1):
+        self.attempts.append(attempt)
+        if self.script:
+            raise self.script.pop(0)
+        return LLMResponse(text=self.text, model_id="router/real-id", usage={})
+
+
+@pytest.fixture
+def retry_hooks(monkeypatch):
+    """Inject the retry wait and jitter, so assertions are deterministic and nothing sleeps."""
+    sleeps = []
+    monkeypatch.setattr(retry, "sleep", sleeps.append)
+    monkeypatch.setattr(retry, "jitter", lambda: 0.5)
+    return sleeps
+
+
+def answer_error(retryable):
+    return LLMRequestError("Answer provider request failed", retryable=retryable)
+
+
+def test_a_transient_answer_failure_is_retried_and_each_attempt_is_numbered(
+    index, config, tracker, retry_hooks
+):
+    llm = ScriptedAnswerLLM([answer_error(True)])
+
+    result = run(index, config, tracker, llm, question_id="q1")
+
+    assert result.answer == "Every hour [fake-chunk]."
+    assert llm.attempts == [1, 2]
+    assert retry_hooks == [1.5]  # jitter 0.5 of the 1-2 s window before the second attempt
+
+
+def test_a_bad_answer_request_is_fatal_on_the_first_attempt(index, config, tracker, retry_hooks):
+    llm = ScriptedAnswerLLM([answer_error(False)])
+
+    with pytest.raises(LLMRequestError, match="^Answer provider request failed$"):
+        run(index, config, tracker, llm, question_id="q1")
+
+    assert llm.attempts == [1]
+    assert retry_hooks == []
+
+
+def test_the_answer_retry_stops_at_four_attempts_and_keeps_the_message(
+    index, config, tracker, retry_hooks
+):
+    llm = ScriptedAnswerLLM([answer_error(True) for _ in range(5)])
+
+    with pytest.raises(LLMRequestError, match="^Answer provider request failed$"):
+        run(index, config, tracker, llm, question_id="q1")
+
+    assert llm.attempts == [1, 2, 3, 4]
+    assert retry_hooks == [1.5, 6.0, 12.0]

@@ -106,15 +106,30 @@ class JournalTracker(PipelineTracker):
                 self.reported_cost_policy if kind == "llm_call" else "unknown",
             )
         )
+        input_tokens = event.get("input_tokens")
+        cached_tokens = event.get("cached_tokens")
+        if (
+            isinstance(input_tokens, int)
+            and isinstance(cached_tokens, int)
+            and cached_tokens > input_tokens
+        ):
+            # A provider can report more cached tokens than input tokens. Clamp instead of raising
+            # so one odd usage row cannot fail a question, and keep what it reported in the raw
+            # fields the journal already carries; real input tokens are never reduced.
+            event["usage_raw"] = {
+                **(event.get("usage_raw") or {}),
+                "cached_tokens_clamped": cached_tokens,
+            }
+            event["cached_tokens"] = cached_tokens = input_tokens
         return Usage(
             call_id=self._next_call_id(),
             stage=stage,
             provider="llamaparse" if remote_parse else event.get("provider", self.answer_provider),
             model=event.get("model_id"),
             model_requested=event.get("model_requested"),
-            input_tokens=event.get("input_tokens"),
+            input_tokens=input_tokens,
             output_tokens=event.get("output_tokens"),
-            cached_input_tokens=event.get("cached_tokens"),
+            cached_input_tokens=cached_tokens,
             reasoning_tokens=event.get("reasoning_tokens"),
             **charge,
         )

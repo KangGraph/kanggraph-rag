@@ -89,7 +89,8 @@ def extraction_run(config, workspace, monkeypatch):
         {"prompt_tokens": -1, "completion_tokens": 20},
         {"prompt_tokens": 100, "completion_tokens": "twenty"},
         {"prompt_tokens": True, "completion_tokens": 20},
-        {"prompt_tokens": 100, "prompt_tokens_details": {"cached_tokens": 101}},
+        # Cached tokens above input tokens is not malformed enough to fail a question: the usage
+        # record clamps the cached count to the input instead (see test_eval_rag).
         {"completion_tokens": 20, "completion_tokens_details": {"reasoning_tokens": 21}},
         {"prompt_tokens": 100, "prompt_tokens_details": []},
         {"completion_tokens": 20, "completion_tokens_details": "invalid"},

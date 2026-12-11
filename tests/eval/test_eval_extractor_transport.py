@@ -3,7 +3,7 @@ import json
 import httpx
 import pytest
 
-from kanggraph_rag.eval import extraction as extraction_module
+from kanggraph_rag import retry
 from kanggraph_rag.eval.extraction import OpenAICompatibleExtractor
 from kanggraph_rag.eval.pipelines.protocol import StageError
 
@@ -19,8 +19,8 @@ SUCCESS_BODY = {
 def retry_hooks(monkeypatch):
     """Inject the retry wait and jitter, so assertions are deterministic and nothing sleeps."""
     waits: list[float] = []
-    monkeypatch.setattr(extraction_module, "_EXTRACTOR_SLEEP", waits.append)
-    monkeypatch.setattr(extraction_module, "_EXTRACTOR_JITTER", lambda: 0.5)
+    monkeypatch.setattr(retry, "sleep", waits.append)
+    monkeypatch.setattr(retry, "jitter", lambda: 0.5)
     return waits
 
 
