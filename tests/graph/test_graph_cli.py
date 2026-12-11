@@ -57,3 +57,68 @@ def test_graph_command_reports_a_missing_inventory(monkeypatch, tmp_path, capsys
 
     assert main(["graph", "--inventory", "nope.json", "--user-id", "owner-a"]) == 1
     assert "nope.json" in capsys.readouterr().err
+
+
+def test_graph_command_extract_needs_an_images_directory(monkeypatch, tmp_path, capsys):
+    monkeypatch.chdir(tmp_path)
+
+    assert main(["graph", "paper.pdf", "--user-id", "owner-a", "--extract"]) == 1
+    assert "--extract needs --images" in capsys.readouterr().err
+
+
+def test_graph_command_extracts_entities_and_prints_their_counts(
+    monkeypatch, tmp_path, inventory: DocumentInventory, capsys
+):
+    from kanggraph_rag.graph.extract import DocumentExtraction, ExtractedEntity, UnitExtraction
+
+    monkeypatch.chdir(tmp_path)
+    stored = tmp_path / "inventory.json"
+    stored.write_text(inventory.model_dump_json(), encoding="utf-8")
+    crops = tmp_path / "crops"
+    crops.mkdir()
+
+    def fake_extract(inventory_arg, images, config, tracker, **kwargs):
+        assert images == {}
+        return DocumentExtraction(
+            doc_id=inventory_arg.doc_id,
+            units=(
+                UnitExtraction(
+                    unit="page/1",
+                    page=1,
+                    kind="text",
+                    excerpt="The pipeline is shown in Figure 1.",
+                    entities=(ExtractedEntity(name="Pipeline", confidence=0.9),),
+                    model_id="test/model-returned",
+                ),
+            ),
+            calls=1,
+            cost_usd=0.5,
+            model_ids=("test/model-returned",),
+        )
+
+    monkeypatch.setattr(cli, "extract_semantics", fake_extract)
+
+    argv = ["graph", "--inventory", str(stored), "--user-id", "owner-a", "--extract"]
+    assert main([*argv, "--images", str(crops)]) == 0
+
+    turtle = Path(f"docs/owner-a/{inventory.sha256}/graph.ttl").read_text(encoding="utf-8")
+    assert "kg:Entity" in turtle and "kg:depicts" not in turtle
+    out = capsys.readouterr()
+    assert "Entities: 1, semantic edges: 1, co-occurrences: 0" in out.out
+    assert "Extraction: 1 calls, cost_usd=0.5" in out.out
+    assert "Run log:" in out.err
+
+
+def test_graph_command_reads_each_crop_by_asset_id(monkeypatch, tmp_path, inventory):
+    monkeypatch.chdir(tmp_path)
+    crops = tmp_path / "crops"
+    crops.mkdir()
+    (crops / "asset-0002.png").write_bytes(b"figure-bytes")
+    (crops / "asset-0001.jpg").write_bytes(b"table-bytes")
+
+    images = cli._crop_images(str(crops), inventory)
+
+    assert images == {
+        "asset-0001": (b"table-bytes", "image/jpeg"),
+        "asset-0002": (b"figure-bytes", "image/png"),
+    }

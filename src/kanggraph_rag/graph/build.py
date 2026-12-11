@@ -1,9 +1,13 @@
-"""Build one document's structural Turtle graph from the shared inventory, without a model call.
+"""Build one document's Turtle graph from the shared inventory, without a model call.
 
 Two parser defects are compensated here rather than in ``parsing/inventory.py``: sections restart
 on every page there, so membership is rebuilt from the section headings and the reading order of
 each page's blocks; and a table or figure also appears as a page block with the same bbox, so the
 asset is emitted once and that block is skipped.
+
+With a ``semantic`` payload (KAN-15) the same call also emits that document's entities, its
+extracted edges and one ``kg:Evidence`` node per edge. Validating the payload's IRIs here is what
+keeps one document's graph from naming another document's nodes.
 """
 
 from __future__ import annotations
@@ -11,6 +15,7 @@ from __future__ import annotations
 import re
 import sys
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from pyoxigraph import Literal, NamedNode, RdfFormat, Triple, serialize
 
@@ -23,6 +28,11 @@ from ..types import (
 )
 from ..worker_storage import chunks_from_inventory
 from . import ontology as kg
+
+if TYPE_CHECKING:
+    # ``semantic`` builds the payload and needs this module's IRI scheme, so only the type is
+    # imported here; the payload is a validated Pydantic model, and this module reads its fields.
+    from .semantic import SemanticPayload
 
 _DOC_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _HEADING_KINDS = {"heading", "title", "section_header"}
@@ -38,9 +48,13 @@ def document_iri(doc_id: str) -> str:
     return f"{kg.DOCUMENT_BASE}{doc_id}/"
 
 
-def build_turtle(inventory: DocumentInventory, owner_id: str) -> str:
-    """Return the document's single-graph Turtle; rebuilding the same inventory is identical."""
+def build_turtle(
+    inventory: DocumentInventory, owner_id: str, semantic: SemanticPayload | None = None
+) -> str:
+    """Return the document's single-graph Turtle; rebuilding the same input is identical."""
     base = document_iri(inventory.doc_id)
+    if semantic is not None:
+        _validate_semantic(inventory, base, semantic)
     triples: list[Triple] = []
 
     def add(subject: str, predicate: str, obj: NamedNode | Literal) -> None:
@@ -134,11 +148,66 @@ def build_turtle(inventory: DocumentInventory, owner_id: str) -> str:
     for block_iri, predicate, target_iri in _reference_edges(inventory, base, asset_boxes):
         add(block_iri, predicate, NamedNode(target_iri))
 
+    if semantic is not None:
+        _add_semantics(add, add_owner, base, semantic)
+
     # A page block and its asset can both name one target; a graph is a set, so drop repeats.
     unique = {(triple.subject, triple.predicate, triple.object): triple for triple in triples}
     output = serialize(unique.values(), format=RdfFormat.TURTLE, prefixes={"kg": kg.KG})
     assert output is not None
     return output.decode("utf-8")
+
+
+def _validate_semantic(inventory: DocumentInventory, base: str, semantic: SemanticPayload) -> None:
+    """Refuse any node this document does not own, and any page it does not have."""
+    for entity in semantic.entities:
+        if not entity.iri.startswith(f"{base}entity/"):
+            raise ValueError("semantic entity IRI is outside this document")
+    for edge in semantic.edges:
+        if edge.predicate not in kg.EXTRACTED_PREDICATES:
+            raise ValueError("semantic edge predicate is not an extracted relation")
+        if not edge.subject.startswith(base):
+            raise ValueError("semantic edge subject is outside this document")
+        # ``sameAs`` is the one edge whose object is another document's entity by design.
+        if edge.predicate != kg.SAME_AS and not edge.object.startswith(base):
+            raise ValueError("semantic edge object is outside this document")
+        if not 1 <= edge.evidence.page <= inventory.num_pages:
+            raise ValueError("semantic edge evidence names a page outside the document")
+    for subject, obj in semantic.co_occurrences:
+        if not (subject.startswith(base) and obj.startswith(base)):
+            raise ValueError("co-occurrence names an entity outside this document")
+
+
+def _add_semantics(add, add_owner, base: str, semantic: SemanticPayload) -> None:
+    """Every extracted edge is written directly and described by exactly one evidence node."""
+    for entity in semantic.entities:
+        add(entity.iri, kg.RDF_TYPE, NamedNode(kg.ENTITY))
+        add(entity.iri, kg.LABEL, Literal(entity.label))
+        add(entity.iri, kg.NORMALIZED_NAME, Literal(entity.normalized_name))
+        for alias in entity.aliases:
+            add(entity.iri, kg.ALIAS, Literal(alias))
+        add_owner(entity.iri)
+
+    for ordinal, edge in enumerate(semantic.edges, start=1):
+        add(edge.subject, edge.predicate, NamedNode(edge.object))
+        evidence = f"{base}evidence/{ordinal}"
+        add(evidence, kg.RDF_TYPE, NamedNode(kg.EVIDENCE))
+        add(evidence, kg.RDF_SUBJECT, NamedNode(edge.subject))
+        add(evidence, kg.RDF_PREDICATE, NamedNode(edge.predicate))
+        add(evidence, kg.RDF_OBJECT, NamedNode(edge.object))
+        add(evidence, kg.IN_DOCUMENT, NamedNode(base))
+        add(evidence, kg.ON_PAGE, NamedNode(f"{base}page/{edge.evidence.page}"))
+        add(evidence, kg.SOURCE, Literal(edge.evidence.source))
+        if edge.evidence.snippet:
+            add(evidence, kg.SNIPPET, Literal(edge.evidence.snippet))
+        add(evidence, kg.METHOD, Literal(edge.evidence.method))
+        if edge.evidence.model_id:
+            add(evidence, kg.MODEL_ID, Literal(edge.evidence.model_id))
+        add(evidence, kg.CONFIDENCE, _decimal(edge.evidence.confidence))
+        add_owner(evidence)
+
+    for subject, obj in semantic.co_occurrences:
+        add(subject, kg.CO_OCCURS_WITH, NamedNode(obj))
 
 
 def _asset_iri(base: str, asset: DocumentAsset) -> str:

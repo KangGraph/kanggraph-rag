@@ -10,6 +10,8 @@ from pathlib import Path
 
 from .config import ConfigError, load_config
 from .graph.build import build_turtle
+from .graph.extract import extract_semantics
+from .graph.semantic import semantic_payload
 from .parsing.inventory import process_document
 from .pipeline import ask, index_pdf
 from .tracker import Tracker
@@ -54,6 +56,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     graph_parser.add_argument(
         "--config", help="Path to a TOML config (default: ./kanggraph-rag.toml)."
+    )
+    graph_parser.add_argument(
+        "--extract",
+        action="store_true",
+        help="Also extract entities from the page text and the original images (needs a key).",
+    )
+    graph_parser.add_argument(
+        "--images",
+        help="Directory holding each visual asset's original crop as <asset_id>.<jpg|png|webp>.",
     )
     return parser
 
@@ -106,19 +117,39 @@ def _run_assets(args: argparse.Namespace) -> int:
     return 0
 
 
+_IMAGE_TYPES = {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp"}
+
+
+def _crop_images(directory: str, inventory: DocumentInventory) -> dict[str, tuple[bytes, str]]:
+    """Read each visual asset's original crop by asset id; a missing file is skipped by extract."""
+    root = Path(directory)
+    images: dict[str, tuple[bytes, str]] = {}
+    for asset in inventory.assets:
+        for extension, content_type in _IMAGE_TYPES.items():
+            path = root / f"{asset.asset_id}.{extension}"
+            if path.is_file():
+                images[asset.asset_id] = (path.read_bytes(), content_type)
+                break
+    return images
+
+
 def _run_graph(args: argparse.Namespace) -> int:
     from pyoxigraph import RdfFormat, parse
 
     if (args.pdf is None) == (args.inventory is None):
         print("kanggraph-rag: give exactly one of <pdf> or --inventory", file=sys.stderr)
         return 1
+    if args.extract and args.images is None:
+        print("kanggraph-rag: --extract needs --images", file=sys.stderr)
+        return 1
+    run_log = None
     try:
+        config = load_config(args.config)
         if args.inventory is not None:
             inventory = DocumentInventory.model_validate_json(
                 Path(args.inventory).read_text(encoding="utf-8")
             )
         else:
-            config = load_config(args.config)
             with Tracker.create(
                 config.paths.runs_dir,
                 pricing=config.llm.pricing,
@@ -127,7 +158,23 @@ def _run_graph(args: argparse.Namespace) -> int:
                 inventory = process_document(args.pdf, args.user_id, config, tracker=tracker)
                 run_log = tracker.path
             print(f"Run log: {run_log}", file=sys.stderr)
-        turtle = build_turtle(inventory, args.user_id)
+        semantic = None
+        extraction = None
+        if args.extract:
+            with Tracker.create(
+                config.paths.runs_dir,
+                pricing=config.llm.pricing,
+                label="document-semantics",
+            ) as tracker:
+                extraction = extract_semantics(
+                    inventory,
+                    _crop_images(args.images, inventory),
+                    config,
+                    tracker,
+                )
+                run_log = tracker.path
+            semantic = semantic_payload(inventory, extraction)
+        turtle = build_turtle(inventory, args.user_id, semantic)
         out = Path(args.out or f"docs/{args.user_id}/{inventory.sha256}/graph.ttl")
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(turtle, encoding="utf-8")
@@ -136,6 +183,19 @@ def _run_graph(args: argparse.Namespace) -> int:
         return 1
     triples = sum(1 for _ in parse(input=turtle.encode("utf-8"), format=RdfFormat.TURTLE))
     print(f"Wrote {out}: {triples} triples")
+    if extraction is not None and semantic is not None:
+        print(
+            f"Entities: {len(semantic.entities)}, "
+            f"semantic edges: {len(semantic.edges)}, "
+            f"co-occurrences: {len(semantic.co_occurrences)}"
+        )
+        print(
+            f"Extraction: {extraction.calls} calls, "
+            f"cost_usd={extraction.cost_usd}, "
+            f"reported_cost={extraction.reported_cost}, "
+            f"skipped={len(extraction.skipped)}, cache_hit={extraction.cache_hit}"
+        )
+        print(f"Run log: {run_log}", file=sys.stderr)
     return 0
 
 

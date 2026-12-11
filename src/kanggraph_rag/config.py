@@ -127,6 +127,38 @@ class AssetCaptionConfig:
 
 
 @dataclass(frozen=True)
+class ExtractionConfig:
+    """Entity extraction from page text and original images (KAN-15).
+
+    GLM-5.3-Flash cannot disable reasoning on this router, and reasoning tokens count against the
+    output cap, so extraction takes its own budget: a cap sized for reasoning plus a JSON reply,
+    and the documented lowest reasoning depth. ``model = None`` keeps ``[llm].model`` so nothing
+    diverges silently; set a cheaper id explicitly and record it.
+    """
+
+    model: str | None = None
+    extra_body: dict[str, Any] = field(default_factory=lambda: {"reasoning_effort": "low"})
+    max_output_tokens: int = 8192
+    # ``None`` keeps ``[llm].temperature``; a benchmark sets 0 so extraction is reproducible.
+    temperature: float | None = None
+    # ``None`` keeps ``[llm].timeout_s``. No timeout, price or concurrency value can change
+    # extracted content, so none of them belongs in the extraction cache key.
+    timeout_s: float | None = None
+    concurrency: int = 1
+    pricing: Pricing = field(default_factory=Pricing)
+
+    def __post_init__(self) -> None:
+        if self.max_output_tokens < 1:
+            raise ConfigError(
+                f"[extraction] max_output_tokens must be at least 1, got {self.max_output_tokens}"
+            )
+        if self.concurrency < 1:
+            raise ConfigError(
+                f"[extraction] concurrency must be at least 1, got {self.concurrency}"
+            )
+
+
+@dataclass(frozen=True)
 class AssetStorageConfig:
     endpoint_url_env: str = "RAG_ASSET_S3_ENDPOINT_URL"
     bucket_env: str = "RAG_ASSET_S3_BUCKET"
@@ -190,6 +222,7 @@ class Config:
     paths: PathsConfig = field(default_factory=PathsConfig)
     worker: WorkerConfig = field(default_factory=WorkerConfig)
     asset_caption: AssetCaptionConfig = field(default_factory=AssetCaptionConfig)
+    extraction: ExtractionConfig = field(default_factory=ExtractionConfig)
     asset_storage: AssetStorageConfig = field(default_factory=AssetStorageConfig)
 
 
@@ -212,6 +245,7 @@ def parse_config(data: dict[str, Any]) -> Config:
         "paths",
         "worker",
         "asset_caption",
+        "extraction",
         "asset_storage",
     }
     unknown = set(data) - sections
@@ -226,6 +260,8 @@ def parse_config(data: dict[str, Any]) -> Config:
     vector_embedding_pricing = _build(
         Pricing, dict(vector_embedding.pop("pricing", {})), "vector_embedding.pricing"
     )
+    extraction = dict(data.get("extraction", {}))
+    extraction_pricing = _build(Pricing, dict(extraction.pop("pricing", {})), "extraction.pricing")
     return Config(
         llm=_build(LLMConfig, {**llm, "pricing": pricing}, "llm"),
         embedding=_build(EmbeddingConfig, {**embedding, "pricing": embedding_pricing}, "embedding"),
@@ -241,6 +277,9 @@ def parse_config(data: dict[str, Any]) -> Config:
         worker=_build(WorkerConfig, dict(data.get("worker", {})), "worker"),
         asset_caption=_build(
             AssetCaptionConfig, dict(data.get("asset_caption", {})), "asset_caption"
+        ),
+        extraction=_build(
+            ExtractionConfig, {**extraction, "pricing": extraction_pricing}, "extraction"
         ),
         asset_storage=_build(
             AssetStorageConfig, dict(data.get("asset_storage", {})), "asset_storage"
