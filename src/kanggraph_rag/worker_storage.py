@@ -135,6 +135,8 @@ class WorkerObjectStore(AssetObjectStore, Protocol):
 
     def load_graph(self, owner_id: str, document_id: str) -> Any | None: ...
 
+    def save_graph(self, owner_id: str, document_id: str, turtle_text: str) -> None: ...
+
     def load_vectors(self, owner_id: str, document_id: str) -> str | None: ...
 
     def save_vectors(self, owner_id: str, document_id: str, artifact: str) -> None: ...
@@ -352,6 +354,31 @@ class S3WorkerStore(S3AssetStore):
             raise
         except Exception:
             raise WorkerArtifactError("Stored graph is invalid") from None
+
+    def save_graph(self, owner_id: str, document_id: str, turtle_text: str) -> None:
+        prefix = _document_prefix(owner_id, document_id)
+        if not isinstance(turtle_text, str):
+            raise ValueError("document graph must be serialized Turtle text")
+        encoded = turtle_text.encode("utf-8")
+        if not encoded or len(encoded) > MAX_WORKER_GRAPH_BYTES:
+            raise WorkerArtifactTooLarge("Stored graph exceeds the size limit")
+        try:
+            from pyoxigraph import RdfFormat, parse
+
+            triples = sum(1 for _ in parse(input=encoded, format=RdfFormat.TURTLE))
+        except Exception:
+            raise WorkerArtifactError("Graph text is not valid Turtle") from None
+        if triples > MAX_WORKER_GRAPH_TRIPLES:
+            raise WorkerArtifactTooLarge("Stored graph exceeds the triple limit")
+        try:
+            self._client.put_object(
+                Bucket=self._bucket,
+                Key=f"{prefix}/graph.ttl",
+                Body=encoded,
+                ContentType="text/turtle",
+            )
+        except (ClientError, BotoCoreError):
+            raise AssetStorageError("Document graph could not be stored") from None
 
     def load_vectors(self, owner_id: str, document_id: str) -> str | None:
         prefix = _document_prefix(owner_id, document_id)
