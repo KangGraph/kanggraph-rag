@@ -159,6 +159,38 @@ class ExtractionConfig:
 
 
 @dataclass(frozen=True)
+class GraphConfig:
+    """Configuration C retrieval: pure graph, no embeddings (KAN-16).
+
+    ``hops`` bounds how far expansion walks from a seed, ``max_seeds`` caps each of the three seed
+    sources, ``max_nodes`` bounds both the expanded node set and the context chunk count,
+    ``max_image_assets`` caps how many original crops ride along with the text, ``fts_limit`` caps
+    the keyword search's raw hits before they are resolved to nodes, and ``question_analysis``
+    chooses between the paid analysis call and the deterministic ablation.
+    """
+
+    hops: int = 2
+    max_seeds: int = 12
+    max_nodes: int = 40
+    max_image_assets: int = 3
+    question_analysis: str = "llm"
+    fts_limit: int = 20
+
+    def __post_init__(self) -> None:
+        for name, value, minimum in (
+            ("hops", self.hops, 0),
+            ("max_seeds", self.max_seeds, 1),
+            ("max_nodes", self.max_nodes, 1),
+            ("max_image_assets", self.max_image_assets, 0),
+            ("fts_limit", self.fts_limit, 1),
+        ):
+            if type(value) is not int or value < minimum:
+                raise ConfigError(f"[graph].{name} must be an integer of at least {minimum}")
+        if self.question_analysis not in {"llm", "deterministic"}:
+            raise ConfigError('[graph].question_analysis must be "llm" or "deterministic"')
+
+
+@dataclass(frozen=True)
 class AssetStorageConfig:
     endpoint_url_env: str = "RAG_ASSET_S3_ENDPOINT_URL"
     bucket_env: str = "RAG_ASSET_S3_BUCKET"
@@ -223,6 +255,7 @@ class Config:
     worker: WorkerConfig = field(default_factory=WorkerConfig)
     asset_caption: AssetCaptionConfig = field(default_factory=AssetCaptionConfig)
     extraction: ExtractionConfig = field(default_factory=ExtractionConfig)
+    graph: GraphConfig = field(default_factory=GraphConfig)
     asset_storage: AssetStorageConfig = field(default_factory=AssetStorageConfig)
 
 
@@ -246,6 +279,7 @@ def parse_config(data: dict[str, Any]) -> Config:
         "worker",
         "asset_caption",
         "extraction",
+        "graph",
         "asset_storage",
     }
     unknown = set(data) - sections
@@ -281,6 +315,7 @@ def parse_config(data: dict[str, Any]) -> Config:
         extraction=_build(
             ExtractionConfig, {**extraction, "pricing": extraction_pricing}, "extraction"
         ),
+        graph=_build(GraphConfig, dict(data.get("graph", {})), "graph"),
         asset_storage=_build(
             AssetStorageConfig, dict(data.get("asset_storage", {})), "asset_storage"
         ),
