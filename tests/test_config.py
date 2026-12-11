@@ -3,7 +3,14 @@ from pathlib import Path
 
 import pytest
 
-from kanggraph_rag.config import Config, ConfigError, LLMConfig, load_config, parse_config
+from kanggraph_rag.config import (
+    Config,
+    ConfigError,
+    LLMConfig,
+    Pricing,
+    load_config,
+    parse_config,
+)
 
 EXAMPLE = Path(__file__).parents[1] / "kanggraph-rag.example.toml"
 WORKER_PROFILE = Path(__file__).parents[1] / "kanggraph-rag.worker-glm-5.3-flash.toml"
@@ -91,3 +98,65 @@ def test_caption_concurrency_defaults_to_serial_and_rejects_a_pool_below_one():
     assert parse_config({"asset_caption": {"concurrency": 4}}).asset_caption.concurrency == 4
     with pytest.raises(ConfigError, match=r"\[asset_caption\] concurrency must be at least 1"):
         parse_config({"asset_caption": {"concurrency": 0}})
+
+
+def test_extraction_section_defaults_to_low_reasoning_and_the_answer_model():
+    extraction = Config().extraction
+
+    assert extraction.model is None
+    assert extraction.extra_body == {"reasoning_effort": "low"}
+    assert extraction.max_output_tokens == 8192
+    assert extraction.temperature is None
+    assert extraction.timeout_s is None
+    assert extraction.concurrency == 1
+    assert extraction.pricing == Pricing()
+
+    parsed = parse_config(
+        {
+            "extraction": {
+                "model": "cheaper/model",
+                "extra_body": {"reasoning_effort": "low"},
+                "max_output_tokens": 4096,
+                "temperature": 0.0,
+                "timeout_s": 90.0,
+                "concurrency": 2,
+                "pricing": {"input": 0.01, "output": 0.125},
+            }
+        }
+    ).extraction
+    assert parsed.model == "cheaper/model"
+    assert (parsed.max_output_tokens, parsed.temperature, parsed.concurrency) == (4096, 0.0, 2)
+    assert parsed.pricing == Pricing(input=0.01, output=0.125)
+
+
+# Every file the pipeline itself loads through ``parse_config``; ``pyproject.toml``, ``fly.toml``
+# and the evaluation runner's own TOML have their own schemas.
+SHIPPED_TOML = sorted(
+    {
+        *Path(__file__).parents[1].glob("kanggraph-rag*.toml"),
+        *(Path(__file__).parents[1] / "eval" / "configs").glob("config-*.toml"),
+        Path(__file__).parents[1] / "eval" / "configs" / "rag-eval.toml",
+    }
+)
+
+
+@pytest.mark.parametrize("path", SHIPPED_TOML, ids=lambda path: path.name)
+def test_every_shipped_toml_still_parses_unaffected_by_the_extraction_section(path: Path):
+    with path.open("rb") as handle:
+        config = parse_config(tomllib.load(handle))
+
+    # The new section defaults everywhere, so no existing profile changes meaning.
+    assert config.extraction == Config().extraction
+
+
+def test_the_configuration_b_profile_keeps_its_measured_settings():
+    config = load_config(Path(__file__).parents[1] / "eval" / "configs" / "config-b-eval.toml")
+
+    assert config.llm.model == "z-ai/glm-5.3-flash"
+    assert config.llm.max_output_tokens == 2048
+    assert config.llm.pricing == Pricing(input=0.01, output=0.125, cached_input=0.002)
+    assert config.asset_caption.extra_body == {"reasoning_effort": "low"}
+    assert config.asset_caption.max_output_tokens == 8192
+    assert config.asset_caption.concurrency == 4
+    assert config.asset_caption.timeout_s == 180.0
+    assert config.retrieval.context_max_chars == 12000

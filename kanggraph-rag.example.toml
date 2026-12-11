@@ -41,6 +41,22 @@ runs_dir = "runs"
 [asset_caption]
 extra_body = { thinking = { type = "disabled" } }
 
+# Entity extraction from page text and original images (KAN-15). Its own budget because
+# GLM-5.3-Flash cannot disable reasoning and reasoning tokens count against the cap. model unset
+# keeps [llm].model; set a cheaper id explicitly and record it. Prices, timeouts and concurrency
+# never enter the extraction cache key, so only content-affecting values belong here.
+[extraction]
+extra_body = { reasoning_effort = "low" }
+max_output_tokens = 8192
+concurrency = 1
+
+# USD per 1M tokens for the extraction model. Leave unset while unknown: the run log then records
+# a null cost rather than 0.
+# [extraction.pricing]
+# input = 0.0
+# output = 0.0
+# cached_input = 0.0
+
 # Names only; keep endpoint and credentials in the corresponding environment variables.
 [asset_storage]
 endpoint_url_env = "RAG_ASSET_S3_ENDPOINT_URL"
