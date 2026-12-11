@@ -13,7 +13,7 @@ import os
 import re
 import tempfile
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -38,6 +38,9 @@ from .config import (
     PathsConfig,
     load_config,
 )
+from .graph.build import build_turtle
+from .graph.extract import extract_semantics
+from .graph.semantic import semantic_payload
 from .indexing.embedder import load_embedder
 from .indexing.store import (
     IndexArtifactError,
@@ -54,7 +57,7 @@ from .retrieval.vector import VectorRetriever
 from .tracker import Tracker
 from .types import DocIndex
 from .worker_retrieval import (
-    KnowledgeGraphStrategyStub,
+    KnowledgeGraphStrategy,
     RetrievalStrategy,
     WorkerAnswer,
     WorkerCitation,
@@ -84,7 +87,10 @@ MAX_INDEX_REQUEST_BYTES = MAX_WORKER_PDF_BYTES * 2 + 64 * 1024
 MAX_ASK_REQUEST_BYTES = 64 * 1024
 _PRIVATE_ROUTES = {"/v1/index", "/v1/ask"}
 logger = logging.getLogger(__name__)
-_RETRIEVAL_STRATEGIES: dict[str, RetrievalStrategy] = {"kg": KnowledgeGraphStrategyStub()}
+# A strategy is built per request: it needs that request's store, configuration and tracker.
+_STRATEGY_FACTORIES: dict[
+    str, Callable[[WorkerObjectStore, Config, Tracker], RetrievalStrategy]
+] = {"kg": KnowledgeGraphStrategy}
 _INDEX_GATE = threading.BoundedSemaphore(MAX_WORKER_CONCURRENT_INDEXES)
 
 bearer = HTTPBearer(auto_error=False, scheme_name="BearerAuth")
@@ -655,7 +661,9 @@ def index_private_document(
                 except (WorkerArtifactError, AssetStorageError) as exc:
                     raise _worker_artifact_error(exc) from None
                 if cached is not None and (
-                    strategy == "kg" or _vectors_are_current(store, cached, config, tracker)
+                    _graph_is_current(store, cached, tracker)
+                    if strategy == "kg"
+                    else _vectors_are_current(store, cached, config, tracker)
                 ):
                     return PrivateIndexResponse(
                         strategy=strategy,
@@ -696,6 +704,8 @@ def index_private_document(
                         ) from None
                 if strategy == "vector":
                     _store_document_vectors(store, document, config, tracker)
+                else:
+                    _store_document_graph(store, document, config, tracker)
                 return PrivateIndexResponse(
                     strategy=strategy,
                     owner_id=request.owner_id,
@@ -706,6 +716,39 @@ def index_private_document(
                 )
     finally:
         _INDEX_GATE.release()
+
+
+def _graph_is_current(store: WorkerObjectStore, document: WorkerDocument, tracker: Tracker) -> bool:
+    """A kg document is only cached when its graph is there; retrieval has no fallback."""
+    with tracker.stage("worker_graph_lookup", document_id=document.document_id):
+        return store.load_graph(document.owner_id, document.document_id) is not None
+
+
+def _store_document_graph(
+    store: WorkerObjectStore, document: WorkerDocument, config: Config, tracker: Tracker
+) -> None:
+    """Extract this document's entities and persist its graph, so /v1/ask has one to read."""
+    try:
+        crops: dict[str, tuple[bytes, str]] = {}
+        for asset in document.inventory.assets:
+            if asset.type == "table" or asset.object_key is None or asset.content_type is None:
+                continue
+            data = store.load_asset(document.owner_id, document.document_id, asset.object_key)
+            crops[asset.asset_id] = (data, asset.content_type)
+        extraction = extract_semantics(document.inventory, crops, config, tracker)
+        semantic = semantic_payload(document.inventory, extraction)
+        turtle = build_turtle(document.inventory, document.owner_id, semantic)
+        with tracker.stage("worker_graph_store", document_id=document.document_id):
+            store.save_graph(document.owner_id, document.document_id, turtle)
+    except ConfigError:
+        raise WorkerAPIError(
+            503, "provider_unavailable", "Extraction provider is unavailable"
+        ) from None
+    except (WorkerArtifactError, AssetStorageError) as exc:
+        raise _worker_artifact_error(exc) from None
+    except Exception as exc:
+        logger.warning("worker graph indexing failed exception_class=%s", type(exc).__name__)
+        raise WorkerAPIError(502, "processing_failed", "PDF could not be processed") from None
 
 
 def _vectors_are_current(
@@ -891,7 +934,9 @@ def ask_private_documents(
                             documents.append(document)
                     with tracker.stage("worker_retrieve", strategy=strategy):
                         if strategy == "kg":
-                            result = _RETRIEVAL_STRATEGIES["kg"].answer(request.question, documents)
+                            result = _STRATEGY_FACTORIES["kg"](store, run_config, tracker).answer(
+                                request.question, documents
+                            )
                         else:
                             result = _vector_answer(
                                 request.question, documents, config, tracker, store

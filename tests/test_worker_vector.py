@@ -513,12 +513,10 @@ def test_vector_strategy_requires_hosted_embeddings_and_kg_stays_unchanged(
             json={**_ask_payload(document.document_id), "strategy": "kg"},
         )
     assert process_calls == []
+    # kg never reaches an embedder either: it reads the graph, and there is none here.
     assert load_calls == []
-    assert kg.status_code == 200
-    event = json.loads(kg.text)
-    assert event["data"]["strategy"] == "kg"
-    assert event["data"]["answer"] == "Not answerable"
-    assert event["data"]["citations"] == []
+    assert kg.status_code == 502
+    assert kg.json()["error"]["code"] == "artifact_invalid"
 
 
 def test_vector_strategy_loads_only_the_cloudflare_stanza_from_the_worker_profile(
@@ -574,8 +572,9 @@ def test_vector_strategy_loads_only_the_cloudflare_stanza_from_the_worker_profil
     assert loaded == [hosted, hosted]
     assert legacy.provider == "fastembed"
     assert loaded[0] != legacy
-    assert kg.status_code == 200
-    assert json.loads(kg.text)["data"]["answer"] == "Not answerable"
+    # The kg strategy reads a stored graph, and this document has none: it fails closed.
+    assert kg.status_code == 502
+    assert kg.json()["error"]["code"] == "artifact_invalid"
 
 
 def test_vector_index_reuses_current_vectors_and_rebuilds_when_missing(worker_context, monkeypatch):

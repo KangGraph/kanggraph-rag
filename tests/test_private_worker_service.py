@@ -13,6 +13,7 @@ from reportlab.pdfgen import canvas
 
 from kanggraph_rag import service
 from kanggraph_rag.config import Config, ParserConfig, PathsConfig, WorkerConfig
+from kanggraph_rag.graph.extract import DocumentExtraction
 from kanggraph_rag.parsing.inventory import _inventory_parser_identity
 from kanggraph_rag.types import DocumentInventory, InventoryPage
 from kanggraph_rag.worker_retrieval import WorkerAnswer, WorkerCitation
@@ -94,6 +95,14 @@ class MemoryWorkerStore:
     def load_graph(self, owner_id, document_id):
         self.graph_loads += 1
         return self.graphs.get((owner_id, document_id))
+
+    def save_graph(self, owner_id, document_id, turtle_text):
+        from pyoxigraph import RdfFormat, Store, parse
+
+        graph = Store()
+        for quad in parse(input=turtle_text.encode("utf-8"), format=RdfFormat.TURTLE):
+            graph.add(quad)
+        self.graphs[(owner_id, document_id)] = graph
 
 
 class GroundedStrategy:
@@ -186,6 +195,14 @@ def test_index_checks_digest_before_provider_then_reuses_artifacts(worker_contex
         return inventory
 
     monkeypatch.setattr(service, "process_document", process)
+    extractions = []
+
+    def extract(inventory, images, config, tracker):
+        del images, config, tracker
+        extractions.append(inventory.doc_id)
+        return DocumentExtraction(doc_id=inventory.doc_id)
+
+    monkeypatch.setattr(service, "extract_semantics", extract)
     payload = {
         "owner_id": OWNER,
         "document_id": digest,
@@ -214,6 +231,9 @@ def test_index_checks_digest_before_provider_then_reuses_artifacts(worker_contex
     }
     assert second.json()["cached"] is True
     assert len(process_calls) == store.save_calls == 1
+    # The kg index wrote the graph, and the second request found it instead of extracting again.
+    assert extractions == [digest[:12]]
+    assert (OWNER, digest) in store.graphs
 
 
 def test_private_index_rejects_local_parser_configuration(worker_context, monkeypatch):
@@ -250,7 +270,7 @@ def test_ask_streams_typed_grounded_citations_for_multiple_documents(worker_cont
     first = _seed_document(store, _pdf_bytes())
     second = _seed_document(store, _pdf_bytes(pages=1, padding=7))
     strategy = GroundedStrategy()
-    monkeypatch.setitem(service._RETRIEVAL_STRATEGIES, "kg", strategy)
+    monkeypatch.setitem(service._STRATEGY_FACTORIES, "kg", lambda store, config, tracker: strategy)
     monkeypatch.setattr(
         service,
         "process_document",
@@ -281,7 +301,7 @@ def test_ask_streams_typed_grounded_citations_for_multiple_documents(worker_cont
     assert len(strategy.calls) == 2
 
 
-def test_default_kg_stub_is_honest_and_unsupported_strategies_fail_closed(worker_context):
+def test_default_kg_strategy_fails_closed_and_unsupported_strategies_are_refused(worker_context):
     _config, store = worker_context
     digest = _seed_document(store, _pdf_bytes())
     payload = {
@@ -291,11 +311,10 @@ def test_default_kg_stub_is_honest_and_unsupported_strategies_fail_closed(worker
         "question": "Unanswerable question?",
     }
     with TestClient(service.app) as client:
+        # A document without a stored graph is an error, never a quiet vector lookup.
         response = client.post("/v1/ask", headers=_auth(), json=payload)
-        assert response.status_code == 200
-        event = json.loads(response.text)
-        assert event["data"]["answer"] == "Not answerable"
-        assert event["data"]["citations"] == []
+        assert response.status_code == 502
+        assert response.json()["error"]["code"] == "artifact_invalid"
         for strategy, status, code in (
             ("vector", 503, "hosted_embedding_required"),
             ("hybrid", 501, "strategy_unavailable"),
@@ -317,7 +336,12 @@ def test_invalid_strategy_citations_return_structured_error(worker_context, monk
             del question, documents
             return WorkerAnswer("Unsupported answer", cast(list[WorkerCitation], [object()]))
 
-    monkeypatch.setitem(service._RETRIEVAL_STRATEGIES, "kg", InvalidStrategy())
+    class InvalidStrategyFactory:
+        def __call__(self, store, config, tracker):
+            del store, config, tracker
+            return InvalidStrategy()
+
+    monkeypatch.setitem(service._STRATEGY_FACTORIES, "kg", InvalidStrategyFactory())
     with TestClient(service.app) as client:
         response = client.post(
             "/v1/ask",
