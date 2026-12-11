@@ -38,7 +38,12 @@ from kanggraph_rag.types import (
     InventoryTextBlock,
     StructuredTable,
 )
-from kanggraph_rag.worker_storage import WorkerArtifactError
+from kanggraph_rag.worker_storage import (
+    MAX_WORKER_GRAPH_BYTES,
+    MAX_WORKER_GRAPH_TRIPLES,
+    WorkerArtifactError,
+    WorkerArtifactTooLarge,
+)
 
 PLATFORM = Path(__file__).parents[2] / "eval"
 SOURCE = b"%PDF-synthetic-config-c"
@@ -358,6 +363,36 @@ def test_a_local_graph_store_keeps_the_bounded_atomic_write_and_path_guard(tmp_p
     assert store.load_graph("eval", "0" * 64) is None
     with pytest.raises(WorkerArtifactError, match="escapes the cache directory"):
         store.load_bytes("../escape.png")
+
+
+def test_a_local_graph_store_bounds_are_larger_than_the_worker_limits(tmp_path):
+    # The worker caps uploads at ten pages; the benchmark's documents are hundreds of pages long,
+    # so inheriting the worker's 4 MiB / 100,000-triple ceiling fails a gate on real graphs.
+    store = LocalGraphStore(tmp_path / "artifacts")
+
+    assert store.max_graph_bytes > MAX_WORKER_GRAPH_BYTES
+    assert store.max_graph_triples > MAX_WORKER_GRAPH_TRIPLES
+
+
+def test_a_local_graph_store_accepts_a_graph_just_over_the_worker_size_limit(tmp_path):
+    triple = "<https://k/a> <https://k/b> <https://k/c> .\n"
+    turtle = "# " + "z" * (MAX_WORKER_GRAPH_BYTES + 1 - len(triple)) + "\n" + triple
+    assert len(turtle.encode("utf-8")) > MAX_WORKER_GRAPH_BYTES
+    store = LocalGraphStore(tmp_path / "artifacts")
+
+    store.save_graph("eval", DIGEST, turtle)
+
+    assert store.load_graph("eval", DIGEST) == turtle
+
+
+def test_a_local_graph_store_still_refuses_a_graph_over_its_own_ceiling(tmp_path):
+    store = LocalGraphStore(tmp_path / "artifacts")
+    with pytest.raises(WorkerArtifactTooLarge, match="size limit"):
+        store.save_graph("eval", DIGEST, "x" * (store.max_graph_bytes + 1))
+
+    triples_capped = LocalGraphStore(tmp_path / "capped", max_graph_triples=0)
+    with pytest.raises(WorkerArtifactTooLarge, match="triple limit"):
+        triples_capped.save_graph("eval", DIGEST, "<https://k/a> <https://k/b> <https://k/c> .")
 
 
 def test_config_c_describe_reports_every_field_b_reports_plus_its_differences(harness):
