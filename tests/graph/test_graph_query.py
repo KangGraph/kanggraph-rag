@@ -3,8 +3,12 @@ from pyoxigraph import Store
 
 from kanggraph_rag.graph import ontology as kg
 from kanggraph_rag.graph.build import build_turtle, document_iri
+from kanggraph_rag.graph.extract import DocumentExtraction, ExtractedEntity, UnitExtraction
 from kanggraph_rag.graph.query import (
     ASSETS_ON_PAGE,
+    CO_OCCURRING,
+    DEPICTS_OR_EXPLAINS,
+    EVIDENCE_FOR,
     SECTION_ITEMS,
     SECTION_TRAIL,
     TEMPLATES,
@@ -14,6 +18,7 @@ from kanggraph_rag.graph.query import (
     load_document_graph,
     run_query,
 )
+from kanggraph_rag.graph.semantic import link_same_as, owner_entity_index, semantic_payload
 from kanggraph_rag.types import DocumentInventory
 
 PLACEHOLDER = "{values}"
@@ -44,9 +49,12 @@ def probe(name: str, where: str) -> Template:
     )
 
 
-def test_only_the_four_provable_templates_ship():
+def test_only_the_seven_provable_templates_ship():
     assert sorted(TEMPLATES) == [
         "assets_on_page",
+        "co_occurring",
+        "depicts_or_explains",
+        "evidence_for",
         "section_items",
         "section_trail",
         "text_referring_to",
@@ -235,3 +243,240 @@ def test_each_document_stays_in_its_own_named_graph(
     assert run_query(store, ASSETS_ON_PAGE, {"doc": other, "page": 1}, graphs=[base]) == []
     # nothing is visible until the caller names the graphs
     assert run_query(store, ASSETS_ON_PAGE, {"doc": base, "page": 1}) == []
+
+
+def semantic_graph(
+    inventories: list[DocumentInventory],
+    owner: str,
+    entities: dict[str, list[tuple[str, float, bool]]],
+) -> Store:
+    """One store whose every named graph carries entities extracted from its own page 1."""
+    store = Store()
+    for inventory in inventories:
+        base = document_iri(inventory.doc_id)
+        found = entities.get(base, [])
+        extraction = DocumentExtraction(
+            doc_id=inventory.doc_id,
+            units=(
+                UnitExtraction(
+                    unit="page/1",
+                    page=1,
+                    kind="text",
+                    excerpt="page 1 text",
+                    entities=tuple(
+                        ExtractedEntity(name=name, confidence=confidence, explained=explained)
+                        for name, confidence, explained in found
+                    ),
+                    model_id="test/model-returned",
+                ),
+            ),
+        )
+        payload = semantic_payload(inventory, extraction)
+        load_document_graph(store, base, build_turtle(inventory, owner, payload))
+    return store
+
+
+def test_depicts_or_explains_returns_the_asset_that_depicts_and_the_text_that_explains(
+    inventory: DocumentInventory, owner: str
+):
+    base = document_iri(inventory.doc_id)
+    store = Store()
+    extraction = DocumentExtraction(
+        doc_id=inventory.doc_id,
+        units=(
+            UnitExtraction(
+                unit="page/2",
+                page=2,
+                kind="text",
+                excerpt="page 2 text",
+                entities=(ExtractedEntity(name="Pipeline", confidence=0.9, explained=True),),
+                model_id="test/model-returned",
+            ),
+            UnitExtraction(
+                unit="asset/asset-0002",
+                page=2,
+                kind="visual",
+                excerpt="Figure on page 2",
+                entities=(ExtractedEntity(name="Pipeline", confidence=0.8),),
+                model_id="test/model-returned",
+            ),
+        ),
+    )
+    payload = semantic_payload(inventory, extraction)
+    load_document_graph(store, base, build_turtle(inventory, owner, payload))
+
+    rows = run_query(
+        store,
+        DEPICTS_OR_EXPLAINS,
+        {"entity": f"{base}entity/pipeline"},
+        graphs=[base],
+    )
+
+    assert [(row["node"].value.rsplit("/", 1)[0], row["relation"].value) for row in rows] == [
+        (f"{base}asset", "depicts"),
+        (f"{base}page", "explains"),
+    ]
+    assert [row["page"].value for row in rows] == ["2", "2"]
+    assert rows[0]["caption"].value == "Figure 1: pipeline overview"
+
+
+def test_co_occurring_returns_the_entities_mentioned_with_it(
+    inventory: DocumentInventory, owner: str
+):
+    base = document_iri(inventory.doc_id)
+    store = semantic_graph(
+        [inventory],
+        owner,
+        {base: [("Pipeline", 0.9, False), ("Router", 0.8, False), ("BGE-M3", 0.7, False)]},
+    )
+
+    rows = run_query(store, CO_OCCURRING, {"entity": f"{base}entity/router"}, graphs=[base])
+
+    assert [row["label"].value for row in rows] == ["BGE-M3", "Pipeline"]
+    assert [row["normalizedName"].value for row in rows] == ["bge-m3", "pipeline"]
+
+
+def test_evidence_for_returns_the_page_method_model_and_confidence(
+    inventory: DocumentInventory, owner: str
+):
+    base = document_iri(inventory.doc_id)
+    store = semantic_graph([inventory], owner, {base: [("Pipeline", 0.9, False)]})
+
+    rows = run_query(
+        store,
+        EVIDENCE_FOR,
+        {
+            "subject": f"{base}page/1",
+            "object": f"{base}entity/pipeline",
+            "minConfidence": "0.5",
+        },
+        graphs=[base],
+    )
+
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["evidence"].value == f"{base}evidence/1"
+    assert row["predicate"].value == kg.MENTIONS
+    assert row["page"].value == "1"
+    assert row["method"].value == "llm"
+    assert row["modelId"].value == "test/model-returned"
+    assert row["confidence"].value == "0.9"
+    assert row["snippet"].value == "page 1 text"
+
+
+def test_a_min_confidence_above_the_edge_confidence_returns_nothing(
+    inventory: DocumentInventory, owner: str
+):
+    base = document_iri(inventory.doc_id)
+    store = semantic_graph([inventory], owner, {base: [("Pipeline", 0.4, False)]})
+    values = {"subject": f"{base}page/1", "object": f"{base}entity/pipeline"}
+
+    assert run_query(store, EVIDENCE_FOR, {**values, "minConfidence": "0.5"}, graphs=[base]) == []
+    assert (
+        len(run_query(store, EVIDENCE_FOR, {**values, "minConfidence": "0.4"}, graphs=[base])) == 1
+    )
+
+
+@pytest.mark.parametrize("threshold", ["0.5) } DROP ALL #", "1.5", "-0.1", "many", ""])
+def test_a_min_confidence_that_is_not_a_bound_number_is_refused(threshold: str):
+    with pytest.raises(QueryError, match="confidence"):
+        EVIDENCE_FOR.render(
+            {"subject": "https://k/x", "object": "https://k/y", "minConfidence": threshold}
+        )
+
+
+def test_a_min_confidence_is_bound_and_never_interpolated():
+    query = EVIDENCE_FOR.render(
+        {"subject": "https://k/x", "object": "https://k/y", "minConfidence": "0.5"}
+    )
+
+    row = "VALUES (?subject ?object ?minConfidence) { (<https://k/x> <https://k/y> "
+    assert row in query.replace("\n", " ")
+    assert '"0.5"^^<http://www.w3.org/2001/XMLSchema#decimal>' in query
+    assert "FILTER(?confidence >= ?minConfidence)" in query
+
+
+def test_an_injection_attempt_through_a_semantic_entity_iri_is_refused(
+    inventory: DocumentInventory, owner: str
+):
+    store = semantic_graph([inventory], owner, {})
+    before = len(store)
+
+    with pytest.raises(QueryError, match="absolute IRI"):
+        run_query(store, DEPICTS_OR_EXPLAINS, {"entity": 'https://k/" } DROP ALL #'})
+    with pytest.raises(QueryError, match="absolute IRI"):
+        run_query(store, CO_OCCURRING, {"entity": "entity/pipeline"})
+    assert len(store) == before
+
+
+def test_a_same_as_link_is_visible_only_while_both_graphs_are(
+    inventory: DocumentInventory, other_inventory: DocumentInventory, owner: str
+):
+    base, other = document_iri(inventory.doc_id), document_iri(other_inventory.doc_id)
+    first = semantic_payload(
+        inventory,
+        DocumentExtraction(
+            doc_id=inventory.doc_id,
+            units=(
+                UnitExtraction(
+                    unit="page/1",
+                    page=1,
+                    kind="text",
+                    excerpt="page 1 text",
+                    entities=(ExtractedEntity(name="Pipeline", confidence=0.9),),
+                    model_id="test/model-returned",
+                ),
+            ),
+        ),
+    )
+    second = semantic_payload(
+        other_inventory,
+        DocumentExtraction(
+            doc_id=other_inventory.doc_id,
+            units=(
+                UnitExtraction(
+                    unit="page/1",
+                    page=1,
+                    kind="text",
+                    excerpt="other page",
+                    entities=(ExtractedEntity(name="pipeline", confidence=0.7),),
+                    model_id="test/model-returned",
+                ),
+            ),
+        ),
+    )
+    index = owner_entity_index({base: build_turtle(inventory, owner, first)}, owner)
+    linked = link_same_as(second, index)
+
+    store = Store()
+    load_document_graph(store, base, build_turtle(inventory, owner, first))
+    load_document_graph(store, other, build_turtle(other_inventory, owner, linked))
+
+    rows = run_query(
+        store,
+        EVIDENCE_FOR,
+        {
+            "subject": f"{other}entity/pipeline",
+            "object": f"{base}entity/pipeline",
+            "minConfidence": "0",
+        },
+        graphs=[base, other],
+    )
+    assert len(rows) == 1
+
+    # The link is stored once, so an expired older graph stops resolving: following it into the
+    # older entity's label needs the older graph to be visible.
+    follow = Template(
+        name="follow_same_as",
+        parameters={"entity": "iri"},
+        body="PREFIX kg: <"
+        + kg.KG
+        + ">\nSELECT DISTINCT ?label WHERE {\n  "
+        + PLACEHOLDER
+        + "\n  ?entity kg:sameAs ?other .\n  ?other kg:label ?label .\n}",
+    )
+    values = {"entity": f"{other}entity/pipeline"}
+    assert [
+        row["label"].value for row in run_query(store, follow, values, graphs=[base, other])
+    ] == ["Pipeline"]
+    assert run_query(store, follow, values, graphs=[other]) == []
