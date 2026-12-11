@@ -1,0 +1,99 @@
+# Configuration C evaluation profile: the shared multimodal inventory + a knowledge graph, no
+# vectors. Every answer, caption, parser, chunking, retrieval and worker setting below is copied
+# verbatim from config-b-eval.toml, because A/B/C must differ only in retrieval. Prices, the
+# caption model and the answer budget are inherited unchanged; [extraction] and [graph] are the
+# only additions. Paths are relative to eval/. Do not put API keys here.
+
+[llm]
+base_url = "https://kiyararouter.web.id/v1"
+model = "z-ai/glm-5.3-flash"
+api_key_env = "AI_API_KEY"   # name of the environment variable that holds the key
+temperature = 0.0
+max_output_tokens = 2048
+timeout_s = 120.0
+extra_body = { thinking = { type = "enabled", clear_thinking = false } }
+
+# USD per 1M tokens, from the router's published rates. The evaluation profile keys off the
+# provider-reported model, with a documented fallback to the requested id because this router
+# remaps the same model onto several upstream names (zai/, cb/, mv/ prefixes seen live).
+[llm.pricing]
+input = 0.01
+output = 0.125
+cached_input = 0.002
+
+# Inherited from B only so that both configurations hash the same preparation identity and
+# therefore read the same prepared artifacts: B's identity includes the embedding stanza, and an
+# identity is shared only while both sides hash the same values. Configuration C never reads
+# vectors.json and never loads an embedder; there are no embeddings anywhere in C.
+[vector_embedding]
+provider = "cloudflare"
+model = "@cf/google/embeddinggemma-2"
+api_key_env = "CLOUDFLARE_API_TOKEN"
+batch_size = 8
+
+[vector_embedding.pricing]
+input = 0.0017
+
+[retrieval]
+backend = "numpy"
+top_k = 5
+# Shared Configuration B formatted-excerpt budget (characters, not tokens). C passes the same bound
+# into ask(), so A/B/C present the answer model with the same character budget.
+context_max_chars = 12000
+
+[chunking]
+max_chars = 1200
+
+[parser]
+# Local Docling extractor: PDFs do not leave the machine. Figure crops still go to the caption and
+# extraction models, so those models must be approved for image input.
+provider = "docling"
+ocr = false
+
+# Captions are identical to B's, deliberately: C reads the crops and captions B prepared, so any
+# difference would fork the prepared scope and caption the corpus twice. See config-b-eval.toml for
+# the measurements behind the lowest reasoning depth, the 8192 budget, the 180 s timeout and the
+# four attempts behind concurrency 4.
+[asset_caption]
+extra_body = { reasoning_effort = "low" }
+max_output_tokens = 8192
+concurrency = 4
+temperature = 0.0
+timeout_s = 180.0
+
+# Entity extraction for the graph (KAN-15). GLM-5.3-Flash cannot disable reasoning on this router,
+# and reasoning tokens count against the output cap, so extraction takes the documented lowest
+# depth and a budget that fits reasoning plus a JSON reply. model unset keeps [llm].model, which is
+# the same answer model B uses. temperature 0 keeps extracted entities reproducible between runs.
+# Prices, timeouts and concurrency never enter the extraction cache key, so only content-affecting
+# values appear here; extraction prices fall back to [llm.pricing] because it is the same model.
+[extraction]
+extra_body = { reasoning_effort = "low" }
+max_output_tokens = 8192
+temperature = 0.0
+concurrency = 4
+timeout_s = 180.0
+
+# Graph retrieval (KAN-16). hops is the expansion limit from a seed; max_seeds caps each of the
+# three seed sources (exact names, FTS5 keyword search, page/figure anchors); max_nodes bounds both
+# the expanded node set and the number of context chunks, on top of [retrieval].top_k and
+# context_max_chars; max_image_assets caps how many original crops ride along with the text;
+# fts_limit caps the keyword search's raw hits before they are resolved to nodes; and
+# question_analysis chooses the paid analysis call ("llm") or the deterministic ablation.
+[graph]
+hops = 2
+max_seeds = 12
+max_nodes = 40
+max_image_assets = 3
+question_analysis = "llm"
+fts_limit = 20
+
+[paths]
+cache_dir = ".cache"
+runs_dir = "runs"
+
+# Identical to B: an in-process benchmark is not an HTTP upload, so this bound is deliberately above
+# the private worker's 5 MiB / 10 pages. Exceeding it fails closed; the PDF is never truncated.
+[worker]
+max_pdf_bytes = 134217728   # 128 MiB
+max_pages = 500
