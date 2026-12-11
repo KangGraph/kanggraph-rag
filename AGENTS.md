@@ -23,6 +23,7 @@ uv run --env-file .env kanggraph-rag ask <pdf> "<question>"   # real run; needs 
 src/kanggraph_rag/
   types.py config.py tracker.py llm.py    shared leaves, depend on nothing else here
   parsing/ indexing/ retrieval/ answering/   one package per pipeline stage
+  graph/                                  offline structural KG, no model call
   pipeline.py                             index_pdf and ask: the only orchestration
   cli.py                                  argparse wrapper over pipeline.py
 tests/                                    mirrors src; stage tests go in tests/<stage>/
@@ -36,7 +37,10 @@ Top-level `eval/` holds configs, examples, snapshots, documentation and ignored 
 `kg-eval` is an entry point of the root package. Evaluation-only dependencies remain in the
 root development group; production `--no-dev` installs omit those dependencies. Test names
 are unique across stage directories. Evaluation calls the shared Python pipeline.
-Planned: `graph/` (KAN-12, 15, 17). Add a folder when its ticket starts, not before.
+The `graph/` package (KAN-12) is the structural layer: `ontology.py` holds the `kg:` terms,
+`build.py` turns one parsed inventory into that document's Turtle, and `query.py` holds fixed,
+guarded SPARQL templates. It makes no model call. KAN-15 adds entities, semantic edges and
+evidence nodes on top; KAN-17 adds the retrieval templates. Add a folder when its ticket starts.
 
 ## Rules
 

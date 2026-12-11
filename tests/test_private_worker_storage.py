@@ -215,3 +215,31 @@ def test_worker_vector_artifacts_are_owner_scoped_and_bounded():
     client.objects[key]["body"] = b"\xff"
     with pytest.raises(WorkerArtifactError, match="vectors"):
         store.load_vectors(OWNER, digest)
+
+
+def test_saved_graph_round_trips_and_matches_the_read_bounds(monkeypatch):
+    client = MemoryS3()
+    store = S3WorkerStore("private-test-bucket", client)
+    digest = hashlib.sha256(b"synthetic graph").hexdigest()
+    turtle = (
+        "@prefix kg: <https://kanggraph.example/ns#> .\n"
+        f"<https://kanggraph.example/id/doc/{digest[:12]}/> a kg:Document .\n"
+    )
+
+    store.save_graph(OWNER, digest, turtle)
+
+    key = ("private-test-bucket", f"docs/{OWNER}/{digest}/graph.ttl")
+    assert client.objects[key]["content_type"] == "text/turtle"
+    graph = store.load_graph(OWNER, digest)
+    assert graph is not None
+    assert len(graph) == 1
+    assert store.load_graph("other-owner", digest) is None
+    with pytest.raises(ValueError, match="owner and document identifiers"):
+        store.save_graph("../other-owner", digest, turtle)
+    with pytest.raises(WorkerArtifactError, match="not valid Turtle"):
+        store.save_graph(OWNER, digest, "not turtle {{{")
+    with pytest.raises(WorkerArtifactTooLarge, match="size limit"):
+        store.save_graph(OWNER, digest, "x" * (MAX_WORKER_GRAPH_BYTES + 1))
+    monkeypatch.setattr("kanggraph_rag.worker_storage.MAX_WORKER_GRAPH_TRIPLES", 0)
+    with pytest.raises(WorkerArtifactTooLarge, match="triple limit"):
+        store.save_graph(OWNER, digest, turtle)
