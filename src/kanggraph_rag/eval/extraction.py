@@ -36,6 +36,38 @@ _FORMATS: dict[str, Literal["Integer", "Float", "String", "List"]] = {
     "string": "String",
     "list": "List",
 }
+# A rejected format literal comes from the benchmark's fixed vocabulary only when it is one bare
+# word; anything else is reply prose and stays out of the journal.
+_FORMAT_LITERAL = re.compile(r"[A-Za-z]{1,24}")
+
+Refusal = Literal[
+    "no_label",
+    "missing_answer",
+    "empty_answer",
+    "conflicting_answers",
+    "missing_format",
+    "unsupported_format",
+]
+
+
+class UnparseableExtraction(ValueError):
+    """A refused reply, with the machine-readable reason a journal entry may name.
+
+    ``refusal`` is the code alone, plus the rejected literal when it is a single alphabetic token
+    such as ``None``. Quoting one is safe because it comes from a fixed vocabulary; the reply's
+    own prose never is.
+    """
+
+    def __init__(self, message: str, code: Refusal, literal: str = "") -> None:
+        super().__init__(message)
+        self.code = code
+        self.literal = literal
+
+    @property
+    def refusal(self) -> str:
+        if self.literal and _FORMAT_LITERAL.fullmatch(self.literal):
+            return f"{self.code}:{self.literal}"
+        return self.code
 
 
 def _value(block: str) -> str:
@@ -59,7 +91,9 @@ def parse_extraction(text: str) -> Extraction:
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
     labels = list(_LABEL.finditer(normalized))
     if not labels:
-        raise ValueError("invalid extractor output; expected official two-field format")
+        raise UnparseableExtraction(
+            "invalid extractor output; expected official two-field format", "no_label"
+        )
     values: dict[str, list[str]] = {}
     for index, label in enumerate(labels):
         end = labels[index + 1].start() if index + 1 < len(labels) else len(normalized)
@@ -67,18 +101,31 @@ def parse_extraction(text: str) -> Extraction:
     answers = values.get("extracted answer", [])
     formats = values.get("answer format", [])
     if "" in answers:
-        raise ValueError("invalid extractor output; extracted answer is empty")
+        raise UnparseableExtraction(
+            "invalid extractor output; extracted answer is empty", "empty_answer"
+        )
     if not answers:
-        raise ValueError("invalid extractor output; extracted answer is missing")
+        raise UnparseableExtraction(
+            "invalid extractor output; extracted answer is missing", "missing_answer"
+        )
     # Two different answers mean the reply contradicts itself; there is no safe pick.
     if len(set(answers)) > 1:
-        raise ValueError(f"invalid extractor output; conflicting answers {sorted(set(answers))}")
+        raise UnparseableExtraction(
+            f"invalid extractor output; conflicting answers {sorted(set(answers))}",
+            "conflicting_answers",
+        )
     if not formats:
-        raise ValueError("invalid extractor output; answer format is missing")
+        raise UnparseableExtraction(
+            "invalid extractor output; answer format is missing", "missing_format"
+        )
     literals = [format_value.strip("*_`.,;: ") for format_value in formats]
     recognized = [literal for literal in literals if literal.lower() in _FORMATS]
     if not recognized:
-        raise ValueError(f"invalid extractor output; unsupported answer format {literals[0]!r}")
+        raise UnparseableExtraction(
+            f"invalid extractor output; unsupported answer format {literals[0]!r}",
+            "unsupported_format",
+            literals[0],
+        )
     return Extraction(
         answer=answers[0], answer_format=_FORMATS[recognized[0].lower()], raw_response=text
     )
@@ -123,16 +170,51 @@ def _capture_unparseable(text: str) -> None:
         pass
 
 
-def _unparseable_message(finish_reason, reasoning_tokens, content_chars) -> str:
-    """Name only the discriminating facts, so no reply text reaches the journal."""
+def _finish_reason(finish_reason) -> str:
+    """Keep a short provider token, so a forged finish reason cannot carry text into a message."""
     reason = finish_reason.lower() if isinstance(finish_reason, str) else ""
-    if not _SAFE_REASON.fullmatch(reason):
-        reason = "unknown"
+    return reason if _SAFE_REASON.fullmatch(reason) else "unknown"
+
+
+def _unparseable_message(finish_reason, reasoning_tokens, content_chars, refusal) -> str:
+    """Name only the discriminating facts, so no reply text reaches the journal."""
+    reason = _finish_reason(finish_reason)
     tokens = "unknown" if reasoning_tokens is None else reasoning_tokens
-    detail = f"finish_reason={reason}, reasoning_tokens={tokens}, content_chars={content_chars}"
+    detail = (
+        f"finish_reason={reason}, reasoning_tokens={tokens}, content_chars={content_chars}, "
+        f"refusal={refusal}"
+    )
     if reason in _TRUNCATED:
         return f"LLM extraction output was not parseable, output truncated ({detail})"
     return f"LLM extraction output was not parseable ({detail})"
+
+
+# The router sometimes answers with a DeepSeek moderation preamble instead of a completion. It
+# holds no answer field, so no parser can recover one; it lands randomly per call rather than per
+# question, which is why every gate run lost a different handful of questions.
+_SAFETY_MARKER = "<ds_safety>"
+
+
+def _safety_message(finish_reason, content_chars) -> str:
+    """Name the router artefact; the preamble's own text stays out of the journal."""
+    return (
+        "LLM extraction output was the router safety preamble, not an answer "
+        f"(finish_reason={_finish_reason(finish_reason)}, content_chars={content_chars})"
+    )
+
+
+def _choice(body: dict) -> dict:
+    choices = body.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        return choices[0]
+    return {}
+
+
+def _content(choice: dict) -> str:
+    """Missing or non-text content is an empty reply, not a crash."""
+    message = choice.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    return content if isinstance(content, str) else ""
 
 
 # The paid paths' shared rule, applied to the extractor: four attempts in total, and only a
@@ -143,7 +225,10 @@ def _retryable(error: Exception) -> bool:
 
     A timeout or dropped connection never got an answer, a 5xx means the provider was momentarily
     unable to serve, and a 429 asks for a slower pace. Every other status is the request's own
-    fault, and a 200 whose body is not usable repeats on a retry.
+    fault. Nor does an unusable 200 body repeat on a retry, with one exception: the router's
+    safety preamble is a provider artefact rather than a reply, so that attempt does retry, while
+    any other unusable body fails at once instead of spending four paid calls on a real prompt
+    problem. The extractor flags the preamble itself; this classifier only sees transport errors.
     """
     if isinstance(error, httpx.HTTPStatusError):
         status = error.response.status_code
@@ -243,6 +328,17 @@ class OpenAICompatibleExtractor:
                     usage=list(failed),
                     retryable=_retryable(error),
                 ) from error
+            choice = _choice(body)
+            content = _content(choice)
+            if _SAFETY_MARKER in content:
+                # Nothing to parse, but the artefact is random per call, so the answer is one
+                # attempt away; every attempt keeps its own usage row.
+                failed.append(record)
+                raise StageError(
+                    _safety_message(choice.get("finish_reason"), len(content)),
+                    usage=list(failed),
+                    retryable=True,
+                )
             return body, record
 
         try:
@@ -300,22 +396,17 @@ class OpenAICompatibleExtractor:
                 "Extraction provider returned invalid usage; available charge retained",
                 usage=[*failed, record],
             ) from error
-        choices = body.get("choices")
-        choice = (
-            choices[0]
-            if isinstance(choices, list) and choices and isinstance(choices[0], dict)
-            else {}
-        )
-        message = choice.get("message")
-        content = message.get("content") if isinstance(message, dict) else None
-        # Missing or non-text content is a parse failure with nothing visible, not a crash.
-        content = content if isinstance(content, str) else ""
+        choice = _choice(body)
+        content = _content(choice)
         try:
             parsed = parse_extraction(content)
-        except ValueError as error:
+        except UnparseableExtraction as error:
             _capture_unparseable(content)
             detail = _unparseable_message(
-                choice.get("finish_reason"), record.reasoning_tokens, len(content)
+                choice.get("finish_reason"),
+                record.reasoning_tokens,
+                len(content),
+                error.refusal,
             )
             raise StageError(detail, usage=[*failed, record]) from error
         parsed.usage = [*failed, record]
