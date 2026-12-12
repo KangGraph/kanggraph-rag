@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from kanggraph_rag import retry
-from kanggraph_rag.eval.extraction import OpenAICompatibleExtractor
+from kanggraph_rag.eval.extraction import OpenAICompatibleExtractor, parse_extraction
 from kanggraph_rag.eval.pipelines.protocol import StageError
 
 SUCCESS_BODY = {
@@ -13,6 +13,26 @@ SUCCESS_BODY = {
     "choices": [{"message": {"content": "Extracted answer: 8\nAnswer format: Integer"}}],
     "usage": {"prompt_tokens": 10, "completion_tokens": 2},
 }
+
+# Captured from Configuration C: the router's DeepSeek moderation preamble returned as the whole
+# completion, with no field a parser can read.
+SAFETY_PREAMBLE = (
+    "<ds_safety>[用户未成年]否\n"
+    "[分类]其他\n"
+    "[判定]模型回答仅客观提取遥感卫星星座的用途，不涉及政治或色情内容。\n"
+    "[规则]无</ds_safety>Safe"
+)
+
+
+def preamble_body():
+    return {
+        "id": "preamble",
+        "model": "configured-cheap-model",
+        "choices": [
+            {"message": {"content": SAFETY_PREAMBLE}, "finish_reason": "stop"},
+        ],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 2},
+    }
 
 
 @pytest.fixture
@@ -119,6 +139,58 @@ def test_first_attempt_success_never_waits(monkeypatch, tmp_path, retry_hooks):
     assert len(requests) == 1
     assert len(parsed.usage) == 1
     assert retry_hooks == []
+
+
+def test_router_safety_preamble_is_retried_and_the_retry_recovers(
+    monkeypatch, tmp_path, retry_hooks
+):
+    extractor, client, requests = scripted_extractor(
+        monkeypatch, tmp_path, [httpx.Response(200, json=preamble_body())]
+    )
+    with client:
+        parsed = extractor.extract("Which value?", "The value is 8.")
+
+    # The artefact is random per call, so one retry recovers the answer instead of losing it.
+    assert parsed.answer == "8"
+    assert len(requests) == 2
+    assert [record.stage for record in parsed.usage] == ["extraction", "extraction"]
+    assert parsed.usage[0].call_id != parsed.usage[1].call_id
+    assert retry_hooks == [1.5]
+
+
+def test_router_safety_preamble_on_every_attempt_is_terminal_with_per_attempt_usage(
+    monkeypatch, tmp_path, retry_hooks
+):
+    steps = [httpx.Response(200, json=preamble_body()) for _ in range(4)]
+    extractor, client, requests = scripted_extractor(monkeypatch, tmp_path, steps)
+    with client, pytest.raises(StageError) as error:
+        extractor.extract("Which value?", "The value is 8.")
+
+    assert len(requests) == 4
+    assert len(error.value.usage) == 4
+    assert {record.stage for record in error.value.usage} == {"extraction"}
+    assert len({record.call_id for record in error.value.usage}) == 4
+    assert retry_hooks == [1.5, 6.0, 12.0]
+    # The journal can tell this apart from an ordinary malformed reply, and never sees the text.
+    assert "router safety preamble" in str(error.value)
+    assert "ds_safety" not in str(error.value)
+
+
+def test_ordinary_malformed_reply_is_terminal_on_the_first_attempt(
+    monkeypatch, tmp_path, retry_hooks
+):
+    malformed = dict(SUCCESS_BODY, choices=[{"message": {"content": "The answer is 8"}}])
+    extractor, client, requests = scripted_extractor(
+        monkeypatch, tmp_path, [httpx.Response(200, json=malformed)]
+    )
+    with client, pytest.raises(StageError) as error:
+        extractor.extract("q", "8")
+
+    # Without a safety marker the reply is the model's own fault, so it costs exactly one call.
+    assert len(requests) == 1
+    assert len(error.value.usage) == 1
+    assert retry_hooks == []
+    assert error.value.retryable is False
 
 
 @pytest.mark.parametrize("valid", [True, False])
@@ -239,6 +311,30 @@ def test_failed_extractor_request_records_unknown_cost(monkeypatch, tmp_path, re
         assert "synthetic-key" not in str(error.value)
 
 
+def test_unparseable_message_carries_the_refusal_code_and_not_the_reply(monkeypatch, tmp_path):
+    reply = "The answer is SENTINEL"
+    error = extraction_failure(monkeypatch, tmp_path, unparseable_body(reply))
+
+    assert "refusal=no_label" in str(error)
+    assert "SENTINEL" not in str(error)
+
+
+def test_unsupported_format_names_itself_only_from_the_format_vocabulary(monkeypatch, tmp_path):
+    error = extraction_failure(
+        monkeypatch, tmp_path, unparseable_body("Extracted answer: 8\nAnswer format: None")
+    )
+    assert "refusal=unsupported_format:None" in str(error)
+
+    # A literal that is really prose is not echoed, and a recognized literal still parses.
+    prose = extraction_failure(
+        monkeypatch,
+        tmp_path,
+        unparseable_body("Extracted answer: 8\nAnswer format: String or Integer"),
+    )
+    assert str(prose).endswith("refusal=unsupported_format)")
+    assert parse_extraction("Extracted answer: 8\nAnswer format: Integer").answer == "8"
+
+
 def extraction_failure(monkeypatch, tmp_path, body):
     """Run one paid call whose 200 reply cannot be parsed and return the StageError."""
     monkeypatch.setenv("TEST_EXTRACTOR_URL", "https://fixture.invalid/v1")
@@ -261,17 +357,23 @@ def extraction_failure(monkeypatch, tmp_path, body):
 
 
 @pytest.mark.parametrize(
-    ("finish_reason", "content", "truncated"),
+    ("finish_reason", "content", "truncated", "refusal"),
     [
-        pytest.param("length", "", True, id="truncated-empty"),
-        pytest.param("max_tokens", "", True, id="truncated-vendor-spelling"),
-        pytest.param("length", "Extracted answer: 10", True, id="truncated-partial"),
-        pytest.param("stop", "Extracted answer: 10", False, id="formatting-partial"),
-        pytest.param("stop", "The answer is eighty SENTINEL", False, id="formatting-prose"),
+        pytest.param("length", "", True, "no_label", id="truncated-empty"),
+        pytest.param("max_tokens", "", True, "no_label", id="truncated-vendor-spelling"),
+        pytest.param(
+            "length", "Extracted answer: 10", True, "missing_format", id="truncated-partial"
+        ),
+        pytest.param(
+            "stop", "Extracted answer: 10", False, "missing_format", id="formatting-partial"
+        ),
+        pytest.param(
+            "stop", "The answer is eighty SENTINEL", False, "no_label", id="formatting-prose"
+        ),
     ],
 )
 def test_unparseable_reply_distinguishes_truncation_from_formatting(
-    monkeypatch, tmp_path, finish_reason, content, truncated
+    monkeypatch, tmp_path, finish_reason, content, truncated, refusal
 ):
     body = {
         "id": "replay-1",
@@ -289,7 +391,7 @@ def test_unparseable_reply_distinguishes_truncation_from_formatting(
         prefix += ", output truncated"
     assert str(error) == (
         f"{prefix} (finish_reason={finish_reason}, reasoning_tokens=213, "
-        f"content_chars={len(content)})"
+        f"content_chars={len(content)}, refusal={refusal})"
     )
     assert error.usage[0].reasoning_tokens == 213
     assert not content or content not in str(error)
@@ -314,7 +416,7 @@ def test_unparseable_reply_without_a_usable_finish_reason_does_not_crash(
     error = extraction_failure(monkeypatch, tmp_path, {"choices": [choice]})
     assert str(error) == (
         "LLM extraction output was not parseable "
-        "(finish_reason=unknown, reasoning_tokens=unknown, content_chars=7)"
+        "(finish_reason=unknown, reasoning_tokens=unknown, content_chars=7, refusal=no_label)"
     )
     for leaked in ("FORGED", "SENTINEL"):
         assert leaked not in str(error)
@@ -354,7 +456,8 @@ def test_unparseable_reply_is_captured_only_at_the_debug_path_and_never_leaks(
     assert capture.read_text(encoding="utf-8") == UNPARSEABLE_REPLY
     assert str(error) == (
         "LLM extraction output was not parseable "
-        f"(finish_reason=stop, reasoning_tokens=0, content_chars={len(UNPARSEABLE_REPLY)})"
+        f"(finish_reason=stop, reasoning_tokens=0, content_chars={len(UNPARSEABLE_REPLY)}, "
+        "refusal=missing_format)"
     )
     # Only the sanitized message and usage records can reach the journal, metrics or a report.
     journal_ready = json.dumps([record.model_dump() for record in error.usage], default=str)
