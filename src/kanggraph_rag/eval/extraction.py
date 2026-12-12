@@ -264,18 +264,34 @@ class OpenAICompatibleExtractor:
             )
         try:
             raw_usage = usage_mapping(body.get("usage"))
+            input_tokens = raw_usage.get("prompt_tokens")
+            output_tokens = raw_usage.get("completion_tokens")
+            cached_tokens = usage_mapping(raw_usage.get("prompt_tokens_details")).get(
+                "cached_tokens"
+            )
+            if cached_tokens is None and input_tokens is not None:
+                # Absent cache detail means the provider reported no cache hits, not an unknown
+                # count; a reply with no prompt_tokens at all stays unpriceable instead.
+                cached_tokens = 0
             record = Usage.model_validate(
                 {
                     **record.model_dump(),
                     "model": body.get("model"),
-                    "input_tokens": raw_usage.get("prompt_tokens"),
-                    "output_tokens": raw_usage.get("completion_tokens"),
-                    "cached_input_tokens": usage_mapping(
-                        raw_usage.get("prompt_tokens_details")
-                    ).get("cached_tokens"),
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    "cached_input_tokens": cached_tokens,
                     "reasoning_tokens": usage_mapping(
                         raw_usage.get("completion_tokens_details")
                     ).get("reasoning_tokens"),
+                    # A token-rate basis is a claim about the numbers, not a price: a call whose
+                    # price row is incomplete stays unpriceable, and by_stage.unknown_calls
+                    # remains what measures completeness. A provider charge keeps its own basis.
+                    "cost_basis": record.cost_basis
+                    or (
+                        "token_rates"
+                        if input_tokens is not None and output_tokens is not None
+                        else None
+                    ),
                 },
                 strict=True,
             )

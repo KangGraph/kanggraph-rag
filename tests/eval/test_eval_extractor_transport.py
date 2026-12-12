@@ -361,3 +361,56 @@ def test_unparseable_reply_is_captured_only_at_the_debug_path_and_never_leaks(
     for surface in (str(error), journal_ready):
         assert UNPARSEABLE_REPLY not in surface
         assert "Extracted answer" not in surface
+
+
+def extraction_usage(monkeypatch, tmp_path, usage):
+    """One priced call reporting ``usage``; returns the record the run would journal."""
+    monkeypatch.setenv("TEST_EXTRACTOR_URL", "https://fixture.invalid/v1")
+    monkeypatch.setenv("TEST_EXTRACTOR_KEY", "synthetic-key")
+    body = dict(SUCCESS_BODY, usage=usage)
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=body))
+    ) as client:
+        extractor = OpenAICompatibleExtractor(
+            {
+                "model": "requested",
+                "provider": "mock",
+                "base_url_env": "TEST_EXTRACTOR_URL",
+                "api_key_env": "TEST_EXTRACTOR_KEY",
+            },
+            tmp_path,
+            client=client,
+        )
+        return extractor.extract("q", "8").usage[0]
+
+
+def test_absent_cache_detail_with_reported_prompt_tokens_means_no_cache_hits(monkeypatch, tmp_path):
+    usage = extraction_usage(
+        monkeypatch, tmp_path, {"prompt_tokens": 1000, "completion_tokens": 400}
+    )
+    assert (usage.input_tokens, usage.cached_input_tokens, usage.output_tokens) == (1000, 0, 400)
+    assert usage.cost_basis == "token_rates"
+
+
+def test_reported_cache_hits_survive_the_usage_record(monkeypatch, tmp_path):
+    usage = extraction_usage(
+        monkeypatch,
+        tmp_path,
+        {
+            "prompt_tokens": 1000,
+            "completion_tokens": 400,
+            "prompt_tokens_details": {"cached_tokens": 512},
+        },
+    )
+    assert usage.cached_input_tokens == 512
+    assert usage.cost_basis == "token_rates"
+
+
+def test_usage_without_token_counts_stays_unknown_including_the_cost_basis(monkeypatch, tmp_path):
+    usage = extraction_usage(monkeypatch, tmp_path, None)
+    assert (usage.input_tokens, usage.cached_input_tokens, usage.output_tokens) == (
+        None,
+        None,
+        None,
+    )
+    assert usage.cost_basis is None
