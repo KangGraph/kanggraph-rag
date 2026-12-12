@@ -441,9 +441,13 @@ class GraphRetriever:
                         continue
                     # The edge is recorded even when the target is already a node: resolving a
                     # node without a chunk follows the edges, not whichever seed arrived first.
-                    if iri not in children:
-                        children.append(iri)
-                    if iri in nodes or len(nodes) >= self.settings.max_nodes:
+                    # A target the node cap refuses gets no edge, so every recorded child has a
+                    # node of its own to resolve instead of a missing one.
+                    if iri in nodes:
+                        if iri not in children:
+                            children.append(iri)
+                        continue
+                    if len(nodes) >= self.settings.max_nodes:
                         continue
                     node = _Node(
                         iri=iri,
@@ -457,6 +461,7 @@ class GraphRetriever:
                     )
                     nodes[iri] = node
                     reached.append(node)
+                    children.append(iri)
                     by_template.setdefault(template, []).append(iri)
                 for template, added in by_template.items():
                     expansions.append(
@@ -544,7 +549,11 @@ class GraphRetriever:
         for iri in self._children.get(node.iri, ()):
             if iri in visited:
                 continue
-            chunk_id = self._chunk_for(self._nodes[iri], visited)
+            child = self._nodes.get(iri)
+            if child is None:
+                # Skip and count: an edge with no node degrades this node to unresolved.
+                continue
+            chunk_id = self._chunk_for(child, visited)
             if chunk_id is not None:
                 return chunk_id
         return None
