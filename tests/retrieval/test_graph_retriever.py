@@ -349,3 +349,31 @@ def test_the_trace_records_every_hop_and_the_final_context(tmp_path):
     assert runner.trace["node_count"] == len(runner.trace["ranked"])
     # The trace survives a JSON round trip: it is what the evaluation adapter records.
     assert json.loads(json.dumps(runner.trace))["context_chunk_ids"] == chunks(retrieved)
+
+
+def test_expansion_at_the_node_cap_records_no_edge_to_a_missing_node(tmp_path):
+    inventory = structure_document()
+    runner = retriever(
+        tmp_path,
+        graph_store([inventory], semantic=pipeline_mentions),
+        {inventory.doc_id: canonical(inventory)},
+        max_nodes=3,
+        hops=2,
+        llm=FakeLLM(text='{"entities": ["Pipeline"], "aliases": [], "question_type": "factual"}'),
+    )
+
+    retrieved = runner.retrieve("What does the pipeline show about accuracy?")
+
+    assert isinstance(retrieved, list)
+    assert len(retrieved) <= runner.trace["context_chunk_cap"] == 3
+    # Every child an edge points at from a materialised node is itself a node: the cap may drop a
+    # target, but then nothing records an edge to it, so resolution cannot meet a missing node.
+    assert set(runner._children) <= set(runner._nodes)
+    for children in runner._children.values():
+        assert set(children) <= set(runner._nodes)
+    # Should an edge ever point at a node that is not there, resolution skips it and the node is
+    # reported unresolved instead of the question dying on a KeyError.
+    entity = f"{document_iri(inventory.doc_id)}entity/pipeline"
+    assert entity in runner.trace["unresolved_nodes"]
+    runner._children[entity].append(f"{document_iri(inventory.doc_id)}page/9")
+    assert runner._chunk_for(runner._nodes[entity]) is None
