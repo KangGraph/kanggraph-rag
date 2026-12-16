@@ -70,9 +70,10 @@ def retriever(
     *,
     owner: str = OWNER,
     llm=None,
+    top_k=5,
     **graph,
 ) -> GraphRetriever:
-    config = Config(graph=GraphConfig(**graph), retrieval=RetrievalConfig(top_k=5))
+    config = Config(graph=GraphConfig(**graph), retrieval=RetrievalConfig(top_k=top_k))
     tracker = Tracker.create(tmp_path / "runs")
     return GraphRetriever(store, documents, owner_id=owner, config=config, tracker=tracker, llm=llm)
 
@@ -133,6 +134,62 @@ def test_keyword_search_seeds_the_asset_chunk_no_entity_names(tmp_path):
     assert runner.trace["seeds"]["name"] == []
     assert runner.trace["seeds"]["keyword"]
     assert runner.trace["seed_sources"]["keyword"]["matches"] >= 1
+
+
+def test_vector_hits_seed_the_same_bounded_graph_expansion_without_analysis(tmp_path):
+    inventory = structure_document()
+    chunks_for_doc = canonical(inventory)
+    page_chunk = next(chunk for chunk in chunks_for_doc if chunk.kind == "text")
+    table_chunk = next(chunk for chunk in chunks_for_doc if chunk.kind == "table")
+    llm = FakeLLM(text=ANALYSIS)
+    runner = retriever(
+        tmp_path,
+        graph_store([inventory], semantic=pipeline_mentions),
+        {inventory.doc_id: chunks_for_doc},
+        llm=llm,
+        hops=1,
+        max_seeds=1,
+        max_nodes=3,
+    )
+
+    results = runner.retrieve(
+        "A question unrelated to the page",
+        vector_seeds=[
+            RetrievedChunk(chunk=page_chunk, score=0.91, rank=1),
+            RetrievedChunk(chunk=table_chunk, score=0.72, rank=2),
+        ],
+    )
+
+    assert llm.calls == []
+    assert results[0].chunk.id == page_chunk.id
+    assert len(results) <= 3
+    assert runner.trace["question_analysis"] == {"mode": "vector_seeded"}
+    assert runner.trace["seed_sources"]["vector"]["seed_chunks"] == [
+        {"chunk_id": page_chunk.id, "rank": 1, "score": 0.91}
+    ]
+    assert runner.trace["expansions"]
+    assert all(entry["hop"] == 1 for entry in runner.trace["expansions"])
+    assert runner.trace["context_chunk_ids"] == chunks(results)
+
+
+def test_full_vector_budget_leaves_room_for_a_graph_neighbour(tmp_path):
+    inventory = structure_document()
+    evidence = canonical(inventory)
+    pages = [chunk for chunk in evidence if chunk.kind == "text"]
+    runner = retriever(
+        tmp_path, graph_store([inventory]), {inventory.doc_id: evidence}, top_k=2, hops=1
+    )
+    results = runner.retrieve(
+        "What does the table show?",
+        vector_seeds=[
+            RetrievedChunk(chunk=pages[0], score=0.9, rank=1),
+            RetrievedChunk(chunk=pages[1], score=0.8, rank=2),
+        ],
+    )
+    assert len(results) == 2
+    assert results[0].chunk == pages[0]
+    assert results[1].chunk.kind == "table"
+    assert runner.trace["context_chunk_ids"] == chunks(results)
 
 
 def test_named_page_and_figure_are_structural_anchors(tmp_path):

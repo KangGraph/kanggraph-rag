@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 
 from fastapi import Depends, FastAPI, HTTPException, Security
 from fastapi.exceptions import RequestValidationError
@@ -79,6 +79,7 @@ from .retrieval.vector import VectorRetriever
 from .tracker import Tracker
 from .types import DocIndex
 from .worker_retrieval import (
+    HybridKnowledgeGraphStrategy,
     KnowledgeGraphStrategy,
     RetrievalStrategy,
     WorkerAnswer,
@@ -247,7 +248,8 @@ class PrivateCitation(BaseModel):
     asset_id: str | None = None
 
 
-StrategyName = Literal["kg", "vector"]
+IndexStrategyName = Literal["kg", "vector"]
+StrategyName = Literal["kg", "vector", "hybrid"]
 
 
 class PrivateAnswer(BaseModel):
@@ -300,7 +302,7 @@ class WorkerErrorResponse(BaseModel):
 
 
 class PrivateIndexResponse(BaseModel):
-    strategy: StrategyName
+    strategy: IndexStrategyName
     owner_id: str
     document_id: str
     pages: int
@@ -611,11 +613,21 @@ def read_config(config: Annotated[Config, Depends(get_runtime)]) -> ConfigRespon
     return ConfigResponse(fingerprint=config_fingerprint(config))
 
 
-def _strategy_name(strategy: str) -> StrategyName:
+def _strategy_name(strategy: str) -> IndexStrategyName:
     if strategy == "kg" or strategy == "vector":
         return strategy
     if strategy == "hybrid":
         raise WorkerAPIError(501, "strategy_unavailable", "Retrieval strategy is not available")
+    raise WorkerAPIError(422, "unsupported_strategy", "Retrieval strategy is not supported")
+
+
+def _ask_strategy_name(strategy: str) -> StrategyName:
+    if strategy == "kg":
+        return "kg"
+    if strategy == "vector":
+        return "vector"
+    if strategy == "hybrid":
+        return "hybrid"
     raise WorkerAPIError(422, "unsupported_strategy", "Retrieval strategy is not supported")
 
 
@@ -694,7 +706,9 @@ def _worker_tracker(
         pricing=config.llm.pricing,
         label=label,
         embedding_pricing=(
-            config.vector_embedding.pricing if strategy == "vector" else config.embedding.pricing
+            config.vector_embedding.pricing
+            if strategy in {"vector", "hybrid"}
+            else config.embedding.pricing
         ),
         correlation=correlation,
         reported_cost_policy=config.llm.reported_cost_policy,
@@ -1236,7 +1250,12 @@ def _retrieved_private_citations(
         ) from None
     for item in ordered:
         chunk = getattr(item, "chunk", None)
-        found = evidence.get(getattr(chunk, "id", None))
+        chunk_id = getattr(chunk, "id", None)
+        if not isinstance(chunk_id, str):
+            raise WorkerAPIError(
+                502, "invalid_strategy_result", "Retrieval returned invalid citations"
+            )
+        found = evidence.get(chunk_id)
         if found is None:
             raise WorkerAPIError(
                 502, "invalid_strategy_result", "Retrieval returned invalid citations"
@@ -1311,8 +1330,8 @@ def ask_private_documents(
     request: PrivateAskRequest,
     config: Annotated[Config, Depends(get_runtime)],
 ) -> StreamingResponse:
-    strategy = _strategy_name(request.strategy)
-    if strategy == "vector":
+    strategy = _ask_strategy_name(request.strategy)
+    if strategy in {"vector", "hybrid"}:
         _require_hosted_embedding(config)
     if request.stream:
         return _ask_private_stream(request, config, strategy)
@@ -1344,7 +1363,7 @@ def ask_private_documents(
                                 raise WorkerAPIError(
                                     404, "document_not_found", "Document artifacts were not found"
                                 )
-                            if strategy == "kg":
+                            if strategy in {"kg", "hybrid"}:
                                 document = replace(
                                     document,
                                     graph=store.load_graph(request.owner_id, document_id),
@@ -1355,10 +1374,17 @@ def ask_private_documents(
                             result = _STRATEGY_FACTORIES["kg"](store, run_config, tracker).answer(
                                 request.question, documents
                             )
-                        else:
+                        elif strategy == "vector":
                             result = _vector_answer(
                                 request.question, documents, config, tracker, store
                             )
+                        else:
+                            result = HybridKnowledgeGraphStrategy(
+                                store,
+                                run_config,
+                                tracker,
+                                embedder_loader=_load_hybrid_embedder,
+                            ).answer(request.question, documents)
                 except WorkerAPIError:
                     raise
                 except WorkerVectorError:
@@ -1443,7 +1469,7 @@ def _ask_private_stream(
                         raise WorkerAPIError(
                             404, "document_not_found", "Document artifacts were not found"
                         )
-                    if strategy == "kg":
+                    if strategy in {"kg", "hybrid"}:
                         document = replace(
                             document,
                             graph=store.load_graph(request.owner_id, document_id),
@@ -1454,7 +1480,7 @@ def _ask_private_stream(
                     strategy_object = _STRATEGY_FACTORIES["kg"](store, run_config, tracker)
                     prepare_method = getattr(strategy_object, "prepare", None)
                     if callable(prepare_method):
-                        prepared = prepare_method(request.question, documents)
+                        prepared = cast(PreparedAnswer, prepare_method(request.question, documents))
                     else:
                         fallback_answer = _validate_worker_answer(
                             strategy_object.answer(request.question, documents),
@@ -1462,10 +1488,17 @@ def _ask_private_stream(
                             request.document_ids,
                             strategy,
                         )
-                else:
+                elif strategy == "vector":
                     prepared = _vector_prepare(
                         request.question, documents, run_config, tracker, store
                     )
+                else:
+                    prepared = HybridKnowledgeGraphStrategy(
+                        store,
+                        run_config,
+                        tracker,
+                        embedder_loader=_load_hybrid_embedder,
+                    ).prepare(request.question, documents)
         except Exception as exc:
             mapped = _stream_retrieval_error(exc)
             telemetry["status"] = "error"
@@ -1519,6 +1552,15 @@ def _ask_private_stream(
             telemetry["error_code"] = mapped.code
         cleanup()
         raise mapped from None
+
+
+def _load_hybrid_embedder(embedding, tracker):
+    try:
+        return load_embedder(embedding, tracker)
+    except ConfigError:
+        raise WorkerAPIError(
+            503, "embedding_unavailable", "Hosted vector embeddings are unavailable"
+        ) from None
 
 
 def _vector_prepare(

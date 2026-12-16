@@ -24,6 +24,9 @@ from kanggraph_rag.config import (
     RetrievalConfig,
     WorkerConfig,
 )
+from kanggraph_rag.graph import question as question_module
+from kanggraph_rag.graph.build import build_turtle
+from kanggraph_rag.graph.extract import DocumentExtraction
 from kanggraph_rag.parsing.inventory import _inventory_parser_identity
 from kanggraph_rag.tracker import Tracker
 from kanggraph_rag.types import (
@@ -156,8 +159,24 @@ class MemoryWorkerStore:
         self.graph_loads += 1
         return self.graphs.get((owner_id, document_id))
 
+    def save_graph(self, owner_id, document_id, turtle_text):
+        from pyoxigraph import RdfFormat, Store, parse
+
+        graph = Store()
+        for quad in parse(input=turtle_text.encode("utf-8"), format=RdfFormat.TURTLE):
+            graph.add(quad)
+        self.graphs[(owner_id, document_id)] = graph
+
     def load_vectors(self, owner_id, document_id):
         return self.vectors.get((owner_id, document_id))
+
+    def load_asset(self, owner_id, document_id, object_key):
+        document = self.documents.get((owner_id, document_id))
+        if document is not None and any(
+            asset.object_key == object_key for asset in document.inventory.assets
+        ):
+            return b"synthetic-image"
+        raise AssertionError("test asset key was not in the stored inventory")
 
     def save_vectors(self, owner_id, document_id, artifact):
         self.vector_saves += 1
@@ -757,3 +776,130 @@ def test_vector_missing_cloudflare_credentials_fail_closed(worker_context, monke
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "embedding_unavailable"
     assert store.vector_saves == 0
+
+
+def test_hybrid_private_ask_seeds_graph_with_vectors_for_sync_and_stream(
+    worker_context, monkeypatch
+):
+    _config, store = worker_context
+    source = _pdf_bytes()
+    digest = hashlib.sha256(source).hexdigest()
+    embedder = FakeEmbedder()
+    monkeypatch.setattr(service, "load_embedder", lambda _embedding, _tracker: embedder)
+    _route_process_document(monkeypatch, store)
+    monkeypatch.setattr(
+        service,
+        "extract_semantics",
+        lambda inventory, images, config, tracker: DocumentExtraction(doc_id=inventory.doc_id),
+    )
+    monkeypatch.setattr(
+        question_module,
+        "OpenAICompatibleClient",
+        lambda *args, **kwargs: pytest.fail("hybrid must not run KG question analysis"),
+    )
+
+    with TestClient(service.app) as client:
+        kg_index = client.post(
+            "/v1/index", headers=_auth(), json={**_index_payload(source), "strategy": "kg"}
+        )
+        vector_index = client.post("/v1/index", headers=_auth(), json=_index_payload(source))
+        assert kg_index.status_code == vector_index.status_code == 200
+        document = store.documents[(OWNER, digest)]
+        chart = next(chunk for chunk in document.chunks if chunk.asset_id == "asset-0002")
+        llm = FakeLLM(
+            text=f"Revenue grows [{chart.id}].",
+            chunks=[f"Revenue grows [{chart.id}]."],
+        )
+        monkeypatch.setattr(pipeline, "OpenAICompatibleClient", lambda _config, _tracker: llm)
+        payload = {
+            "owner_id": OWNER,
+            "document_ids": [digest],
+            "strategy": "hybrid",
+            "question": "Which visual shows revenue growth?",
+        }
+        sync = client.post("/v1/ask", headers=_auth(), json=payload)
+        streamed = client.post("/v1/ask", headers=_auth(), json={**payload, "stream": True})
+        hybrid_index = client.post(
+            "/v1/index", headers=_auth(), json={**_index_payload(source), "strategy": "hybrid"}
+        )
+
+    assert sync.status_code == streamed.status_code == 200
+    sync_event = json.loads(sync.text)
+    stream_events = [json.loads(line) for line in streamed.text.splitlines()]
+    assert sync_event["data"]["strategy"] == "hybrid"
+    assert sync_event["data"]["citations"] == [
+        {
+            "document_id": digest,
+            "page": chart.page,
+            "chunk_id": chart.id,
+            "asset_id": "asset-0002",
+        }
+    ]
+    assert [event["type"] for event in stream_events] == ["retrieval", "delta", "answer"]
+    assert any(source["chunk_id"] == chart.id for source in stream_events[0]["data"]["sources"])
+    assert stream_events[-1]["data"]["strategy"] == "hybrid"
+    assert stream_events[-1]["data"]["citations"][0]["asset_id"] == "asset-0002"
+    assert hybrid_index.status_code == 501
+    assert hybrid_index.json()["error"]["code"] == "strategy_unavailable"
+    query_texts = [
+        text for text in embedder.texts_seen if text.startswith("task: search result | ")
+    ]
+    assert query_texts == ["task: search result | query: Which visual shows revenue growth?"] * 2
+    assert store.graph_loads == 2
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_hybrid_validates_both_artifacts_for_every_document_before_embedding(
+    worker_context, monkeypatch, stream
+):
+    config, store = worker_context
+    embedder_loads, llm = [], FakeLLM()
+    monkeypatch.setattr(
+        service,
+        "load_embedder",
+        lambda embedding, tracker: embedder_loads.append(embedding) or FakeEmbedder(),
+    )
+    monkeypatch.setattr(pipeline, "OpenAICompatibleClient", lambda _config, _tracker: llm)
+    monkeypatch.setattr(
+        question_module,
+        "OpenAICompatibleClient",
+        lambda *args, **kwargs: pytest.fail("hybrid must not run KG question analysis"),
+    )
+    embedder = FakeEmbedder()
+    documents = [
+        _seed_document(store, _pdf_bytes("First")),
+        _seed_document(store, _pdf_bytes("Second")),
+    ]
+    for document in documents:
+        store.save_graph(
+            OWNER,
+            document.document_id,
+            build_turtle(document.inventory, OWNER),
+        )
+        store.save_vectors(
+            OWNER,
+            document.document_id,
+            build_vector_artifact(document, config, embedder),
+        )
+    payload = {
+        "owner_id": OWNER,
+        "document_ids": [document.document_id for document in documents],
+        "strategy": "hybrid",
+        "question": "Which visual shows revenue growth?",
+        "stream": stream,
+    }
+
+    with TestClient(service.app) as client:
+        second = documents[1]
+        missing_graph = store.graphs.pop((OWNER, second.document_id))
+        graph_error = client.post("/v1/ask", headers=_auth(), json=payload)
+        store.graphs[(OWNER, second.document_id)] = missing_graph
+        store.vectors.pop((OWNER, second.document_id))
+        vector_error = client.post("/v1/ask", headers=_auth(), json=payload)
+
+    assert graph_error.status_code == 502
+    assert graph_error.json()["error"]["code"] == "artifact_invalid"
+    assert vector_error.status_code == 502
+    assert vector_error.json()["error"]["code"] == "vector_data_unavailable"
+    assert embedder_loads == []
+    assert llm.calls == []

@@ -29,6 +29,7 @@ citable evidence and is counted as unresolved.
 
 from __future__ import annotations
 
+import math
 import re
 import sqlite3
 from collections.abc import Iterator, Mapping, Sequence
@@ -43,6 +44,7 @@ from ..graph.build import document_iri
 from ..graph.extract import normalise_name
 from ..graph.query import (
     ASSETS_ON_PAGE,
+    CHUNK_NODES,
     CO_OCCURRING,
     DOCUMENT_ASSETS,
     DOCUMENT_OWNERS,
@@ -97,12 +99,14 @@ class _Node:
     relation: int
     bare_edge: int  # 0 for an edge with an evidence node, 1 for a bare structural or derived edge
     chunk_id: str | None = None
+    seed_order: int = 0
 
     @property
     def key(self) -> tuple[object, ...]:
         return (
             self.quality,
             self.hop,
+            self.seed_order,
             self.relation,
             self.bare_edge,
             self.chunk_id or "",
@@ -157,26 +161,49 @@ class GraphRetriever:
         self._children: dict[str, list[str]] = {}
         self._resolved_chunks: dict[str, str] = {}
 
-    def retrieve(self, question: str, *, question_id: str | None = None) -> list[RetrievedChunk]:
+    def retrieve(
+        self,
+        question: str,
+        *,
+        question_id: str | None = None,
+        vector_seeds: Sequence[RetrievedChunk] | None = None,
+    ) -> list[RetrievedChunk]:
         with self.tracker.stage(
             "graph_retrieve", question_id=question_id, documents=len(self.documents)
         ) as meta:
-            analysis, mode = analyse_question(
-                question, self.config, self.tracker, llm=self._llm, question_id=question_id
-            )
-            self._verify_scope()
-            seeds, report = self._seeds(question, analysis)
+            self.verify_scope()
+            if vector_seeds is None:
+                analysis, mode = analyse_question(
+                    question, self.config, self.tracker, llm=self._llm, question_id=question_id
+                )
+                seeds, report = self._seeds(question, analysis)
+                seed_sources = ("name", "keyword", "anchor")
+                question_analysis = {"mode": mode, **analysis.model_dump()}
+                question_anchors = [f"{kind} {number}" for kind, number in anchors(question)]
+            else:
+                seeds, report = self._vector_seeds(vector_seeds)
+                seed_sources = ("vector",)
+                question_analysis = {"mode": "vector_seeded"}
+                question_anchors = []
             nodes = self._expand(seeds)
             ranked = sorted(nodes.values(), key=lambda node: node.key)
+            # Otherwise a full top-k of vector seeds crowds out every graph neighbour.
+            k = self.config.retrieval.top_k
+            if vector_seeds is not None and 1 < k <= len(seeds):
+                seed_chunks = {seed.chunk_id for seed in seeds}
+                for index, node in enumerate(ranked):
+                    if node.chunk_id and node.chunk_id not in seed_chunks:
+                        ranked.insert(k - 1, ranked.pop(index))
+                        break
             selected, unresolved = self._context(ranked)
             self.trace = {
-                "question_analysis": {"mode": mode, **analysis.model_dump()},
+                "question_analysis": question_analysis,
                 "documents": sorted(self._doc_iri),
-                "anchors": [f"{kind} {number}" for kind, number in anchors(question)],
+                "anchors": question_anchors,
                 "seed_sources": report,
                 "seeds": {
                     source: [node.iri for node in seeds if node.source == source]
-                    for source in ("name", "keyword", "anchor")
+                    for source in seed_sources
                 },
                 "expansions": self._expansions,
                 "node_count": len(nodes),
@@ -199,7 +226,7 @@ class GraphRetriever:
                 "empty_reason": None if seeds else self._empty_reason(report),
             }
             meta.update(
-                analysis_mode=mode,
+                analysis_mode=question_analysis["mode"],
                 seed_count=len(seeds),
                 node_count=len(nodes),
                 context_chunks=len(selected),
@@ -212,7 +239,7 @@ class GraphRetriever:
             for rank, chunk_id in enumerate(selected, start=1)
         ]
 
-    def _verify_scope(self) -> None:
+    def verify_scope(self) -> None:
         """Refuse a document whose graph belongs to another owner or claims another document."""
         for doc_id, doc_iri in self._doc_iri.items():
             rows = run_query(self.store, DOCUMENT_OWNERS, {"doc": doc_iri}, graphs=[doc_iri])
@@ -326,7 +353,75 @@ class GraphRetriever:
         }
         return sorted(seeds.values(), key=lambda node: node.key), report
 
+    def _vector_seeds(
+        self, retrieved: Sequence[RetrievedChunk]
+    ) -> tuple[list[_Node], dict[str, Any]]:
+        """Seed the shared graph expansion from Configuration B's ranked canonical chunks."""
+        ordered = sorted(retrieved, key=lambda item: item.rank)
+        seeds: dict[str, _Node] = {}
+        seen_chunks: set[str] = set()
+        seed_limit = min(self.settings.max_seeds, self.settings.max_nodes)
+        vector_hits: list[dict[str, Any]] = []
+        for hit in ordered:
+            canonical = self._chunk_by_id.get(getattr(hit.chunk, "id", None))
+            if (
+                canonical is None
+                or canonical != hit.chunk
+                or type(hit.rank) is not int
+                or hit.rank < 1
+                or type(hit.score) not in {int, float}
+                or not math.isfinite(hit.score)
+            ):
+                raise GraphScopeError("vector seed is outside the requested documents")
+            if canonical.id in seen_chunks:
+                continue
+            if len(seen_chunks) >= seed_limit:
+                break
+            doc_iri = self._doc_iri[canonical.doc_id]
+            if canonical.kind == "text":
+                nodes = [(f"{doc_iri}page/{canonical.page}", canonical.id)]
+            else:
+                rows = run_query(
+                    self.store,
+                    CHUNK_NODES,
+                    {"doc": doc_iri, "chunkId": canonical.id},
+                    graphs=[doc_iri],
+                    max_rows=seed_limit,
+                )
+                nodes = [(_value(row, "node") or "", canonical.id) for row in rows]
+                if not nodes:
+                    raise GraphScopeError("vector asset seed is missing from its document graph")
+            seen_chunks.add(canonical.id)
+            vector_hits.append({"chunk_id": canonical.id, "rank": hit.rank, "score": hit.score})
+            for iri, chunk_id in nodes:
+                if self._document_of(iri) != canonical.doc_id:
+                    raise GraphScopeError("vector seed belongs to another document")
+                if len(seeds) >= seed_limit:
+                    break
+                if iri not in seeds:
+                    seeds[iri] = _Node(
+                        iri=iri,
+                        doc_id=canonical.doc_id,
+                        source="vector",
+                        quality=EXACT_NAME,
+                        hop=0,
+                        relation=SEED_RELATION,
+                        bare_edge=0,
+                        chunk_id=chunk_id,
+                        seed_order=hit.rank,
+                    )
+        return sorted(seeds.values(), key=lambda node: node.key), {
+            "vector": {
+                "matches": len(retrieved),
+                "seed_chunks": vector_hits,
+                "seeds": len(seeds),
+                "limit": seed_limit,
+            }
+        }
+
     def _empty_reason(self, report: Mapping[str, Any]) -> str:
+        if "vector" in report:
+            return "vector: no candidate chunk resolved to this document graph"
         name, keyword, anchor = report["name"], report["keyword"], report["anchor"]
         return "; ".join(
             (
@@ -458,6 +553,7 @@ class GraphRetriever:
                         relation=_RELATION_RANK.get(relation, _WEAK_RELATION),
                         bare_edge=0 if relation in _EVIDENCED_PREDICATES else 1,
                         chunk_id=chunk_id,
+                        seed_order=parent.seed_order,
                     )
                     nodes[iri] = node
                     reached.append(node)
@@ -515,8 +611,12 @@ class GraphRetriever:
             # A text unit's ``mentions`` edge starts at its page node, which has no chunk of its
             # own: its blocks carry that page's canonical text chunk.
             page = node.iri[len(doc_iri) + len("page/") :]
-            if page.isdigit():
-                for child, chunk_id in self._page_nodes(node.doc_id, int(page)):
+            try:
+                page_number = int(page)
+            except ValueError:
+                page_number = 0
+            if page_number > 0:
+                for child, chunk_id in self._page_nodes(node.doc_id, page_number):
                     yield "assets_on_page", child, kg.CONTAINS, chunk_id
 
     def _context(self, ranked: Sequence[_Node]) -> tuple[list[str], list[str]]:
@@ -564,5 +664,9 @@ def _declares(caption: str | None, number: int, table: bool) -> bool:
     match = _DECLARED.match(caption or "")
     if match is None:
         return False
+    try:
+        declared_number = int(match.group(2))
+    except ValueError:
+        return False
     label = match.group(1).lower().startswith("t" if table else "f")
-    return label and int(match.group(2)) == number
+    return label and declared_number == number

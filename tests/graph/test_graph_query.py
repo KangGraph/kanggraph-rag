@@ -56,8 +56,10 @@ def probe(name: str, where: str) -> Template:
 def test_only_the_provable_templates_ship():
     # KAN-16 added the four retrieval genuinely lacked: entity to its mentioning units, a
     # document's entity names, a document's declared owner, and its assets with their own captions.
+    # KAN-32 adds canonical graph nodes for vector-seeded retrieval.
     assert sorted(TEMPLATES) == [
         "assets_on_page",
+        "chunk_nodes",
         "co_occurring",
         "depicts_or_explains",
         "document_assets",
