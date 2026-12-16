@@ -190,6 +190,7 @@ def test_health_auth_openapi_and_legacy_routes_are_preserved(worker_context):
             "/v1/index",
             "/v1/index/progress",
             "/v1/ask",
+            "/v1/crop",
         }
         for path in ("/v1/index", "/v1/index/progress", "/v1/ask"):
             assert schema["paths"][path]["post"]["security"] == [{"BearerAuth": []}]

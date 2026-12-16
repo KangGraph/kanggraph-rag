@@ -6,6 +6,7 @@ import base64
 import binascii
 import hashlib
 import hmac
+import io
 import json
 import logging
 import math
@@ -20,12 +21,22 @@ from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Security
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
+from starlette.background import BackgroundTask
 
 from .config import (
     MAX_WORKER_CONCURRENT_INDEXES,
+    MAX_WORKER_CROP_BYTES,
     MAX_WORKER_INDEX_BYTES,
     MAX_WORKER_LLM_TIMEOUT_S,
     MAX_WORKER_OUTPUT_TOKENS,
@@ -52,7 +63,16 @@ from .indexing.store import (
 from .parsing.asset_storage import AssetStorageError
 from .parsing.docling_parser import parser_signature
 from .parsing.inventory import _inventory_parser_identity, process_document
-from .pipeline import ask, index_pdf
+from .pipeline import (
+    AnswerComplete,
+    AnswerDelta,
+    PreparedAnswer,
+    answer_prepared,
+    ask,
+    index_pdf,
+    prepare_answer,
+    stream_prepared,
+)
 from .retrieval.vector import VectorRetriever
 from .tracker import Tracker
 from .types import DocIndex
@@ -86,7 +106,8 @@ MAX_ANSWER_REQUEST_BYTES = MAX_WORKER_INDEX_BYTES * 2 + 64 * 1024
 MAX_INDEX_REQUEST_BYTES = MAX_WORKER_PDF_BYTES * 2 + 64 * 1024
 MAX_ASK_REQUEST_BYTES = 64 * 1024
 MAX_PROGRESS_REQUEST_BYTES = 8 * 1024
-_PRIVATE_ROUTES = {"/v1/index", "/v1/index/progress", "/v1/ask"}
+MAX_CROP_REQUEST_BYTES = 8 * 1024
+_PRIVATE_ROUTES = {"/v1/index", "/v1/index/progress", "/v1/ask", "/v1/crop"}
 logger = logging.getLogger(__name__)
 # A strategy is built per request: it needs that request's store, configuration and tracker.
 _STRATEGY_FACTORIES: dict[
@@ -180,6 +201,15 @@ class PrivateIndexProgressResponse(BaseModel):
     total_pages: int | None
 
 
+class PrivateCropRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    owner_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+    document_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+    page: StrictInt = Field(ge=1, le=MAX_WORKER_PAGES)
+    chunk_id: str = Field(min_length=1, max_length=128)
+
+
 class PrivateAskRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -187,6 +217,7 @@ class PrivateAskRequest(BaseModel):
     document_ids: list[str] = Field(min_length=1, max_length=32)
     strategy: str = Field(min_length=1, max_length=32)
     question: str = Field(min_length=1, max_length=MAX_WORKER_QUESTION_CHARS)
+    stream: StrictBool = False
 
     @field_validator("document_ids")
     @classmethod
@@ -225,6 +256,24 @@ class PrivateAnswer(BaseModel):
 class AnswerEvent(BaseModel):
     type: Literal["answer"] = "answer"
     data: PrivateAnswer
+
+
+class RetrievalData(BaseModel):
+    sources: list[PrivateCitation]
+
+
+class RetrievalEvent(BaseModel):
+    type: Literal["retrieval"] = "retrieval"
+    data: RetrievalData
+
+
+class DeltaData(BaseModel):
+    text: str
+
+
+class DeltaEvent(BaseModel):
+    type: Literal["delta"] = "delta"
+    data: DeltaData
 
 
 class StreamError(BaseModel):
@@ -282,16 +331,28 @@ def _worker_openapi():
 
     schema = get_openapi(title=app.title, version=app.version, routes=app.routes)
     components = schema.setdefault("components", {}).setdefault("schemas", {})
-    for model in (PrivateCitation, PrivateAnswer, AnswerEvent, StreamError, ErrorEvent):
+    for model in (
+        PrivateCitation,
+        PrivateAnswer,
+        AnswerEvent,
+        RetrievalEvent,
+        DeltaEvent,
+        StreamError,
+        ErrorEvent,
+    ):
         _add_schema_component(components, model)
     schema["paths"]["/v1/ask"]["post"]["responses"]["200"] = {
         "description": (
-            "One typed event per NDJSON line; an error event is used only after streaming starts."
+            "One typed event per NDJSON line. With stream=true a retrieval event comes before "
+            "generation, delta events carry provider tokens, and the terminal event is the "
+            "validated answer or a typed error; the legacy response is one answer event."
         ),
         "content": {
             "application/x-ndjson": {
                 "schema": {
                     "oneOf": [
+                        {"$ref": "#/components/schemas/RetrievalEvent"},
+                        {"$ref": "#/components/schemas/DeltaEvent"},
                         {"$ref": "#/components/schemas/AnswerEvent"},
                         {"$ref": "#/components/schemas/ErrorEvent"},
                     ]
@@ -412,6 +473,7 @@ app.add_middleware(
         "/v1/index": MAX_INDEX_REQUEST_BYTES,
         "/v1/index/progress": MAX_PROGRESS_REQUEST_BYTES,
         "/v1/ask": MAX_ASK_REQUEST_BYTES,
+        "/v1/crop": MAX_CROP_REQUEST_BYTES,
     },
 )
 
@@ -978,18 +1040,9 @@ def _validated_worker_citations(value: object) -> list[WorkerCitation]:
     return citations
 
 
-def _validate_worker_answer(
-    result: WorkerAnswer,
-    documents: Sequence[WorkerDocument],
-    document_ids: list[str],
-    strategy: StrategyName,
-) -> PrivateAnswer:
-    if not isinstance(result, WorkerAnswer) or not isinstance(result.answer, str):
-        raise WorkerAPIError(502, "invalid_strategy_result", "Retrieval returned an invalid answer")
-    worker_citations = _validated_worker_citations(result.citations)
-    answer = result.answer.strip()
-    if not answer or len(answer) > 32_000:
-        raise WorkerAPIError(502, "invalid_strategy_result", "Retrieval returned an invalid answer")
+def _private_citations(
+    worker_citations: Sequence[WorkerCitation], documents: Sequence[WorkerDocument]
+) -> list[PrivateCitation]:
     by_id = {document.document_id: document for document in documents}
     citations: list[PrivateCitation] = []
     seen: set[tuple[str, str]] = set()
@@ -1019,6 +1072,22 @@ def _validate_worker_answer(
                 )
             )
             seen.add(key)
+    return citations
+
+
+def _validate_worker_answer(
+    result: WorkerAnswer,
+    documents: Sequence[WorkerDocument],
+    document_ids: list[str],
+    strategy: StrategyName,
+) -> PrivateAnswer:
+    if not isinstance(result, WorkerAnswer) or not isinstance(result.answer, str):
+        raise WorkerAPIError(502, "invalid_strategy_result", "Retrieval returned an invalid answer")
+    worker_citations = _validated_worker_citations(result.citations)
+    answer = result.answer.strip()
+    if not answer or len(answer) > 32_000:
+        raise WorkerAPIError(502, "invalid_strategy_result", "Retrieval returned an invalid answer")
+    citations = _private_citations(worker_citations, documents)
     if answer == "Not answerable":
         if citations:
             raise WorkerAPIError(
@@ -1036,6 +1105,71 @@ def _validate_worker_answer(
     )
 
 
+def _retrieved_private_citations(
+    retrieved: Sequence[Any], documents: Sequence[WorkerDocument]
+) -> list[PrivateCitation]:
+    """Map the prepared context chunks to validated worker citations in rank order."""
+    evidence = {chunk.id: (document, chunk) for document in documents for chunk in document.chunks}
+    worker_citations: list[WorkerCitation] = []
+    try:
+        ordered = sorted(retrieved, key=lambda item: item.rank)
+    except Exception:
+        raise WorkerAPIError(
+            502, "invalid_strategy_result", "Retrieval returned invalid citations"
+        ) from None
+    for item in ordered:
+        chunk = getattr(item, "chunk", None)
+        found = evidence.get(getattr(chunk, "id", None))
+        if found is None:
+            raise WorkerAPIError(
+                502, "invalid_strategy_result", "Retrieval returned invalid citations"
+            )
+        document, stored = found
+        if (
+            getattr(chunk, "doc_id", None) != document.document_id[:12]
+            or getattr(chunk, "page", None) != stored.page
+            or getattr(chunk, "kind", None) != stored.kind
+            or getattr(chunk, "text", None) != stored.text
+        ):
+            raise WorkerAPIError(
+                502, "invalid_strategy_result", "Retrieval returned invalid citations"
+            )
+        worker_citations.append(
+            WorkerCitation(
+                document_id=document.document_id,
+                page=stored.page,
+                chunk_id=stored.id,
+                asset_id=stored.asset_id,
+            )
+        )
+    return _private_citations(worker_citations, documents)
+
+
+def _stream_retrieval_error(exc: Exception) -> WorkerAPIError:
+    """Map an exception to a safe typed worker error without echoing provider or input text."""
+    if isinstance(exc, WorkerAPIError):
+        return exc
+    if isinstance(exc, WorkerVectorError):
+        return WorkerAPIError(
+            502, "vector_data_unavailable", "Stored document vectors are unavailable"
+        )
+    if isinstance(exc, ConfigError):
+        return WorkerAPIError(503, "provider_unavailable", "Answer provider is unavailable")
+    if isinstance(exc, (WorkerArtifactError, AssetStorageError)):
+        return _worker_artifact_error(exc)
+    if _provider_quota_exceeded(exc):
+        logger.warning(
+            "worker private retrieval quota exceeded exception_class=%s", type(exc).__name__
+        )
+        return _provider_quota_error()
+    logger.warning("worker private retrieval failed exception_class=%s", type(exc).__name__)
+    return WorkerAPIError(502, "retrieval_failed", "Question could not be answered")
+
+
+def _encode_event(event: BaseModel) -> bytes:
+    return (event.model_dump_json() + "\n").encode("utf-8")
+
+
 def _stream_answer(answer: PrivateAnswer) -> Iterator[bytes]:
     try:
         yield (AnswerEvent(data=answer).model_dump_json() + "\n").encode("utf-8")
@@ -1051,7 +1185,7 @@ def _stream_answer(answer: PrivateAnswer) -> Iterator[bytes]:
 @app.post(
     "/v1/ask",
     response_class=NDJSONResponse,
-    response_model=AnswerEvent | ErrorEvent,
+    response_model=RetrievalEvent | DeltaEvent | AnswerEvent | ErrorEvent,
     tags=["worker"],
     dependencies=[Depends(require_service_token)],
     responses=_private_error_responses(),
@@ -1063,6 +1197,8 @@ def ask_private_documents(
     strategy = _strategy_name(request.strategy)
     if strategy == "vector":
         _require_hosted_embedding(config)
+    if request.stream:
+        return _ask_private_stream(request, config, strategy)
     if not _INDEX_GATE.acquire(blocking=False):
         raise WorkerAPIError(429, "worker_busy", "Worker is busy; retry later")
     try:
@@ -1134,13 +1270,134 @@ def ask_private_documents(
         _INDEX_GATE.release()
 
 
-def _vector_answer(
+def _ask_private_stream(
+    request: PrivateAskRequest, config: Config, strategy: StrategyName
+) -> StreamingResponse:
+    """Prepare retrieval under the gate, then stream retrieval, deltas and one terminal event."""
+    if not _INDEX_GATE.acquire(blocking=False):
+        raise WorkerAPIError(429, "worker_busy", "Worker is busy; retry later")
+    temporary: tempfile.TemporaryDirectory[str] | None = None
+    tracker: Tracker | None = None
+    released = False
+
+    def cleanup() -> None:
+        nonlocal released
+        if released:
+            return
+        released = True
+        if tracker is not None:
+            try:
+                tracker.close()
+            except Exception:
+                pass
+        if temporary is not None:
+            try:
+                temporary.cleanup()
+            except Exception:
+                pass
+        _INDEX_GATE.release()
+
+    try:
+        temporary = tempfile.TemporaryDirectory(prefix="kanggraph-rag-private-ask-")
+        run_config = _private_run_config(config, Path(temporary.name))
+        tracker = Tracker.create(
+            run_config.paths.runs_dir,
+            pricing=run_config.llm.pricing,
+            label="worker-private-ask",
+            embedding_pricing=(
+                run_config.vector_embedding.pricing
+                if strategy == "vector"
+                else run_config.embedding.pricing
+            ),
+        )
+        store = _worker_store(config)
+        documents: list[WorkerDocument] = []
+        prepared: PreparedAnswer | None = None
+        fallback_answer: PrivateAnswer | None = None
+        try:
+            with tracker.stage("worker_artifact_load", documents=len(request.document_ids)):
+                for document_id in request.document_ids:
+                    document = store.load_document(request.owner_id, document_id)
+                    if document is None:
+                        raise WorkerAPIError(
+                            404, "document_not_found", "Document artifacts were not found"
+                        )
+                    if strategy == "kg":
+                        document = replace(
+                            document,
+                            graph=store.load_graph(request.owner_id, document_id),
+                        )
+                    documents.append(document)
+            with tracker.stage("worker_retrieve", strategy=strategy):
+                if strategy == "kg":
+                    strategy_object = _STRATEGY_FACTORIES["kg"](store, run_config, tracker)
+                    prepare_method = getattr(strategy_object, "prepare", None)
+                    if callable(prepare_method):
+                        prepared = prepare_method(request.question, documents)
+                    else:
+                        fallback_answer = _validate_worker_answer(
+                            strategy_object.answer(request.question, documents),
+                            documents,
+                            request.document_ids,
+                            strategy,
+                        )
+                else:
+                    prepared = _vector_prepare(
+                        request.question, documents, run_config, tracker, store
+                    )
+        except Exception as exc:
+            raise _stream_retrieval_error(exc) from None
+        if prepared is not None:
+            sources = _retrieved_private_citations(prepared.retrieved, documents)
+        else:
+            assert fallback_answer is not None
+            sources = [
+                PrivateCitation(**citation.model_dump()) for citation in fallback_answer.citations
+            ]
+
+        def events() -> Iterator[bytes]:
+            try:
+                yield _encode_event(RetrievalEvent(data=RetrievalData(sources=sources)))
+                if prepared is None:
+                    assert fallback_answer is not None
+                    yield _encode_event(AnswerEvent(data=fallback_answer))
+                    return
+                result = None
+                for item in stream_prepared(prepared, config=run_config, tracker=tracker):
+                    if isinstance(item, AnswerDelta):
+                        yield _encode_event(DeltaEvent(data=DeltaData(text=item.text)))
+                    elif isinstance(item, AnswerComplete):
+                        result = item.result
+                if result is None:
+                    raise WorkerAPIError(502, "retrieval_failed", "Question could not be answered")
+                validated = _validate_worker_answer(
+                    worker_answer(result, documents),
+                    documents,
+                    request.document_ids,
+                    strategy,
+                )
+                yield _encode_event(AnswerEvent(data=validated))
+            except Exception as exc:
+                error = _stream_retrieval_error(exc)
+                yield _encode_event(
+                    ErrorEvent(error=StreamError(code=error.code, message=error.message))
+                )
+            finally:
+                cleanup()
+
+        return NDJSONResponse(events(), background=BackgroundTask(cleanup))
+    except Exception:
+        cleanup()
+        raise
+
+
+def _vector_prepare(
     question: str,
     documents: Sequence[WorkerDocument],
     config: Config,
     tracker: Tracker,
     store: WorkerObjectStore,
-) -> WorkerAnswer:
+) -> PreparedAnswer:
     index = load_document_vectors(store, documents, config, tracker)
     try:
         embedder = load_embedder(config.vector_embedding, tracker)
@@ -1150,15 +1407,228 @@ def _vector_answer(
         ) from None
     retriever = VectorRetriever(index, QuestionEmbedder(embedder), tracker, config.retrieval.top_k)
     # The evaluation adapter passes this same bound into ask(); worker and harness agree.
-    result = ask(
-        question=question,
-        index=index,
+    return prepare_answer(
+        None,
+        question,
         config=config,
         tracker=tracker,
         retriever=retriever,
         max_context_chars=config.retrieval.context_max_chars,
     )
+
+
+def _vector_answer(
+    question: str,
+    documents: Sequence[WorkerDocument],
+    config: Config,
+    tracker: Tracker,
+    store: WorkerObjectStore,
+) -> WorkerAnswer:
+    prepared = _vector_prepare(question, documents, config, tracker, store)
+    result = answer_prepared(prepared, config=config, tracker=tracker)
     return worker_answer(result, documents)
+
+
+def _verified_crop_source(store: WorkerObjectStore, document: WorkerDocument) -> bytes:
+    loader = getattr(store, "load_source", None)
+    try:
+        if callable(loader):
+            source = loader(document.owner_id, document.document_id)
+        else:
+            key = f"docs/{document.owner_id}/{document.document_id}/source.pdf"
+            source = store.load_asset(document.owner_id, document.document_id, key)
+    except (ConfigError, WorkerArtifactError, AssetStorageError) as exc:
+        raise _worker_artifact_error(exc) from None
+    if (
+        not isinstance(source, bytes)
+        or not source.startswith(b"%PDF-")
+        or hashlib.sha256(source).hexdigest() != document.document_id
+    ):
+        raise WorkerAPIError(502, "artifact_invalid", "Stored source document is invalid")
+    return source
+
+
+def _render_pdf_png(
+    source: bytes,
+    document: WorkerDocument,
+    page_number: int,
+    bbox: Any | None,
+) -> bytes:
+    pdf = None
+    page = None
+    try:
+        import pypdfium2 as pdfium
+
+        pdf = pdfium.PdfDocument(source)
+        if len(pdf) != document.num_pages:
+            raise WorkerAPIError(502, "artifact_invalid", "Stored source document is invalid")
+        page = pdf[page_number - 1]
+        width, height = float(page.get_width()), float(page.get_height())
+        if not all(math.isfinite(value) and value > 0 for value in (width, height)):
+            raise WorkerAPIError(502, "artifact_invalid", "Stored source document is invalid")
+        if bbox is None:
+            crop = (0.0, 0.0, 0.0, 0.0)
+            area_width, area_height = width, height
+        else:
+            x0 = min(max(float(bbox.x0), 0.0), width)
+            x1 = min(max(float(bbox.x1), 0.0), width)
+            y0 = min(max(float(bbox.y0), 0.0), height)
+            y1 = min(max(float(bbox.y1), 0.0), height)
+            if x0 >= x1 or y0 >= y1:
+                raise WorkerAPIError(422, "crop_mismatch", "Asset bbox is outside the page")
+            crop = (x0, height - y1, width - x1, y0)
+            area_width, area_height = x1 - x0, y1 - y0
+        # Bound raster memory and PNG size for pathological page dimensions.
+        scale = min(2.0, 2400.0 / max(area_width, area_height))
+        if not math.isfinite(scale) or scale <= 0:
+            raise WorkerAPIError(502, "crop_failed", "Document crop could not be created")
+        bitmap = page.render(scale=scale, crop=crop)
+        image = bitmap.to_pil()
+        output = io.BytesIO()
+        image.save(output, format="PNG")
+        return output.getvalue()
+    except WorkerAPIError:
+        raise
+    except Exception:
+        raise WorkerAPIError(502, "crop_failed", "Document crop could not be created") from None
+    finally:
+        if page is not None:
+            try:
+                page.close()
+            except Exception:
+                pass
+        if pdf is not None:
+            try:
+                pdf.close()
+            except Exception:
+                pass
+
+
+def _as_png(data: bytes, content_type: str) -> bytes:
+    png_magic = b"\x89PNG\r\n\x1a\n"
+    if data.startswith(png_magic):
+        return data
+    if not content_type.startswith("image/"):
+        raise WorkerAPIError(502, "artifact_invalid", "Stored document artifacts are invalid")
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(data)) as image:
+            image.load()
+            output = io.BytesIO()
+            image.save(output, format="PNG")
+            return output.getvalue()
+    except Exception:
+        raise WorkerAPIError(
+            502, "artifact_invalid", "Stored document artifacts are invalid"
+        ) from None
+
+
+def _crop_png(
+    store: WorkerObjectStore,
+    document: WorkerDocument,
+    chunk: Any,
+    page_number: int,
+) -> bytes:
+    if chunk.asset_id is None:
+        source = _verified_crop_source(store, document)
+        return _render_pdf_png(source, document, page_number, None)
+    asset = next(
+        (item for item in document.inventory.assets if item.asset_id == chunk.asset_id), None
+    )
+    if asset is None or asset.page_number != chunk.page or asset.page_number != page_number:
+        raise WorkerAPIError(422, "crop_mismatch", "Asset does not match the requested chunk")
+    page = next(
+        (item for item in document.inventory.pages if item.page_number == page_number), None
+    )
+    if (
+        asset.bbox is not None
+        and page is not None
+        and page.width_points is not None
+        and page.height_points is not None
+    ):
+        x0 = min(max(asset.bbox.x0, 0.0), page.width_points)
+        x1 = min(max(asset.bbox.x1, 0.0), page.width_points)
+        y0 = min(max(asset.bbox.y0, 0.0), page.height_points)
+        y1 = min(max(asset.bbox.y1, 0.0), page.height_points)
+        if x0 >= x1 or y0 >= y1:
+            raise WorkerAPIError(422, "crop_mismatch", "Asset bbox is outside the page")
+    if asset.object_key is not None:
+        prefix = f"docs/{document.owner_id}/{document.document_id}/"
+        relative = asset.object_key[len(prefix) :] if asset.object_key.startswith(prefix) else None
+        parts = relative.split("/") if relative is not None else []
+        if (
+            relative is None
+            or any(part in {"", ".", ".."} for part in parts)
+            or "assets" not in parts
+        ):
+            raise WorkerAPIError(502, "artifact_invalid", "Stored asset key is invalid")
+        try:
+            data = store.load_asset(document.owner_id, document.document_id, asset.object_key)
+        except (ConfigError, WorkerArtifactError, AssetStorageError) as exc:
+            raise _worker_artifact_error(exc) from None
+        if (
+            not data
+            or (asset.image_size_bytes is not None and len(data) != asset.image_size_bytes)
+            or (
+                asset.image_sha256 is not None
+                and hashlib.sha256(data).hexdigest() != asset.image_sha256
+            )
+            or asset.content_type is None
+            or not asset.content_type.startswith("image/")
+        ):
+            raise WorkerAPIError(502, "artifact_invalid", "Stored document artifacts are invalid")
+        return _as_png(data, asset.content_type)
+    source = _verified_crop_source(store, document)
+    return _render_pdf_png(source, document, page_number, asset.bbox)
+
+
+def _crop_artifact_error(exc: Exception) -> WorkerAPIError:
+    if isinstance(exc, WorkerAPIError):
+        return exc
+    if isinstance(exc, ConfigError):
+        return _worker_artifact_error(exc)
+    if isinstance(exc, (WorkerArtifactError, AssetStorageError)):
+        return _worker_artifact_error(exc)
+    logger.warning("worker private crop failed exception_class=%s", type(exc).__name__)
+    return WorkerAPIError(502, "crop_failed", "Document crop could not be created")
+
+
+@app.post(
+    "/v1/crop",
+    response_class=Response,
+    tags=["worker"],
+    dependencies=[Depends(require_service_token)],
+    responses={
+        200: {"content": {"image/png": {}}, "description": "PNG crop of the cited evidence"},
+        **_private_error_responses(),
+    },
+)
+def crop_private_document(
+    request: PrivateCropRequest,
+    config: Annotated[Config, Depends(get_runtime)],
+) -> Response:
+    try:
+        store = _worker_store(config)
+        document = store.load_document(request.owner_id, request.document_id)
+    except Exception as exc:
+        raise _crop_artifact_error(exc) from None
+    if document is None:
+        raise WorkerAPIError(404, "document_not_found", "Document artifacts were not found")
+    if not 1 <= request.page <= document.num_pages:
+        raise WorkerAPIError(422, "crop_mismatch", "Page is outside the stored document")
+    chunk = next((item for item in document.chunks if item.id == request.chunk_id), None)
+    if chunk is None:
+        raise WorkerAPIError(404, "chunk_not_found", "Document chunk was not found")
+    if chunk.page != request.page:
+        raise WorkerAPIError(422, "crop_mismatch", "Chunk page does not match the requested page")
+    try:
+        png = _crop_png(store, document, chunk, request.page)
+    except Exception as exc:
+        raise _crop_artifact_error(exc) from None
+    if len(png) > MAX_WORKER_CROP_BYTES:
+        raise WorkerAPIError(413, "crop_too_large", "Crop image exceeds the size limit")
+    return Response(content=png, media_type="image/png")
 
 
 @app.post(

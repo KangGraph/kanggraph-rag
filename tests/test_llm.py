@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 from openai import (
@@ -165,3 +167,89 @@ def test_transient_failures_are_retryable_and_client_errors_are_not(tracker, mak
     # The event field carries the failing class and numeric status, so a retry names its trigger.
     assert [event["error"] for event in events] == [error_name for _, _, error_name in cases]
     assert [event["attempt"] for event in events] == [1] * len(cases)
+
+
+def _stream_chunk(content=None, *, model=None, usage=None, finish_reason=None):
+    from types import SimpleNamespace
+
+    delta = SimpleNamespace(content=content, model_extra={})
+    choice = SimpleNamespace(delta=delta, finish_reason=finish_reason)
+    return SimpleNamespace(
+        model=model,
+        choices=[choice] if content is not None or finish_reason is not None else [],
+        usage=_Usage(usage) if usage is not None else None,
+    )
+
+
+class _Usage:
+    def __init__(self, data):
+        self._data = data
+
+    def model_dump(self):
+        return dict(self._data)
+
+
+def test_stream_yields_provider_deltas_lazily_and_logs_one_completed_call(tracker):
+    from types import SimpleNamespace
+
+    from kanggraph_rag.llm import LLMStreamDelta, LLMStreamDone
+
+    progressed = []
+
+    def chunks():
+        progressed.append("first")
+        yield _stream_chunk("Hello ", model="provider/real-model-v2")
+        progressed.append("second")
+        yield _stream_chunk(finish_reason="stop")
+        progressed.append("usage")
+        yield _stream_chunk(
+            usage={"prompt_tokens": 100, "completion_tokens": 10}, model="provider/real-model-v2"
+        )
+
+    sdk = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **k: chunks()))
+    )
+    client = OpenAICompatibleClient(LLMConfig(model="requested/model"), tracker, sdk_client=sdk)
+    stream = client.stream(MESSAGES, purpose="answer", question_id="q9")
+
+    first = next(stream)
+    assert first == LLMStreamDelta("Hello ")
+    assert progressed == ["first"]
+    rest = list(stream)
+    assert len(rest) == 1 and isinstance(rest[0], LLMStreamDone)
+    assert rest[0].response.text == "Hello "
+    assert rest[0].response.model_id == "provider/real-model-v2"
+    assert rest[0].response.finish_reason == "stop"
+    assert rest[0].response.usage == {"prompt_tokens": 100, "completion_tokens": 10}
+    (event,) = read_events(tracker.path)
+    assert event["type"] == "llm_call"
+    assert event["purpose"] == "answer"
+    assert event["question_id"] == "q9"
+    assert event["model_id"] == "provider/real-model-v2"
+    assert event["input_tokens"] == 100 and event["output_tokens"] == 10
+    assert "Hello" not in json.dumps(event)
+
+
+def test_stream_error_logs_safe_class_and_does_not_log_provider_body(tracker):
+    from types import SimpleNamespace
+
+    from kanggraph_rag.llm import LLMStreamDelta
+
+    def chunks():
+        yield _stream_chunk("partial", model="provider/real-model-v2")
+        raise RuntimeError("secret provider body token=xyz")
+
+    sdk = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **k: chunks()))
+    )
+    client = OpenAICompatibleClient(LLMConfig(model="requested/model"), tracker, sdk_client=sdk)
+    stream = client.stream(MESSAGES, purpose="answer")
+    assert next(stream) == LLMStreamDelta("partial")
+    with pytest.raises(LLMRequestError) as raised:
+        next(stream)
+    assert str(raised.value) == "Answer provider request failed"
+    assert raised.value.retryable is False
+    (event,) = read_events(tracker.path)
+    assert event["status"] == "error"
+    assert event["error"] == "RuntimeError"
+    assert "secret provider body" not in json.dumps(event)

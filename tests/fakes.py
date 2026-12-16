@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from kanggraph_rag.llm import LLMResponse
+from kanggraph_rag.llm import LLMResponse, LLMStreamDelta, LLMStreamDone
 from kanggraph_rag.types import DocumentInventory, InventoryPage
 from kanggraph_rag.worker_storage import WorkerChunk, WorkerDocument
 
@@ -78,12 +78,24 @@ class FakeEmbedder:
 
 
 class FakeLLM:
-    def __init__(self, text="ok", model_id="fake/model-1"):
+    def __init__(self, text="ok", model_id="fake/model-1", chunks=None):
         self.text, self.model_id, self.calls = text, model_id, []
+        self.chunks = list(chunks) if chunks is not None else None
+        self.stream_calls = []
 
     def complete(self, messages, *, purpose, question_id=None, attempt=1):
         self.calls.append({"messages": messages, "purpose": purpose, "question_id": question_id})
         return LLMResponse(text=self.text, model_id=self.model_id, usage={})
+
+    def stream(self, messages, *, purpose, question_id=None, attempt=1):
+        self.stream_calls.append(
+            {"messages": messages, "purpose": purpose, "question_id": question_id}
+        )
+        pieces = self.chunks if self.chunks is not None else [self.text]
+        for piece in pieces:
+            if piece:
+                yield LLMStreamDelta(piece)
+        yield LLMStreamDone(LLMResponse(text="".join(pieces), model_id=self.model_id, usage={}))
 
 
 class WideEmbedder:

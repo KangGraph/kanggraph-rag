@@ -10,7 +10,7 @@ from pyoxigraph import NamedNode, Quad, Store
 
 from .config import Config
 from .graph.build import document_iri
-from .pipeline import ask
+from .pipeline import PreparedAnswer, answer_prepared, prepare_answer
 from .retrieval.base import PrecomputedRetriever
 from .retrieval.graph import GraphRetriever
 from .tracker import Tracker
@@ -55,7 +55,8 @@ class KnowledgeGraphStrategy:
         self.config = config
         self.tracker = tracker
 
-    def answer(self, question: str, documents: Sequence[WorkerDocument]) -> WorkerAnswer:
+    def prepare(self, question: str, documents: Sequence[WorkerDocument]) -> PreparedAnswer:
+        """Load the requested graphs, retrieve and prepare the answer prompt, without generating."""
         if not documents:
             raise WorkerArtifactError("Knowledge graph retrieval needs at least one document")
         store = Store()
@@ -73,7 +74,7 @@ class KnowledgeGraphStrategy:
             tracker=self.tracker,
         )
         retrieved = retriever.retrieve(question)
-        result = ask(
+        return prepare_answer(
             None,
             question,
             config=self.config,
@@ -82,6 +83,10 @@ class KnowledgeGraphStrategy:
             max_context_chars=self.config.retrieval.context_max_chars,
             images=self._context_images(retrieved, documents),
         )
+
+    def answer(self, question: str, documents: Sequence[WorkerDocument]) -> WorkerAnswer:
+        prepared = self.prepare(question, documents)
+        result = answer_prepared(prepared, config=self.config, tracker=self.tracker)
         # worker_vector maps an AskResult onto this module's answer types, so it imports them and
         # cannot be imported back at module level.
         from .worker_vector import worker_answer
