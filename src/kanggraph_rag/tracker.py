@@ -15,7 +15,7 @@ import re
 import secrets
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -88,11 +88,13 @@ class Tracker:
         run_id: str,
         pricing: Pricing | None = None,
         embedding_pricing: Pricing | None = None,
+        correlation: Mapping[str, Any] | None = None,
     ) -> None:
         self.path = Path(path)
         self.run_id = run_id
         self.pricing = pricing
         self.embedding_pricing = embedding_pricing
+        self.correlation = dict(correlation or {})
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._file = self.path.open("a", encoding="utf-8")
         self._lock = threading.Lock()
@@ -104,6 +106,7 @@ class Tracker:
         pricing: Pricing | None = None,
         label: str | None = None,
         embedding_pricing: Pricing | None = None,
+        correlation: Mapping[str, Any] | None = None,
     ) -> Tracker:
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         run_id = f"{stamp}-{secrets.token_hex(3)}"
@@ -113,12 +116,14 @@ class Tracker:
             run_id,
             pricing,
             embedding_pricing=embedding_pricing,
+            correlation=correlation,
         )
 
     def log(self, event_type: str, **fields: Any) -> dict[str, Any]:
         event = {
             "ts": datetime.now(UTC).isoformat(),
             "run_id": self.run_id,
+            **self.correlation,
             "type": event_type,
             **fields,
         }

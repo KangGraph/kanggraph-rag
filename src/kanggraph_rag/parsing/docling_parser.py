@@ -224,7 +224,10 @@ def _fetch_llamaparse_result(
         # Bound individual requests and retries around the 120s parse-poll deadline.
         client = LlamaCloud(api_key=config.api_key(), timeout=10.0, max_retries=0)
 
-    uploaded = client.files.create(file=str(path), purpose="parse")
+    try:
+        uploaded = client.files.create(file=str(path), purpose="parse")
+    except BaseException as exc:
+        raise RuntimeError("LlamaParse could not parse this PDF") from exc
     job = None
     result = None
     primary_error: BaseException | None = None

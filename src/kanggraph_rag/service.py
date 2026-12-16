@@ -14,7 +14,7 @@ import re
 import tempfile
 import threading
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -22,7 +22,7 @@ from fastapi import Depends, FastAPI, HTTPException, Security
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
 from .config import (
     MAX_WORKER_CONCURRENT_INDEXES,
@@ -85,13 +85,24 @@ SERVICE_TOKEN_ENV = "RAG_SERVICE_TOKEN"
 MAX_ANSWER_REQUEST_BYTES = MAX_WORKER_INDEX_BYTES * 2 + 64 * 1024
 MAX_INDEX_REQUEST_BYTES = MAX_WORKER_PDF_BYTES * 2 + 64 * 1024
 MAX_ASK_REQUEST_BYTES = 64 * 1024
-_PRIVATE_ROUTES = {"/v1/index", "/v1/ask"}
+MAX_PROGRESS_REQUEST_BYTES = 8 * 1024
+_PRIVATE_ROUTES = {"/v1/index", "/v1/index/progress", "/v1/ask"}
 logger = logging.getLogger(__name__)
 # A strategy is built per request: it needs that request's store, configuration and tracker.
 _STRATEGY_FACTORIES: dict[
     str, Callable[[WorkerObjectStore, Config, Tracker], RetrievalStrategy]
 ] = {"kg": KnowledgeGraphStrategy}
 _INDEX_GATE = threading.BoundedSemaphore(MAX_WORKER_CONCURRENT_INDEXES)
+_PROGRESS_LOCK = threading.Lock()
+_ACTIVE_INDEX_PROGRESS: dict[tuple[str, str], _IndexProgress] = {}
+
+
+@dataclass(frozen=True)
+class _IndexProgress:
+    stage: str
+    processed_pages: int | None
+    total_pages: int | None
+
 
 bearer = HTTPBearer(auto_error=False, scheme_name="BearerAuth")
 app = FastAPI(
@@ -153,6 +164,20 @@ class PrivateIndexRequest(BaseModel):
     document_id: str = Field(pattern=r"^[0-9a-f]{64}$")
     strategy: str = Field(min_length=1, max_length=32)
     pdf_base64: str = Field(min_length=1)
+    max_pages: StrictInt | None = Field(default=None, ge=1, le=MAX_WORKER_PAGES)
+
+
+class PrivateIndexProgressRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    owner_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+    document_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class PrivateIndexProgressResponse(BaseModel):
+    stage: str
+    processed_pages: int | None
+    total_pages: int | None
 
 
 class PrivateAskRequest(BaseModel):
@@ -385,6 +410,7 @@ app.add_middleware(
     max_bytes=MAX_ANSWER_REQUEST_BYTES,
     path_limits={
         "/v1/index": MAX_INDEX_REQUEST_BYTES,
+        "/v1/index/progress": MAX_PROGRESS_REQUEST_BYTES,
         "/v1/ask": MAX_ASK_REQUEST_BYTES,
     },
 )
@@ -541,11 +567,11 @@ def _private_error_responses() -> dict[int | str, dict[str, Any]]:
         status: {"model": WorkerErrorResponse, "description": description}
         for status, description in {
             401: "Authentication failed",
-            404: "Document artifacts were not found",
+            404: "Document artifacts or an active indexing job were not found",
             410: "Stored artifacts have expired",
             413: "Input exceeds a configured limit",
             422: "Request is invalid",
-            429: "Worker is busy",
+            429: "Worker is busy or provider quota is exhausted",
             500: "Worker request failed",
             501: "Strategy is not available",
             502: "Processing failed",
@@ -581,15 +607,86 @@ def _worker_artifact_error(exc: Exception) -> WorkerAPIError:
     return WorkerAPIError(502, "processing_failed", "Document processing failed")
 
 
+def _provider_http_status(error: BaseException) -> int | None:
+    """A provider's HTTP status, following wrappers and exception causes without logging text."""
+    seen: set[int] = set()
+    pending: list[BaseException] = [error]
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        for attribute in ("status_code", "provider_status", "status", "code"):
+            value = getattr(current, attribute, None)
+            if type(value) is int and value == 429:
+                return 429
+        response = getattr(current, "response", None)
+        value = getattr(response, "status_code", None)
+        if type(value) is int and value == 429:
+            return 429
+        name = type(current).__name__.lower()
+        if any(part in name for part in ("ratelimit", "toomanyrequests", "quota")):
+            return 429
+        message = str(current).lower()
+        if "429" in message and any(
+            part in message
+            for part in (
+                "quota",
+                "rate limit",
+                "too many",
+                "throttl",
+                "status=429",
+                "status: 429",
+                "error 429",
+                "http 429",
+            )
+        ):
+            return 429
+        for link in (current.__cause__, current.__context__):
+            if isinstance(link, BaseException) and id(link) not in seen:
+                pending.append(link)
+        for nested in getattr(current, "exceptions", ()) or ():
+            if isinstance(nested, BaseException) and id(nested) not in seen:
+                pending.append(nested)
+    return None
+
+
+def _provider_quota_exceeded(error: BaseException) -> bool:
+    return _provider_http_status(error) == 429
+
+
+def _provider_quota_error() -> WorkerAPIError:
+    return WorkerAPIError(
+        429, "provider_quota_exceeded", "Provider quota or rate limit exceeded; retry later"
+    )
+
+
+def _set_active_index_progress(
+    key: tuple[str, str],
+    stage: str,
+    processed_pages: int | None,
+    total_pages: int | None,
+) -> None:
+    with _PROGRESS_LOCK:
+        if key in _ACTIVE_INDEX_PROGRESS:
+            _ACTIVE_INDEX_PROGRESS[key] = _IndexProgress(stage, processed_pages, total_pages)
+
+
+def _clear_active_index_progress(key: tuple[str, str]) -> None:
+    with _PROGRESS_LOCK:
+        _ACTIVE_INDEX_PROGRESS.pop(key, None)
+
+
 def _decode_private_pdf(encoded: str, config: Config) -> bytes:
-    encoded_limit = 4 * ((config.worker.max_pdf_bytes + 2) // 3)
+    max_bytes = min(config.worker.max_pdf_bytes, MAX_WORKER_PDF_BYTES)
+    encoded_limit = 4 * ((max_bytes + 2) // 3)
     if len(encoded) > encoded_limit:
         raise WorkerAPIError(413, "pdf_too_large", "PDF exceeds the configured file-size limit")
     try:
         content = base64.b64decode(encoded, validate=True)
     except (binascii.Error, ValueError):
         raise WorkerAPIError(422, "invalid_pdf_base64", "PDF payload is not valid base64") from None
-    if len(content) > config.worker.max_pdf_bytes:
+    if len(content) > max_bytes:
         raise WorkerAPIError(413, "pdf_too_large", "PDF exceeds the configured file-size limit")
     if not content.startswith(b"%PDF-"):
         raise WorkerAPIError(422, "invalid_pdf", "Uploaded content is not a valid PDF")
@@ -622,6 +719,11 @@ def index_private_document(
         raise WorkerAPIError(
             422, "document_id_mismatch", "Document identifier does not match the PDF"
         )
+    max_pages = min(
+        config.worker.max_pages,
+        request.max_pages if request.max_pages is not None else config.worker.max_pages,
+        MAX_WORKER_PAGES,
+    )
     if not _INDEX_GATE.acquire(blocking=False):
         raise WorkerAPIError(429, "worker_busy", "Worker is busy; retry later")
     try:
@@ -630,92 +732,142 @@ def index_private_document(
             source_path = root / "source.pdf"
             source_path.write_bytes(content)
             try:
-                page_count = _page_count(source_path, config.worker.max_pages)
+                page_count = _page_count(source_path, max_pages)
             except HTTPException:
                 raise WorkerAPIError(
                     422, "invalid_pdf", "Uploaded content is not a readable PDF"
                 ) from None
-            if page_count > config.worker.max_pages:
+            if page_count > max_pages:
                 raise WorkerAPIError(413, "too_many_pages", "PDF exceeds the configured page limit")
-            run_config = _private_run_config(config, root)
-            with Tracker.create(
-                run_config.paths.runs_dir,
-                pricing=run_config.llm.pricing,
-                label="worker-private-index",
-                embedding_pricing=(
-                    run_config.vector_embedding.pricing
-                    if strategy == "vector"
-                    else run_config.embedding.pricing
-                ),
-            ) as tracker:
-                store = _worker_store(config)
-                try:
-                    with tracker.stage("worker_artifact_lookup"):
-                        cached = store.load_document(
-                            request.owner_id,
-                            request.document_id,
-                            _inventory_parser_identity(config),
+            progress_key = (request.owner_id, request.document_id)
+
+            def report_progress(
+                stage: str,
+                processed_pages: int | None,
+                total_pages: int | None,
+            ) -> None:
+                _set_active_index_progress(progress_key, stage, processed_pages, total_pages)
+
+            with _PROGRESS_LOCK:
+                _ACTIVE_INDEX_PROGRESS[progress_key] = _IndexProgress("lookup", None, page_count)
+            try:
+                run_config = replace(
+                    config,
+                    paths=PathsConfig(str(root / "cache"), config.paths.runs_dir),
+                )
+                with Tracker.create(
+                    run_config.paths.runs_dir,
+                    pricing=run_config.llm.pricing,
+                    label=(f"worker-private-index-{request.owner_id}-{request.document_id[:12]}"),
+                    embedding_pricing=(
+                        run_config.vector_embedding.pricing
+                        if strategy == "vector"
+                        else run_config.embedding.pricing
+                    ),
+                    correlation={
+                        "owner_id": request.owner_id,
+                        "document_id": request.document_id,
+                    },
+                ) as tracker:
+                    store = _worker_store(config)
+                    try:
+                        with tracker.stage("worker_artifact_lookup"):
+                            cached = store.load_document(
+                                request.owner_id,
+                                request.document_id,
+                                _inventory_parser_identity(config),
+                            )
+                    except WorkerArtifactExpired:
+                        cached = None
+                    except (WorkerArtifactError, AssetStorageError) as exc:
+                        raise _worker_artifact_error(exc) from None
+                    if cached is not None and (
+                        _graph_is_current(store, cached, tracker)
+                        if strategy == "kg"
+                        else _vectors_are_current(store, cached, config, tracker)
+                    ):
+                        return PrivateIndexResponse(
+                            strategy=strategy,
+                            owner_id=request.owner_id,
+                            document_id=request.document_id,
+                            pages=cached.num_pages,
+                            indexed=True,
+                            cached=True,
                         )
-                except WorkerArtifactExpired:
-                    cached = None
-                except (WorkerArtifactError, AssetStorageError) as exc:
-                    raise _worker_artifact_error(exc) from None
-                if cached is not None and (
-                    _graph_is_current(store, cached, tracker)
-                    if strategy == "kg"
-                    else _vectors_are_current(store, cached, config, tracker)
-                ):
+                    document = cached
+                    if document is None:
+                        report_progress("parse", None, page_count)
+                        try:
+                            inventory = process_document(
+                                source_path,
+                                request.owner_id,
+                                run_config,
+                                tracker=tracker,
+                                store=store,
+                            )
+                            chunks = chunks_from_inventory(inventory)
+                            report_progress("store", page_count, page_count)
+                            with tracker.stage("worker_artifact_store"):
+                                document = store.save_document(
+                                    request.owner_id,
+                                    request.document_id,
+                                    content,
+                                    inventory,
+                                    chunks,
+                                )
+                        except (ConfigError, AssetStorageError, WorkerArtifactError) as exc:
+                            raise _worker_artifact_error(exc) from None
+                        except Exception as exc:
+                            if _provider_quota_exceeded(exc):
+                                logger.warning(
+                                    "worker private indexing quota exceeded exception_class=%s",
+                                    type(exc).__name__,
+                                )
+                                raise _provider_quota_error() from None
+                            logger.warning(
+                                "worker private indexing failed exception_class=%s",
+                                type(exc).__name__,
+                            )
+                            raise WorkerAPIError(
+                                502, "processing_failed", "PDF could not be processed"
+                            ) from None
+                    if strategy == "vector":
+                        report_progress("embed", page_count, page_count)
+                        _store_document_vectors(store, document, config, tracker)
+                    else:
+                        report_progress("graph", page_count, page_count)
+                        _store_document_graph(store, document, config, tracker)
                     return PrivateIndexResponse(
                         strategy=strategy,
                         owner_id=request.owner_id,
                         document_id=request.document_id,
-                        pages=cached.num_pages,
+                        pages=document.num_pages,
                         indexed=True,
-                        cached=True,
+                        cached=False,
                     )
-                document = cached
-                if document is None:
-                    try:
-                        inventory = process_document(
-                            source_path,
-                            request.owner_id,
-                            run_config,
-                            tracker=tracker,
-                            store=store,
-                        )
-                        chunks = chunks_from_inventory(inventory)
-                        with tracker.stage("worker_artifact_store"):
-                            document = store.save_document(
-                                request.owner_id,
-                                request.document_id,
-                                content,
-                                inventory,
-                                chunks,
-                            )
-                    except (ConfigError, AssetStorageError, WorkerArtifactError) as exc:
-                        raise _worker_artifact_error(exc) from None
-                    except Exception as exc:
-                        logger.warning(
-                            "worker private indexing failed exception_class=%s",
-                            type(exc).__name__,
-                        )
-                        raise WorkerAPIError(
-                            502, "processing_failed", "PDF could not be processed"
-                        ) from None
-                if strategy == "vector":
-                    _store_document_vectors(store, document, config, tracker)
-                else:
-                    _store_document_graph(store, document, config, tracker)
-                return PrivateIndexResponse(
-                    strategy=strategy,
-                    owner_id=request.owner_id,
-                    document_id=request.document_id,
-                    pages=document.num_pages,
-                    indexed=True,
-                    cached=False,
-                )
+            finally:
+                _clear_active_index_progress(progress_key)
     finally:
         _INDEX_GATE.release()
+
+
+@app.post(
+    "/v1/index/progress",
+    response_model=PrivateIndexProgressResponse,
+    tags=["worker"],
+    dependencies=[Depends(require_service_token)],
+    responses=_private_error_responses(),
+)
+def index_progress(request: PrivateIndexProgressRequest) -> PrivateIndexProgressResponse:
+    with _PROGRESS_LOCK:
+        progress = _ACTIVE_INDEX_PROGRESS.get((request.owner_id, request.document_id))
+    if progress is None:
+        raise WorkerAPIError(404, "index_not_active", "No active indexing job")
+    return PrivateIndexProgressResponse(
+        stage=progress.stage,
+        processed_pages=progress.processed_pages,
+        total_pages=progress.total_pages,
+    )
 
 
 def _graph_is_current(store: WorkerObjectStore, document: WorkerDocument, tracker: Tracker) -> bool:
@@ -747,6 +899,11 @@ def _store_document_graph(
     except (WorkerArtifactError, AssetStorageError) as exc:
         raise _worker_artifact_error(exc) from None
     except Exception as exc:
+        if _provider_quota_exceeded(exc):
+            logger.warning(
+                "worker graph indexing quota exceeded exception_class=%s", type(exc).__name__
+            )
+            raise _provider_quota_error() from None
         logger.warning("worker graph indexing failed exception_class=%s", type(exc).__name__)
         raise WorkerAPIError(502, "processing_failed", "PDF could not be processed") from None
 
@@ -794,6 +951,11 @@ def _store_document_vectors(
     except AssetStorageError as exc:
         raise _worker_artifact_error(exc) from None
     except Exception as exc:
+        if _provider_quota_exceeded(exc):
+            logger.warning(
+                "worker vector indexing quota exceeded exception_class=%s", type(exc).__name__
+            )
+            raise _provider_quota_error() from None
         logger.warning("worker vector indexing failed exception_class=%s", type(exc).__name__)
         raise WorkerAPIError(502, "processing_failed", "PDF could not be processed") from None
 
@@ -954,6 +1116,12 @@ def ask_private_documents(
                 except (WorkerArtifactError, AssetStorageError) as exc:
                     raise _worker_artifact_error(exc) from None
                 except Exception as exc:
+                    if _provider_quota_exceeded(exc):
+                        logger.warning(
+                            "worker private retrieval quota exceeded exception_class=%s",
+                            type(exc).__name__,
+                        )
+                        raise _provider_quota_error() from None
                     logger.warning(
                         "worker private retrieval failed exception_class=%s", type(exc).__name__
                     )

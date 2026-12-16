@@ -36,9 +36,10 @@ jitter: Callable[[], float] = random.random
 class RetryableError(RuntimeError):
     """A failed call whose error already carries whether another attempt can clear it."""
 
-    def __init__(self, message: str, *, retryable: bool) -> None:
+    def __init__(self, message: str, *, retryable: bool, status_code: int | None = None) -> None:
         super().__init__(message)
         self.retryable = retryable
+        self.status_code = status_code
 
 
 def backoff(attempt: int) -> float:

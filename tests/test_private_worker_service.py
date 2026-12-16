@@ -2,8 +2,10 @@ import base64
 import hashlib
 import json
 import secrets
+import threading
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
+from pathlib import Path
 from typing import cast
 
 import pytest
@@ -11,10 +13,19 @@ from fastapi.testclient import TestClient
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
 
+from fakes import FakeEmbedder
 from kanggraph_rag import service
-from kanggraph_rag.config import Config, ParserConfig, PathsConfig, WorkerConfig
+from kanggraph_rag.config import (
+    MAX_WORKER_PDF_BYTES,
+    Config,
+    EmbeddingConfig,
+    ParserConfig,
+    PathsConfig,
+    WorkerConfig,
+)
 from kanggraph_rag.graph.extract import DocumentExtraction
 from kanggraph_rag.parsing.inventory import _inventory_parser_identity
+from kanggraph_rag.retry import RetryableError
 from kanggraph_rag.types import DocumentInventory, InventoryPage
 from kanggraph_rag.worker_retrieval import WorkerAnswer, WorkerCitation
 from kanggraph_rag.worker_storage import WorkerChunk, WorkerDocument
@@ -59,6 +70,7 @@ class MemoryWorkerStore:
         self.documents = {}
         self.inventories = {}
         self.graphs = {}
+        self.vectors = {}
         self.save_calls = 0
         self.graph_loads = 0
         self.loaded_owners = []
@@ -103,6 +115,12 @@ class MemoryWorkerStore:
         for quad in parse(input=turtle_text.encode("utf-8"), format=RdfFormat.TURTLE):
             graph.add(quad)
         self.graphs[(owner_id, document_id)] = graph
+
+    def load_vectors(self, owner_id, document_id):
+        return self.vectors.get((owner_id, document_id))
+
+    def save_vectors(self, owner_id, document_id, artifact):
+        self.vectors[(owner_id, document_id)] = artifact
 
 
 class GroundedStrategy:
@@ -170,9 +188,10 @@ def test_health_auth_openapi_and_legacy_routes_are_preserved(worker_context):
             "/v1/config",
             "/v1/answer",
             "/v1/index",
+            "/v1/index/progress",
             "/v1/ask",
         }
-        for path in ("/v1/index", "/v1/ask"):
+        for path in ("/v1/index", "/v1/index/progress", "/v1/ask"):
             assert schema["paths"][path]["post"]["security"] == [{"BearerAuth": []}]
         ask_schema = schema["paths"]["/v1/ask"]["post"]["responses"]["200"]
         assert "application/x-ndjson" in ask_schema["content"]
@@ -467,3 +486,394 @@ def test_auth_errors_and_logs_never_echo_credentials_or_question(worker_context,
     assert token not in response.text
     assert TOKEN not in caplog.text
     assert "private question" not in caplog.text
+
+
+def _inventory_for_pages(source: bytes, parser_identity: str, pages: int = 2) -> DocumentInventory:
+    digest = hashlib.sha256(source).hexdigest()
+    return DocumentInventory(
+        doc_id=digest[:12],
+        sha256=digest,
+        filename="synthetic.pdf",
+        num_pages=pages,
+        parser_identity=parser_identity,
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
+        pages=[
+            InventoryPage(page_number=number, markdown=f"Synthetic page {number} evidence.")
+            for number in range(1, pages + 1)
+        ],
+    )
+
+
+def _index_payload(source: bytes, **extra: object) -> dict:
+    return {
+        "owner_id": OWNER,
+        "document_id": hashlib.sha256(source).hexdigest(),
+        "strategy": "kg",
+        "pdf_base64": base64.b64encode(source).decode(),
+        **extra,
+    }
+
+
+def test_private_index_request_max_pages_validated_and_enforced_before_provider(
+    worker_context, monkeypatch
+):
+    config, _store = worker_context
+    source = _pdf_bytes(pages=2)
+    process_calls = []
+
+    def process(*args, **kwargs):
+        process_calls.append(args)
+        raise RuntimeError("provider should not be reached")
+
+    monkeypatch.setattr(service, "process_document", process)
+    with TestClient(service.app) as client:
+        invalid = [
+            client.post("/v1/index", headers=_auth(), json=_index_payload(source, max_pages=value))
+            for value in (0, 11, True, "2", 1.5)
+        ]
+        limited = client.post(
+            "/v1/index", headers=_auth(), json=_index_payload(source, max_pages=1)
+        )
+        allowed = client.post(
+            "/v1/index", headers=_auth(), json=_index_payload(source, max_pages=2)
+        )
+        assert all(response.status_code == 422 for response in invalid)
+        assert all(response.json()["error"]["code"] == "invalid_request" for response in invalid)
+        assert limited.status_code == 413
+        assert limited.json()["error"]["code"] == "too_many_pages"
+        assert len(process_calls) == 1
+        assert allowed.status_code == 502
+
+        service.app.dependency_overrides[service.get_runtime] = lambda: Config(
+            paths=config.paths,
+            parser=config.parser,
+            worker=WorkerConfig(max_pdf_bytes=1_000_000, max_pages=1),
+        )
+        capped = client.post(
+            "/v1/index", headers=_auth(), json=_index_payload(source, max_pages=10)
+        )
+        assert capped.status_code == 413
+        assert capped.json()["error"]["code"] == "too_many_pages"
+        assert len(process_calls) == 1
+
+
+def test_private_index_conservative_five_mebibyte_cap_applies_before_decoding(
+    worker_context, monkeypatch
+):
+    config, _store = worker_context
+    service.app.dependency_overrides[service.get_runtime] = lambda: Config(
+        paths=config.paths,
+        parser=config.parser,
+        worker=WorkerConfig(max_pdf_bytes=MAX_WORKER_PDF_BYTES + 1024, max_pages=10),
+    )
+    source = b"%PDF-" + b"x" * (MAX_WORKER_PDF_BYTES + 1 - len(b"%PDF-"))
+    process_calls = []
+    monkeypatch.setattr(
+        service, "process_document", lambda *args, **kwargs: process_calls.append(args)
+    )
+    with TestClient(service.app) as client:
+        response = client.post("/v1/index", headers=_auth(), json=_index_payload(source))
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "pdf_too_large"
+    assert process_calls == []
+
+
+def test_private_index_progress_reports_real_active_parse_and_clears(worker_context, monkeypatch):
+    _config, store = worker_context
+    source = _pdf_bytes(pages=2)
+    payload = _index_payload(source)
+    started, release = threading.Event(), threading.Event()
+
+    def process(path, owner_id, config, *, tracker, store):
+        del tracker, store
+        started.set()
+        assert release.wait(5)
+        return _inventory_for_pages(source, _inventory_parser_identity(config), pages=2)
+
+    monkeypatch.setattr(service, "process_document", process)
+    monkeypatch.setattr(
+        service,
+        "extract_semantics",
+        lambda inventory, images, config, tracker: DocumentExtraction(doc_id=inventory.doc_id),
+    )
+    outcome = {}
+
+    def run_index():
+        with TestClient(service.app) as client:
+            outcome["response"] = client.post("/v1/index", headers=_auth(), json=payload)
+
+    thread = threading.Thread(target=run_index)
+    thread.start()
+    assert started.wait(5)
+    with TestClient(service.app) as client:
+        assert (
+            client.post(
+                "/v1/index/progress",
+                json={"owner_id": OWNER, "document_id": payload["document_id"]},
+            ).status_code
+            == 401
+        )
+        current = client.post(
+            "/v1/index/progress",
+            headers=_auth(),
+            json={"owner_id": OWNER, "document_id": payload["document_id"]},
+        )
+        assert current.status_code == 200
+        assert current.json() == {
+            "stage": "parse",
+            "processed_pages": None,
+            "total_pages": 2,
+        }
+        wrong_owner = client.post(
+            "/v1/index/progress",
+            headers=_auth(),
+            json={"owner_id": "other-owner", "document_id": payload["document_id"]},
+        )
+        wrong_document = client.post(
+            "/v1/index/progress",
+            headers=_auth(),
+            json={"owner_id": OWNER, "document_id": "0" * 64},
+        )
+        invalid = client.post(
+            "/v1/index/progress", headers=_auth(), json={"owner_id": "../bad", "document_id": "x"}
+        )
+        assert wrong_owner.status_code == wrong_document.status_code == 404
+        assert wrong_owner.json()["error"]["code"] == "index_not_active"
+        assert invalid.status_code == 422
+        assert invalid.json()["error"]["code"] == "invalid_request"
+    release.set()
+    thread.join(5)
+    assert not thread.is_alive()
+    response = outcome["response"]
+    assert response.status_code == 200
+    assert response.json()["pages"] == 2
+    assert (OWNER, payload["document_id"]) in store.documents
+    with TestClient(service.app) as client:
+        after = client.post(
+            "/v1/index/progress",
+            headers=_auth(),
+            json={"owner_id": OWNER, "document_id": payload["document_id"]},
+        )
+    assert after.status_code == 404
+    assert after.json()["error"]["code"] == "index_not_active"
+
+
+def test_private_vector_index_progress_reports_embed_stage_after_parse(worker_context, monkeypatch):
+    config, _store = worker_context
+    source = _pdf_bytes(pages=2)
+    payload = _index_payload(source, strategy="vector")
+    service.app.dependency_overrides[service.get_runtime] = lambda: Config(
+        paths=config.paths,
+        parser=config.parser,
+        worker=config.worker,
+        vector_embedding=EmbeddingConfig(provider="cloudflare", model="fake-embedder"),
+    )
+
+    def process(path, owner_id, config, *, tracker, store):
+        del tracker, store
+        return _inventory_for_pages(source, _inventory_parser_identity(config), pages=2)
+
+    monkeypatch.setattr(service, "process_document", process)
+    started, release = threading.Event(), threading.Event()
+
+    class BlockingEmbedder(FakeEmbedder):
+        def embed(self, texts):
+            started.set()
+            assert release.wait(5)
+            return super().embed(texts)
+
+    monkeypatch.setattr(service, "load_embedder", lambda embedding, tracker: BlockingEmbedder())
+    outcome = {}
+
+    def run_index():
+        with TestClient(service.app) as client:
+            outcome["response"] = client.post("/v1/index", headers=_auth(), json=payload)
+
+    thread = threading.Thread(target=run_index)
+    thread.start()
+    assert started.wait(5)
+    with TestClient(service.app) as client:
+        current = client.post(
+            "/v1/index/progress",
+            headers=_auth(),
+            json={"owner_id": OWNER, "document_id": payload["document_id"]},
+        )
+    assert current.status_code == 200
+    assert current.json() == {
+        "stage": "embed",
+        "processed_pages": 2,
+        "total_pages": 2,
+    }
+    release.set()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert outcome["response"].status_code == 200
+
+
+def test_private_index_provider_quota_is_distinct_from_busy_and_tracked_safely(
+    worker_context, monkeypatch, caplog
+):
+    config, _store = worker_context
+    source = _pdf_bytes(pages=1)
+    payload = _index_payload(source)
+
+    class ProviderQuotaError(Exception):
+        status_code = 429
+
+    def process(path, owner_id, cfg, *, tracker, store):
+        del path, owner_id, cfg, store
+        with tracker.stage(
+            "asset_inventory",
+            parser_reported_cost=None,
+            caption_cost_usd=None,
+            caption_reported_cost=None,
+        ):
+            raise RuntimeError("LlamaParse could not parse this PDF") from ProviderQuotaError(
+                "private provider body and secret token"
+            )
+
+    monkeypatch.setattr(service, "process_document", process)
+    caplog.set_level("WARNING", logger="kanggraph_rag.service")
+    with TestClient(service.app) as client:
+        quota = client.post("/v1/index", headers=_auth(), json=payload)
+        progress = client.post(
+            "/v1/index/progress",
+            headers=_auth(),
+            json={"owner_id": OWNER, "document_id": payload["document_id"]},
+        )
+        assert service._INDEX_GATE.acquire(blocking=False)
+        try:
+            busy = client.post("/v1/index", headers=_auth(), json=payload)
+        finally:
+            service._INDEX_GATE.release()
+    assert quota.status_code == 429
+    assert quota.json()["error"]["code"] == "provider_quota_exceeded"
+    assert "provider body" not in quota.text
+    assert busy.status_code == 429
+    assert busy.json()["error"]["code"] == "worker_busy"
+    assert busy.json()["error"]["code"] != quota.json()["error"]["code"]
+    assert progress.status_code == 404
+    assert "private provider body" not in caplog.text
+    assert TOKEN not in caplog.text
+
+    logs = list(Path(config.paths.runs_dir).glob("*.jsonl"))
+    assert len(logs) == 1
+    assert OWNER in logs[0].name
+    assert payload["document_id"][:12] in logs[0].name
+    events = [json.loads(line) for line in logs[0].read_text().splitlines()]
+    run_ids = {event["run_id"] for event in events}
+    assert len(run_ids) == 1
+    assert all(
+        event["owner_id"] == OWNER and event["document_id"] == payload["document_id"]
+        for event in events
+    )
+    stage = next(event for event in events if event.get("name") == "asset_inventory")
+    assert stage["status"] == "error"
+    assert stage["latency_s"] >= 0
+    assert stage["meta"]["parser_reported_cost"] is None
+    assert stage["meta"]["caption_cost_usd"] is None
+    assert stage["meta"]["caption_reported_cost"] is None
+    text = logs[0].read_text()
+    assert "private provider body" not in text
+    assert "secret token" not in text
+    assert TOKEN not in text
+
+
+def test_private_vector_index_provider_429_maps_to_quota(worker_context, monkeypatch):
+    config, _store = worker_context
+    source = _pdf_bytes(pages=1)
+    payload = _index_payload(source, strategy="vector")
+    service.app.dependency_overrides[service.get_runtime] = lambda: Config(
+        paths=config.paths,
+        parser=config.parser,
+        worker=config.worker,
+        vector_embedding=EmbeddingConfig(provider="cloudflare", model="fake-embedder"),
+    )
+
+    def process(path, owner_id, config, *, tracker, store):
+        del tracker, store
+        return _inventory_for_pages(source, _inventory_parser_identity(config), pages=1)
+
+    class QuotaEmbedder:
+        model_name = "fake-embedder"
+
+        def embed(self, texts):
+            del texts
+            raise RetryableError(
+                "Cloudflare Workers AI embedding call failed (status=429, code=none, "
+                "type=provider_error, inputs=1, input_chars=16)",
+                retryable=True,
+                status_code=429,
+            )
+
+    monkeypatch.setattr(service, "process_document", process)
+    monkeypatch.setattr(service, "load_embedder", lambda embedding, tracker: QuotaEmbedder())
+    with TestClient(service.app) as client:
+        response = client.post("/v1/index", headers=_auth(), json=payload)
+    assert response.status_code == 429
+    assert response.json()["error"]["code"] == "provider_quota_exceeded"
+    logs = list(Path(config.paths.runs_dir).glob("*.jsonl"))
+    assert len(logs) == 1
+    assert "Cloudflare Workers AI embedding call failed" in logs[0].read_text()
+
+
+def test_private_index_tracker_keeps_missing_provider_values_null_and_correlated(
+    worker_context, monkeypatch
+):
+    config, _store = worker_context
+    source = _pdf_bytes(pages=2)
+    payload = _index_payload(source)
+
+    def process(path, owner_id, cfg, *, tracker, store):
+        del path, owner_id, store
+        with tracker.stage(
+            "asset_inventory",
+            parser_reported_cost=None,
+            caption_cost_usd=None,
+            caption_reported_cost=None,
+        ):
+            tracker.llm_call(
+                purpose="asset_caption",
+                model_requested="test-model",
+                model_id=None,
+                usage_raw=None,
+                latency_s=0.01,
+            )
+            return _inventory_for_pages(source, _inventory_parser_identity(cfg), pages=2)
+
+    monkeypatch.setattr(service, "process_document", process)
+    monkeypatch.setattr(
+        service,
+        "extract_semantics",
+        lambda inventory, images, config, tracker: DocumentExtraction(doc_id=inventory.doc_id),
+    )
+    with TestClient(service.app) as client:
+        response = client.post("/v1/index", headers=_auth(), json=payload)
+    assert response.status_code == 200
+    logs = list(Path(config.paths.runs_dir).glob("*.jsonl"))
+    assert len(logs) == 1
+    events = [json.loads(line) for line in logs[0].read_text().splitlines()]
+    assert len({event["run_id"] for event in events}) == 1
+    assert all(
+        event["owner_id"] == OWNER and event["document_id"] == payload["document_id"]
+        for event in events
+    )
+    stage = next(event for event in events if event.get("name") == "asset_inventory")
+    assert stage["latency_s"] >= 0
+    assert stage["meta"]["parser_reported_cost"] is None
+    assert stage["meta"]["caption_cost_usd"] is None
+    assert stage["meta"]["caption_reported_cost"] is None
+    call = next(event for event in events if event["type"] == "llm_call")
+    assert call["latency_s"] >= 0
+    for field in (
+        "input_tokens",
+        "output_tokens",
+        "cached_tokens",
+        "reasoning_tokens",
+        "cost_usd",
+        "reported_cost",
+        "model_id",
+    ):
+        assert call[field] is None
+    stages = [event for event in events if event["type"] == "stage"]
+    assert all(event["latency_s"] >= 0 for event in stages)
