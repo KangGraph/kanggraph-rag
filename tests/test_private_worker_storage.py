@@ -243,3 +243,35 @@ def test_saved_graph_round_trips_and_matches_the_read_bounds(monkeypatch):
     monkeypatch.setattr("kanggraph_rag.worker_storage.MAX_WORKER_GRAPH_TRIPLES", 0)
     with pytest.raises(WorkerArtifactTooLarge, match="triple limit"):
         store.save_graph(OWNER, digest, turtle)
+
+
+def test_worker_store_reads_scoped_parser_assets_and_source_pdf_but_refuses_cross_document():
+    client = MemoryS3()
+    store = S3WorkerStore("private-test-bucket", client)
+    source = _source()
+    inventory = _inventory(source)
+    digest = inventory.sha256
+    stored = store.save_inventory(
+        OWNER,
+        digest,
+        inventory.parser_identity,
+        inventory,
+        {"asset-0001": (b"\x89PNG\r\n\x1a\nsynthetic-crop", "image/png")},
+    )
+    chunks = chunks_from_inventory(stored)
+    store.save_document(OWNER, digest, source, stored, chunks)
+    (asset,) = stored.assets
+    assert asset.object_key is not None
+
+    # Shared inventories place crops below parsers/<identity-hash>/assets/.
+    assert store.load_asset(OWNER, digest, asset.object_key) == b"\x89PNG\r\n\x1a\nsynthetic-crop"
+    assert store.load_source(OWNER, digest) == source
+    for bad_key in (
+        f"docs/other-owner/{digest}/{asset.object_key}",
+        f"docs/{OWNER}/{digest}/../source.pdf",
+        f"docs/{OWNER}/{digest}/",
+    ):
+        with pytest.raises(WorkerArtifactError, match="outside the requested document"):
+            store.load_asset(OWNER, digest, bad_key)
+    with pytest.raises(WorkerArtifactError, match="missing"):
+        store.load_source("other-owner", digest)

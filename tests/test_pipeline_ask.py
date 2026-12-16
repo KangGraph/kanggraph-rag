@@ -8,7 +8,14 @@ from kanggraph_rag import retry
 from kanggraph_rag.answering import prompt
 from kanggraph_rag.config import Config, EmbeddingConfig, PathsConfig, RetrievalConfig
 from kanggraph_rag.llm import LLMRequestError, LLMResponse
-from kanggraph_rag.pipeline import ask, index_pdf
+from kanggraph_rag.pipeline import (
+    AnswerComplete,
+    AnswerDelta,
+    ask,
+    index_pdf,
+    prepare_answer,
+    stream_prepared,
+)
 from kanggraph_rag.tracker import Tracker
 from kanggraph_rag.types import NOT_ANSWERABLE, RetrievedChunk
 
@@ -229,3 +236,76 @@ def test_a_crop_for_an_excerpt_the_budget_dropped_never_reaches_the_model(index,
 def test_ask_needs_an_index_or_a_retriever(config, tracker):
     with pytest.raises(ValueError, match="index to rank"):
         ask(None, "anything", config=config, tracker=tracker, llm=FakeLLM())
+
+
+class ScriptedStreamLLM:
+    def __init__(self, script=(), chunks=("Every ", "hour [fake-chunk].")):
+        self.script, self.chunks, self.attempts = list(script), list(chunks), []
+
+    def complete(self, messages, *, purpose, question_id=None, attempt=1):
+        raise AssertionError("streaming must not call complete")
+
+    def stream(self, messages, *, purpose, question_id=None, attempt=1):
+        self.attempts.append(attempt)
+        if self.script:
+            failure = self.script.pop(0)
+            raise failure
+        for chunk in self.chunks:
+            from kanggraph_rag.llm import LLMStreamDelta
+
+            yield LLMStreamDelta(chunk)
+        from kanggraph_rag.llm import LLMStreamDone
+
+        yield LLMStreamDone(
+            LLMResponse(text="".join(self.chunks), model_id="router/real-id", usage={})
+        )
+
+
+def test_stream_retries_a_transient_failure_before_the_first_token(
+    index, config, tracker, retry_hooks
+):
+    llm = ScriptedStreamLLM([answer_error(True)])
+    prepared = prepare_answer(
+        index,
+        "How often does the shuttle bus run?",
+        config=config,
+        tracker=tracker,
+        embedder=FakeEmbedder(),
+    )
+
+    events = list(stream_prepared(prepared, config=config, tracker=tracker, llm=llm))
+
+    assert llm.attempts == [1, 2]
+    assert retry_hooks == [1.5]
+    assert [event.text for event in events if isinstance(event, AnswerDelta)] == [
+        "Every ",
+        "hour [fake-chunk].",
+    ]
+    complete = [event for event in events if isinstance(event, AnswerComplete)]
+    assert len(complete) == 1
+    assert complete[0].result.answer == "Every hour [fake-chunk]."
+
+
+def test_stream_does_not_retry_after_a_token_was_emitted(index, config, tracker, retry_hooks):
+    class PartialFailure(ScriptedStreamLLM):
+        def stream(self, messages, *, purpose, question_id=None, attempt=1):
+            from kanggraph_rag.llm import LLMStreamDelta
+
+            self.attempts.append(attempt)
+            yield LLMStreamDelta("partial ")
+            raise answer_error(True)
+
+    llm = PartialFailure()
+    prepared = prepare_answer(
+        index,
+        "How often does the shuttle bus run?",
+        config=config,
+        tracker=tracker,
+        embedder=FakeEmbedder(),
+    )
+    stream = stream_prepared(prepared, config=config, tracker=tracker, llm=llm)
+    assert next(stream) == AnswerDelta("partial ")
+    with pytest.raises(LLMRequestError):
+        next(stream)
+    assert llm.attempts == [1]
+    assert retry_hooks == []

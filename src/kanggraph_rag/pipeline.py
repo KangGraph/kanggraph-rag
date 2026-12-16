@@ -5,18 +5,21 @@ The CLI, the eval harness and a later HTTP wrapper call only these.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
+from . import retry
 from .answering.citations import is_not_answerable, parse_citations
 from .answering.prompt import build_messages, format_excerpt
 from .config import Config, ConfigError
 from .indexing.chunking import merge_chunks
 from .indexing.embedder import load_embedder
 from .indexing.store import index_dir, index_key, load_index, save_index
-from .llm import LLMClient, OpenAICompatibleClient
+from .llm import LLMClient, LLMResponse, LLMStreamDelta, LLMStreamDone, OpenAICompatibleClient
 from .parsing.docling_parser import parse_pdf, parser_signature, pdf_sha256
 from .retrieval.base import Retriever
 from .retrieval.vector import VectorRetriever
@@ -104,25 +107,46 @@ def index_pdf(
     return index
 
 
-def ask(
+@dataclass(frozen=True)
+class PreparedAnswer:
+    """One question after retrieval and context budgeting, before any answer provider call."""
+
+    question: str
+    retrieved: list[RetrievedChunk]
+    images: list[tuple[str, bytes, str]]
+    messages: list[dict[str, Any]] | None
+
+
+@dataclass(frozen=True)
+class AnswerDelta:
+    """One provider answer token as it arrives."""
+
+    text: str
+
+
+@dataclass(frozen=True)
+class AnswerComplete:
+    """The final authoritative result after parsing and validating the complete answer."""
+
+    result: AskResult
+
+
+def prepare_answer(
     index: DocIndex | None,
     question: str,
     *,
     config: Config,
     tracker: Tracker,
     retriever: Retriever | None = None,
-    llm: LLMClient | None = None,
     embedder: Embedder | None = None,
     question_id: str | None = None,
     max_context_chars: int | None = None,
     images: Sequence[tuple[str, bytes, str]] | None = None,
-) -> AskResult:
-    """Answer ``question`` from ``index``, citing chunks and pages that were in the context.
+) -> PreparedAnswer:
+    """Retrieve, apply the context budget and build the answer messages without calling the LLM.
 
-    ``index`` is needed only when ``ask`` builds the retriever itself: Configuration C ranks the
-    graph and supplies its own retriever, so it passes ``None``. ``images`` are the crops of
-    excerpts in the final context, as ``(chunk_id, data, media type)``; the crops of an excerpt the
-    character budget dropped never reach the model.
+    Separating this from the answer call lets a streaming worker emit the retrieval event before
+    the provider starts generating, while both paths share the same prompt, budget and citations.
     """
     if max_context_chars is not None and (
         type(max_context_chars) is not int or max_context_chars <= 0
@@ -149,25 +173,69 @@ def ask(
     # A crop whose excerpt the budget dropped is not part of the context either.
     context_chunks = {item.chunk.id for item in retrieved}
     context_images = [image for image in images or () if image[0] in context_chunks]
-
     if not retrieved:
+        return PreparedAnswer(question=question, retrieved=[], images=context_images, messages=None)
+    messages = build_messages(question, retrieved, images=context_images)
+    return PreparedAnswer(
+        question=question, retrieved=retrieved, images=context_images, messages=messages
+    )
+
+
+def _abstain(prepared: PreparedAnswer, tracker: Tracker, question_id: str | None) -> AskResult:
+    return AskResult(
+        question=prepared.question,
+        answer=NOT_ANSWERABLE,
+        cited_chunk_ids=[],
+        cited_pages=[],
+        retrieved=[],
+        retrieved_pages=[],
+        model_id=None,
+        run_log_path=str(tracker.path),
+        question_id=question_id,
+        extra={"reason": "no_chunks"},
+    )
+
+
+def _finish_ask(
+    prepared: PreparedAnswer,
+    response: LLMResponse,
+    tracker: Tracker,
+    question_id: str | None,
+) -> AskResult:
+    answer = response.text.strip()
+    if is_not_answerable(answer):
+        answer, cited_ids, cited_pages = NOT_ANSWERABLE, [], []
+    else:
+        context_pages = {item.chunk.id: item.chunk.page for item in prepared.retrieved}
+        cited_ids, cited_pages = parse_citations(answer, context_pages)
+    return AskResult(
+        question=prepared.question,
+        answer=answer,
+        cited_chunk_ids=cited_ids,
+        cited_pages=cited_pages,
+        retrieved=prepared.retrieved,
+        retrieved_pages=ranked_pages(prepared.retrieved),
+        model_id=response.model_id,
+        run_log_path=str(tracker.path),
+        question_id=question_id,
+    )
+
+
+def answer_prepared(
+    prepared: PreparedAnswer,
+    *,
+    config: Config,
+    tracker: Tracker,
+    llm: LLMClient | None = None,
+    question_id: str | None = None,
+) -> AskResult:
+    """Complete one prepared question with the non-streaming provider path."""
+    if not prepared.retrieved:
         # Nothing to ground an answer on, for example a scanned PDF with OCR off. Do not call the
         # model: it would answer from its own knowledge.
-        return AskResult(
-            question=question,
-            answer=NOT_ANSWERABLE,
-            cited_chunk_ids=[],
-            cited_pages=[],
-            retrieved=[],
-            retrieved_pages=[],
-            model_id=None,
-            run_log_path=str(tracker.path),
-            question_id=question_id,
-            extra={"reason": "no_chunks"},
-        )
-
+        return _abstain(prepared, tracker, question_id)
     llm = llm or OpenAICompatibleClient(config.llm, tracker)
-    messages = build_messages(question, retrieved, images=context_images)
+    messages = prepared.messages or []
     # The answer call shares the paid paths' bounded retry: run 08 lost 20 of 200 questions to a
     # single transient provider error each, and every attempt is its own tracked call.
     response = retry_run(
@@ -175,23 +243,111 @@ def ask(
             messages, purpose="answer", question_id=question_id, attempt=attempt
         )
     )
-    answer = response.text.strip()
-    if is_not_answerable(answer):
-        answer, cited_ids, cited_pages = NOT_ANSWERABLE, [], []
-    else:
-        context_pages = {r.chunk.id: r.chunk.page for r in retrieved}
-        cited_ids, cited_pages = parse_citations(answer, context_pages)
+    return _finish_ask(prepared, response, tracker, question_id)
 
-    return AskResult(
-        question=question,
-        answer=answer,
-        cited_chunk_ids=cited_ids,
-        cited_pages=cited_pages,
-        retrieved=retrieved,
-        retrieved_pages=ranked_pages(retrieved),
-        model_id=response.model_id,
-        run_log_path=str(tracker.path),
+
+def stream_prepared(
+    prepared: PreparedAnswer,
+    *,
+    config: Config,
+    tracker: Tracker,
+    llm: LLMClient | None = None,
+    question_id: str | None = None,
+) -> Iterator[AnswerDelta | AnswerComplete]:
+    """Yield provider tokens as they arrive, then the final validated-answer inputs.
+
+    A transient provider failure before the first token is retried with the shared policy; once a
+    token has been emitted a retry could duplicate text, so the failure propagates instead.
+    """
+    if not prepared.retrieved:
+        yield AnswerComplete(_abstain(prepared, tracker, question_id))
+        return
+    llm = llm or OpenAICompatibleClient(config.llm, tracker)
+    messages = prepared.messages or []
+    stream_method = getattr(llm, "stream", None)
+    if not callable(stream_method):
+        # A test double that only implements the legacy completion method cannot stream. Emit its
+        # whole reply once rather than slicing a buffered answer into fake tokens.
+        response = retry_run(
+            lambda attempt: llm.complete(
+                messages, purpose="answer", question_id=question_id, attempt=attempt
+            )
+        )
+        if response.text:
+            yield AnswerDelta(response.text)
+        yield AnswerComplete(_finish_ask(prepared, response, tracker, question_id))
+        return
+    attempt = 1
+    while True:
+        emitted = False
+        done: LLMResponse | None = None
+        plain_parts: list[str] = []
+        saw_plain = False
+        try:
+            for event in stream_method(
+                messages, purpose="answer", question_id=question_id, attempt=attempt
+            ):
+                if isinstance(event, LLMStreamDelta):
+                    if event.text:
+                        emitted = True
+                        yield AnswerDelta(event.text)
+                elif isinstance(event, LLMStreamDone):
+                    done = event.response
+                elif isinstance(event, str):
+                    saw_plain = True
+                    plain_parts.append(event)
+                    if event:
+                        emitted = True
+                        yield AnswerDelta(event)
+                else:
+                    raise RuntimeError("Answer provider returned an invalid stream event")
+            if done is None and saw_plain:
+                done = LLMResponse(text="".join(plain_parts), model_id=None, usage={})
+            if done is None:
+                raise RuntimeError("Answer provider returned an incomplete stream")
+            response = done
+            break
+        except Exception as error:
+            if emitted or not getattr(error, "retryable", False) or attempt >= retry.ATTEMPTS:
+                raise
+            retry.sleep(retry.backoff(attempt))
+            attempt += 1
+    yield AnswerComplete(_finish_ask(prepared, response, tracker, question_id))
+
+
+def ask(
+    index: DocIndex | None,
+    question: str,
+    *,
+    config: Config,
+    tracker: Tracker,
+    retriever: Retriever | None = None,
+    llm: LLMClient | None = None,
+    embedder: Embedder | None = None,
+    question_id: str | None = None,
+    max_context_chars: int | None = None,
+    images: Sequence[tuple[str, bytes, str]] | None = None,
+) -> AskResult:
+    """Answer ``question`` from ``index``, citing chunks and pages that were in the context.
+
+    ``index`` is needed only when ``ask`` builds the retriever itself: Configuration C ranks the
+    graph and supplies its own retriever, so it passes ``None``. ``images`` are the crops of
+    excerpts in the final context, as ``(chunk_id, data, media type)``; the crops of an excerpt the
+    character budget dropped never reach the model.
+    """
+    prepared = prepare_answer(
+        index,
+        question,
+        config=config,
+        tracker=tracker,
+        retriever=retriever,
+        embedder=embedder,
         question_id=question_id,
+        max_context_chars=max_context_chars,
+        images=images,
+    )
+    return answer_prepared(
+        prepared, config=config, tracker=tracker, llm=llm, question_id=question_id
     )
 
 

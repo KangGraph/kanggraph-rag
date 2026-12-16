@@ -173,6 +173,7 @@ def test_worker_auth_health_and_openapi(worker_config):
             "/v1/index",
             "/v1/index/progress",
             "/v1/ask",
+            "/v1/crop",
         }
         assert schema["paths"]["/v1/answer"]["post"]["security"] == [{"BearerAuth": []}]
         assert client.get("/v1/config", headers=_auth()).json() == {

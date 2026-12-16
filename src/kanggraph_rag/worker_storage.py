@@ -137,6 +137,8 @@ class WorkerObjectStore(AssetObjectStore, Protocol):
 
     def save_graph(self, owner_id: str, document_id: str, turtle_text: str) -> None: ...
 
+    def load_source(self, owner_id: str, document_id: str) -> bytes: ...
+
     def load_asset(self, owner_id: str, document_id: str, object_key: str) -> bytes: ...
 
     def load_vectors(self, owner_id: str, document_id: str) -> str | None: ...
@@ -260,6 +262,7 @@ class S3WorkerStore(S3AssetStore):
         inventory = self.load_inventory(owner_id, document_id, manifest.parser_identity)
         if (
             inventory is None
+            or inventory.doc_id != document_id[:12]
             or inventory.num_pages != num_pages
             or inventory.expires_at != expires_at
         ):
@@ -396,10 +399,28 @@ class S3WorkerStore(S3AssetStore):
         except (ClientError, BotoCoreError):
             raise AssetStorageError("Document graph could not be stored") from None
 
+    def load_source(self, owner_id: str, document_id: str) -> bytes:
+        """Read this document's stored source PDF."""
+        prefix = _document_prefix(owner_id, document_id)
+        content = self._read_bytes(f"{prefix}/source.pdf", MAX_WORKER_PDF_BYTES)
+        assert content is not None
+        return content
+
     def load_asset(self, owner_id: str, document_id: str, object_key: str) -> bytes:
-        """Read one stored crop; the key must stay inside this document's own asset prefix."""
-        prefix = f"{_document_prefix(owner_id, document_id)}/assets/"
-        if not isinstance(object_key, str) or not object_key.startswith(prefix):
+        """Read one stored crop; the key must stay inside this document's own prefix.
+
+        Shared inventories store crops under ``parsers/<identity-hash>/assets/``, while direct
+        inventory uploads may use ``assets/``; both are below the owner/digest document prefix.
+        """
+        prefix = _document_prefix(owner_id, document_id)
+        if not isinstance(object_key, str) or not object_key.startswith(prefix + "/"):
+            raise WorkerArtifactError("Stored asset key is outside the requested document")
+        relative = object_key[len(prefix) + 1 :]
+        parts = relative.split("/")
+        in_assets = relative.startswith("assets/") or (
+            relative.startswith("parsers/") and "/assets/" in relative
+        )
+        if not relative or not in_assets or any(part in {"", ".", ".."} for part in parts):
             raise WorkerArtifactError("Stored asset key is outside the requested document")
         content = self._read_bytes(object_key, MAX_WORKER_INDEX_BYTES)
         assert content is not None
