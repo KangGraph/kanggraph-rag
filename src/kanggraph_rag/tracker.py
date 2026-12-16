@@ -11,6 +11,7 @@ so threads calling it concurrently (a caption pool) never interleave or corrupt 
 from __future__ import annotations
 
 import json
+import math
 import re
 import secrets
 import threading
@@ -23,6 +24,8 @@ from pathlib import Path
 from typing import Any
 
 from .config import Pricing
+
+_TOKEN_FIELDS = ("input_tokens", "output_tokens", "cached_tokens", "reasoning_tokens")
 
 try:
     import resource
@@ -98,6 +101,13 @@ class Tracker:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._file = self.path.open("a", encoding="utf-8")
         self._lock = threading.Lock()
+        self._started_at = time.perf_counter()
+        self._billable_calls = 0
+        self._cost_total = 0.0
+        self._cost_unknown = False
+        self._token_totals = dict.fromkeys(_TOKEN_FIELDS, 0)
+        self._token_unknown = dict.fromkeys(_TOKEN_FIELDS, False)
+        self._token_seen = dict.fromkeys(_TOKEN_FIELDS, False)
 
     @classmethod
     def create(
@@ -129,9 +139,53 @@ class Tracker:
         }
         line = json.dumps(event, ensure_ascii=False, default=str)
         with self._lock:
+            self._accumulate(event)
             self._file.write(line + "\n")
             self._file.flush()
         return event
+
+    def _accumulate(self, event: Mapping[str, Any]) -> None:
+        if event.get("type") not in {"llm_call", "embedding_call"}:
+            return
+        self._billable_calls += 1
+        cost = event.get("cost_usd")
+        if type(cost) in {int, float} and math.isfinite(cost):
+            self._cost_total += cost
+        else:
+            self._cost_unknown = True
+        for field in _TOKEN_FIELDS:
+            if field not in event:
+                continue
+            self._token_seen[field] = True
+            value = event[field]
+            if type(value) is int and value >= 0:
+                self._token_totals[field] += value
+            else:
+                self._token_unknown[field] = True
+
+    def telemetry(self) -> dict[str, Any]:
+        """Safe request-level totals: latency and costs/tokens, null when any value is unknown."""
+        with self._lock:
+            cost_usd = (
+                None
+                if self._cost_unknown or self._billable_calls == 0
+                else round(self._cost_total, 8)
+            )
+            tokens = {
+                field: (
+                    None
+                    if self._token_unknown[field] or not self._token_seen[field]
+                    else self._token_totals[field]
+                )
+                for field in _TOKEN_FIELDS
+            }
+            billable_calls = self._billable_calls
+        return {
+            "latency_s": round(time.perf_counter() - self._started_at, 4),
+            "cost_usd": cost_usd,
+            "billable_calls": billable_calls,
+            **tokens,
+        }
 
     @contextmanager
     def stage(

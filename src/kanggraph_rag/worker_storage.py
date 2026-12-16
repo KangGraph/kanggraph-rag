@@ -218,6 +218,27 @@ class S3WorkerStore(S3AssetStore):
         store = S3AssetStore.from_config(config)
         return cls(store._bucket, store._client)
 
+    def _require_not_expired(self, owner_id: str, document_id: str) -> None:
+        """Enforce the manifest's 24-hour expiry for direct artifact reads as well."""
+        prefix = _document_prefix(owner_id, document_id)
+        manifest = self._read_json(f"{prefix}/worker.json", 64 * 1024, missing_ok=True)
+        if manifest is None:
+            return
+        try:
+            manifest = WorkerManifest.model_validate(manifest, strict=True)
+            expires_at = datetime.fromisoformat(manifest.expires_at)
+        except Exception:
+            raise WorkerArtifactError("Stored document manifest is invalid") from None
+        if (
+            manifest.owner_id != owner_id
+            or manifest.document_id != document_id
+            or expires_at.tzinfo is None
+            or expires_at.utcoffset() is None
+        ):
+            raise WorkerArtifactError("Stored document manifest is invalid")
+        if expires_at <= datetime.now(UTC):
+            raise WorkerArtifactExpired("Stored document artifacts have expired")
+
     def load_document(
         self, owner_id: str, document_id: str, parser_identity: str | None = None
     ) -> WorkerDocument | None:
@@ -354,6 +375,7 @@ class S3WorkerStore(S3AssetStore):
         )
 
     def load_graph(self, owner_id: str, document_id: str) -> Any | None:
+        self._require_not_expired(owner_id, document_id)
         prefix = _document_prefix(owner_id, document_id)
         content = self._read_bytes(f"{prefix}/graph.ttl", MAX_WORKER_GRAPH_BYTES, missing_ok=True)
         if content is None:
@@ -375,6 +397,7 @@ class S3WorkerStore(S3AssetStore):
             raise WorkerArtifactError("Stored graph is invalid") from None
 
     def save_graph(self, owner_id: str, document_id: str, turtle_text: str) -> None:
+        self._require_not_expired(owner_id, document_id)
         prefix = _document_prefix(owner_id, document_id)
         if not isinstance(turtle_text, str):
             raise ValueError("document graph must be serialized Turtle text")
@@ -401,6 +424,7 @@ class S3WorkerStore(S3AssetStore):
 
     def load_source(self, owner_id: str, document_id: str) -> bytes:
         """Read this document's stored source PDF."""
+        self._require_not_expired(owner_id, document_id)
         prefix = _document_prefix(owner_id, document_id)
         content = self._read_bytes(f"{prefix}/source.pdf", MAX_WORKER_PDF_BYTES)
         assert content is not None
@@ -412,6 +436,7 @@ class S3WorkerStore(S3AssetStore):
         Shared inventories store crops under ``parsers/<identity-hash>/assets/``, while direct
         inventory uploads may use ``assets/``; both are below the owner/digest document prefix.
         """
+        self._require_not_expired(owner_id, document_id)
         prefix = _document_prefix(owner_id, document_id)
         if not isinstance(object_key, str) or not object_key.startswith(prefix + "/"):
             raise WorkerArtifactError("Stored asset key is outside the requested document")
@@ -427,6 +452,7 @@ class S3WorkerStore(S3AssetStore):
         return content
 
     def load_vectors(self, owner_id: str, document_id: str) -> str | None:
+        self._require_not_expired(owner_id, document_id)
         prefix = _document_prefix(owner_id, document_id)
         content = self._read_bytes(
             f"{prefix}/vectors.json", MAX_WORKER_INDEX_BYTES, missing_ok=True
@@ -439,6 +465,7 @@ class S3WorkerStore(S3AssetStore):
             raise WorkerArtifactError("Stored document vectors are invalid") from None
 
     def save_vectors(self, owner_id: str, document_id: str, artifact: str) -> None:
+        self._require_not_expired(owner_id, document_id)
         prefix = _document_prefix(owner_id, document_id)
         if not isinstance(artifact, str):
             raise ValueError("document vectors must be serialized text")

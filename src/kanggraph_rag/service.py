@@ -14,7 +14,9 @@ import os
 import re
 import tempfile
 import threading
-from collections.abc import Callable, Iterator, Sequence
+import time
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -107,6 +109,8 @@ MAX_INDEX_REQUEST_BYTES = MAX_WORKER_PDF_BYTES * 2 + 64 * 1024
 MAX_ASK_REQUEST_BYTES = 64 * 1024
 MAX_PROGRESS_REQUEST_BYTES = 8 * 1024
 MAX_CROP_REQUEST_BYTES = 8 * 1024
+WORKER_RUN_FILE_LIMIT = 100
+WORKER_RUN_MAX_AGE_S = 24 * 60 * 60
 _PRIVATE_ROUTES = {"/v1/index", "/v1/index/progress", "/v1/ask", "/v1/crop"}
 logger = logging.getLogger(__name__)
 # A strategy is built per request: it needs that request's store, configuration and tracker.
@@ -643,7 +647,118 @@ def _private_error_responses() -> dict[int | str, dict[str, Any]]:
 
 
 def _private_run_config(config: Config, root: Path) -> Config:
-    return replace(config, paths=PathsConfig(str(root / "cache"), str(root / "runs")))
+    return replace(config, paths=PathsConfig(str(root / "cache"), config.paths.runs_dir))
+
+
+def _prune_worker_runs(runs_dir: str | Path, protected: Path | None = None) -> None:
+    """Bound local worker tracker retention; production logs still carry the safe summary."""
+    directory = Path(runs_dir)
+    try:
+        paths = list(directory.glob("*-worker-private-*.jsonl"))
+    except OSError:
+        return
+    now = time.time()
+    kept: list[tuple[float, Path]] = []
+    for path in paths:
+        if path == protected:
+            continue
+        try:
+            modified = path.stat().st_mtime
+        except OSError:
+            continue
+        if now - modified > WORKER_RUN_MAX_AGE_S:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            continue
+        kept.append((modified, path))
+    kept.sort(reverse=True)
+    allowed = max(0, WORKER_RUN_FILE_LIMIT - (1 if protected is not None else 0))
+    for _modified, path in kept[allowed:]:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def _worker_tracker(
+    config: Config,
+    *,
+    label: str,
+    strategy: str,
+    correlation: Mapping[str, Any],
+) -> Tracker:
+    tracker = Tracker.create(
+        config.paths.runs_dir,
+        pricing=config.llm.pricing,
+        label=label,
+        embedding_pricing=(
+            config.vector_embedding.pricing if strategy == "vector" else config.embedding.pricing
+        ),
+        correlation=correlation,
+    )
+    _prune_worker_runs(config.paths.runs_dir, protected=tracker.path)
+    return tracker
+
+
+def _persist_worker_telemetry(
+    tracker: Tracker,
+    *,
+    route: str,
+    strategy: str,
+    status: str,
+    error_code: str | None = None,
+) -> None:
+    try:
+        metrics = tracker.telemetry()
+        payload = {
+            "route": route,
+            "strategy": strategy,
+            "status": status,
+            "error_code": error_code,
+            "latency_s": metrics["latency_s"],
+            "cost_usd": metrics["cost_usd"],
+            "billable_calls": metrics["billable_calls"],
+            "input_tokens": metrics["input_tokens"],
+            "output_tokens": metrics["output_tokens"],
+            "cached_tokens": metrics["cached_tokens"],
+            "reasoning_tokens": metrics["reasoning_tokens"],
+        }
+        tracker.log("worker_telemetry", **payload)
+        safe = {
+            "run_id": tracker.run_id,
+            **{
+                key: value
+                for key, value in tracker.correlation.items()
+                if key in {"owner_id", "document_id", "document_ids"}
+            },
+            **payload,
+        }
+        logger.info(
+            "worker telemetry %s",
+            json.dumps(safe, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+        )
+    except Exception:
+        pass
+
+
+@contextmanager
+def _track_worker_request(tracker: Tracker, *, route: str, strategy: str) -> Iterator[Tracker]:
+    status, error_code = "ok", None
+    try:
+        yield tracker
+    except WorkerAPIError as exc:
+        status, error_code = "error", exc.code
+        raise
+    except Exception:
+        status, error_code = "error", "internal_error"
+        raise
+    finally:
+        _persist_worker_telemetry(
+            tracker, route=route, strategy=strategy, status=status, error_code=error_code
+        )
+        tracker.close()
 
 
 def _worker_store(config: Config) -> WorkerObjectStore:
@@ -817,19 +932,20 @@ def index_private_document(
                     config,
                     paths=PathsConfig(str(root / "cache"), config.paths.runs_dir),
                 )
-                with Tracker.create(
-                    run_config.paths.runs_dir,
-                    pricing=run_config.llm.pricing,
-                    label=(f"worker-private-index-{request.owner_id}-{request.document_id[:12]}"),
-                    embedding_pricing=(
-                        run_config.vector_embedding.pricing
-                        if strategy == "vector"
-                        else run_config.embedding.pricing
+                with _track_worker_request(
+                    _worker_tracker(
+                        run_config,
+                        label=(
+                            f"worker-private-index-{request.owner_id}-{request.document_id[:12]}"
+                        ),
+                        strategy=strategy,
+                        correlation={
+                            "owner_id": request.owner_id,
+                            "document_id": request.document_id,
+                        },
                     ),
-                    correlation={
-                        "owner_id": request.owner_id,
-                        "document_id": request.document_id,
-                    },
+                    route="index",
+                    strategy=strategy,
                 ) as tracker:
                     store = _worker_store(config)
                     try:
@@ -1204,15 +1320,18 @@ def ask_private_documents(
     try:
         with tempfile.TemporaryDirectory(prefix="kanggraph-rag-private-ask-") as temporary:
             run_config = _private_run_config(config, Path(temporary))
-            with Tracker.create(
-                run_config.paths.runs_dir,
-                pricing=run_config.llm.pricing,
-                label="worker-private-ask",
-                embedding_pricing=(
-                    run_config.vector_embedding.pricing
-                    if strategy == "vector"
-                    else run_config.embedding.pricing
+            with _track_worker_request(
+                _worker_tracker(
+                    run_config,
+                    label=(f"worker-private-ask-{request.owner_id}-{request.document_ids[0][:12]}"),
+                    strategy=strategy,
+                    correlation={
+                        "owner_id": request.owner_id,
+                        "document_ids": list(request.document_ids),
+                    },
                 ),
+                route="ask",
+                strategy=strategy,
             ) as tracker:
                 store = _worker_store(config)
                 documents: list[WorkerDocument] = []
@@ -1279,6 +1398,7 @@ def _ask_private_stream(
     temporary: tempfile.TemporaryDirectory[str] | None = None
     tracker: Tracker | None = None
     released = False
+    telemetry = {"status": "ok", "error_code": None}
 
     def cleanup() -> None:
         nonlocal released
@@ -1286,6 +1406,7 @@ def _ask_private_stream(
             return
         released = True
         if tracker is not None:
+            _persist_worker_telemetry(tracker, route="ask", strategy=strategy, **telemetry)
             try:
                 tracker.close()
             except Exception:
@@ -1300,15 +1421,14 @@ def _ask_private_stream(
     try:
         temporary = tempfile.TemporaryDirectory(prefix="kanggraph-rag-private-ask-")
         run_config = _private_run_config(config, Path(temporary.name))
-        tracker = Tracker.create(
-            run_config.paths.runs_dir,
-            pricing=run_config.llm.pricing,
-            label="worker-private-ask",
-            embedding_pricing=(
-                run_config.vector_embedding.pricing
-                if strategy == "vector"
-                else run_config.embedding.pricing
-            ),
+        tracker = _worker_tracker(
+            run_config,
+            label=f"worker-private-ask-{request.owner_id}-{request.document_ids[0][:12]}",
+            strategy=strategy,
+            correlation={
+                "owner_id": request.owner_id,
+                "document_ids": list(request.document_ids),
+            },
         )
         store = _worker_store(config)
         documents: list[WorkerDocument] = []
@@ -1346,7 +1466,10 @@ def _ask_private_stream(
                         request.question, documents, run_config, tracker, store
                     )
         except Exception as exc:
-            raise _stream_retrieval_error(exc) from None
+            mapped = _stream_retrieval_error(exc)
+            telemetry["status"] = "error"
+            telemetry["error_code"] = mapped.code
+            raise mapped from None
         if prepared is not None:
             sources = _retrieved_private_citations(prepared.retrieved, documents)
         else:
@@ -1379,6 +1502,8 @@ def _ask_private_stream(
                 yield _encode_event(AnswerEvent(data=validated))
             except Exception as exc:
                 error = _stream_retrieval_error(exc)
+                telemetry["status"] = "error"
+                telemetry["error_code"] = error.code
                 yield _encode_event(
                     ErrorEvent(error=StreamError(code=error.code, message=error.message))
                 )
@@ -1386,9 +1511,13 @@ def _ask_private_stream(
                 cleanup()
 
         return NDJSONResponse(events(), background=BackgroundTask(cleanup))
-    except Exception:
+    except Exception as exc:
+        mapped = _stream_retrieval_error(exc)
+        if telemetry["status"] == "ok":
+            telemetry["status"] = "error"
+            telemetry["error_code"] = mapped.code
         cleanup()
-        raise
+        raise mapped from None
 
 
 def _vector_prepare(
@@ -1608,27 +1737,34 @@ def crop_private_document(
     request: PrivateCropRequest,
     config: Annotated[Config, Depends(get_runtime)],
 ) -> Response:
+    if not _INDEX_GATE.acquire(blocking=False):
+        raise WorkerAPIError(429, "worker_busy", "Worker is busy; retry later")
     try:
-        store = _worker_store(config)
-        document = store.load_document(request.owner_id, request.document_id)
-    except Exception as exc:
-        raise _crop_artifact_error(exc) from None
-    if document is None:
-        raise WorkerAPIError(404, "document_not_found", "Document artifacts were not found")
-    if not 1 <= request.page <= document.num_pages:
-        raise WorkerAPIError(422, "crop_mismatch", "Page is outside the stored document")
-    chunk = next((item for item in document.chunks if item.id == request.chunk_id), None)
-    if chunk is None:
-        raise WorkerAPIError(404, "chunk_not_found", "Document chunk was not found")
-    if chunk.page != request.page:
-        raise WorkerAPIError(422, "crop_mismatch", "Chunk page does not match the requested page")
-    try:
-        png = _crop_png(store, document, chunk, request.page)
-    except Exception as exc:
-        raise _crop_artifact_error(exc) from None
-    if len(png) > MAX_WORKER_CROP_BYTES:
-        raise WorkerAPIError(413, "crop_too_large", "Crop image exceeds the size limit")
-    return Response(content=png, media_type="image/png")
+        try:
+            store = _worker_store(config)
+            document = store.load_document(request.owner_id, request.document_id)
+        except Exception as exc:
+            raise _crop_artifact_error(exc) from None
+        if document is None:
+            raise WorkerAPIError(404, "document_not_found", "Document artifacts were not found")
+        if not 1 <= request.page <= document.num_pages:
+            raise WorkerAPIError(422, "crop_mismatch", "Page is outside the stored document")
+        chunk = next((item for item in document.chunks if item.id == request.chunk_id), None)
+        if chunk is None:
+            raise WorkerAPIError(404, "chunk_not_found", "Document chunk was not found")
+        if chunk.page != request.page:
+            raise WorkerAPIError(
+                422, "crop_mismatch", "Chunk page does not match the requested page"
+            )
+        try:
+            png = _crop_png(store, document, chunk, request.page)
+        except Exception as exc:
+            raise _crop_artifact_error(exc) from None
+        if len(png) > MAX_WORKER_CROP_BYTES:
+            raise WorkerAPIError(413, "crop_too_large", "Crop image exceeds the size limit")
+        return Response(content=png, media_type="image/png")
+    finally:
+        _INDEX_GATE.release()
 
 
 @app.post(
@@ -1807,6 +1943,12 @@ def protected_openapi():
 def serve() -> None:
     import uvicorn
 
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+        force=True,
+    )
+    logging.getLogger("kanggraph_rag").setLevel(logging.INFO)
     uvicorn.run(
         "kanggraph_rag.service:app",
         host=os.environ.get("RAG_BIND_HOST", "127.0.0.1"),
