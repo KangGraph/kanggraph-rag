@@ -75,8 +75,9 @@ class LocalGraphStore(LocalArtifactStore):
         root: Path,
         max_graph_bytes: int = _GRAPH_LIMIT,
         max_graph_triples: int = _GRAPH_TRIPLE_LIMIT,
+        max_vector_bytes: int = MAX_WORKER_INDEX_BYTES,
     ) -> None:
-        super().__init__(root)
+        super().__init__(root, max_vector_bytes=max_vector_bytes)
         self.max_graph_bytes = max_graph_bytes
         self.max_graph_triples = max_graph_triples
 
@@ -85,6 +86,11 @@ class LocalGraphStore(LocalArtifactStore):
         if content is None:
             raise WorkerArtifactError("Stored document crop is missing")
         return content
+
+    def load_asset(self, owner_id: str, document_id: str, object_key: str) -> bytes:
+        if not object_key.startswith(f"{_document_prefix(owner_id, document_id)}/parsers/"):
+            raise WorkerArtifactError("Stored document crop is outside its artifact scope")
+        return self.load_bytes(object_key)
 
     def load_graph(self, owner_id: str, document_id: str) -> str | None:
         prefix = _document_prefix(owner_id, document_id)
@@ -115,6 +121,9 @@ class LocalGraphStore(LocalArtifactStore):
 class ConfigCPipeline:
     mode = "live"
     supports_retrieval = True
+    strategy = STRATEGY
+    uses_vectors = False
+    vector_artifact_limit = MAX_WORKER_INDEX_BYTES
 
     def __init__(self, options: dict, root: Path) -> None:
         allowed = {"rag_config_path", "artifact_dir", "owner_id", "reported_cost_policy"}
@@ -189,24 +198,33 @@ class ConfigCPipeline:
             "settings": settings,
             "implementation_hash": config_b.digest(config_b._implementation_sources()),
             "comparison_settings": {**common, **differences},
-            "strategy": STRATEGY,
+            "strategy": self.strategy,
             "recall_k_unit": "unique_retrieved_pages_after_context_budget",
             "reported_cost_policy": self.reported_cost_policy,
         }
 
     def bind_tracker(self, journal, *, run_id, strategy, manifest_hash=None):
-        if strategy != STRATEGY:
+        if strategy != self.strategy:
             raise ValueError(
-                f"Configuration C requires strategy '{STRATEGY}'; it is not the legacy baseline"
+                f"Configuration C requires strategy '{self.strategy}'; "
+                "it is not the legacy baseline"
             )
         # The scope comes from Configuration B's preparation identity, unchanged and imported: the
         # same manifest, parser, chunking, caption settings and worker bound mean the same prepared
         # directory, so C reads the inventories and crops B already paid for.
         identity = config_b._preparation_identity(self.config, manifest_hash)
         scope = config_b._preparation_scope(identity)
-        self._artifacts = LocalGraphStore(self._artifact_root / scope)
+        self._artifacts = LocalGraphStore(
+            self._artifact_root / scope, max_vector_bytes=self.vector_artifact_limit
+        )
         self.documents.clear()
-        self._tracker = JournalTracker(journal, run_id, self.config, self.reported_cost_policy)
+        self._tracker = JournalTracker(
+            journal,
+            run_id,
+            self.config,
+            self.reported_cost_policy,
+            embedding_pricing=(self.config.vector_embedding.pricing if self.uses_vectors else None),
+        )
 
     def prepare(self, documents):
         start = len(self.tracker.usage)
@@ -296,14 +314,9 @@ class ConfigCPipeline:
         try:
             with self.tracker.scope("question", request.sample_id):
                 store = self._document_graphs(workers)
-                retriever = GraphRetriever(
-                    store,
-                    {worker.inventory.doc_id: evidence_chunks(worker) for worker in workers},
-                    owner_id=self.owner_id,
-                    config=self.config,
-                    tracker=self.tracker,
+                retrieved, retriever = self._retrieve(
+                    request.question, workers, store, request.sample_id
                 )
-                retrieved = retriever.retrieve(request.question, question_id=request.sample_id)
                 if self.llm is None:
                     self.llm = OpenAICompatibleClient(self.config.llm, self.tracker)
                 result = pipeline.ask(
@@ -352,6 +365,16 @@ class ConfigCPipeline:
                 "kg_trace": retriever.trace,
             },
         )
+
+    def _retrieve(self, question, workers, store, question_id):
+        retriever = GraphRetriever(
+            store,
+            {worker.inventory.doc_id: evidence_chunks(worker) for worker in workers},
+            owner_id=self.owner_id,
+            config=self.config,
+            tracker=self.tracker,
+        )
+        return retriever.retrieve(question, question_id=question_id), retriever
 
     def _document_graphs(self, workers: Sequence[WorkerDocument]) -> Store:
         """Load the requested documents' graphs into one store, one named graph per document."""

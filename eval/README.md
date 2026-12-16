@@ -173,11 +173,43 @@ runs require `max_attempts_per_stage: 1`; this controls evaluator attempts, not 
 
 ### Strategies and comparability
 
-`strategy: vector` uses the shared vector retriever. For KG or hybrid, set `strategy` and
-`pipeline.options.retriever_factory: your_module:factory`. The factory receives
-`index`, `config`, `tracker`, and `options`, and returns the existing
-`kanggraph_rag.retrieval.base.Retriever` interface. There is **no vector fallback** for a non-vector
-strategy. KG/hybrid implementations themselves are outside this migration.
+`strategy: vector` uses the shared vector retriever. `strategy: config-c` runs pure KG retrieval;
+`strategy: config-hybrid` runs B's top-k vector hits through the same bounded KG SPARQL expansion.
+The hybrid adapter reuses B's vector artifact, query prefix, C's graph retriever, shared inventory,
+caption/extraction paths, answer prompt and image handling; it does not copy or fall back between
+retrievers. Its graph trace is stored at `data.output.metadata.kg_trace` in each question's
+`pipeline_done` event in `tracker.jsonl`; it records vector seed chunk IDs/scores, seed IRIs, each
+expansion template/hop, ranking and final context.
+`metrics.json` and `report.md` include page recall, answer scores, latency and known/unknown costs.
+All strategies share `retrieval.top_k` and the same formatted-excerpt character budget.
+When vector seeds fill the budget and `top_k` exceeds one, hybrid gives the last slot to the
+highest-ranked distinct graph neighbor with a chunk, if available. Otherwise it keeps the seeds.
+
+The reproducible hybrid entry point is
+`eval/configs/mmlongbench-doc-hybrid.yaml`. It selects the same frozen 200-question seed-42
+manifest and the local Docling config used by B/C, limits the run to its first 20 questions, and
+shares B's `data/config-b-artifacts` preparation scope. The shared `config-c-eval.toml` keeps the
+answer model, caption model/settings, extraction settings, prompt, chunking and context budget
+aligned with B and pure KG. It uses Cloudflare vectors and live answer/extraction providers, so this
+is a teammate command, **not** an offline test or a cost cap. No experiment was run for this change.
+
+From the repository root, with approved provider credentials/caps and prepared dataset files:
+
+```sh
+uv sync --locked
+uv run kg-eval prepare --config eval/configs/mmlongbench-doc.yaml
+uv run kg-eval run --config eval/configs/mmlongbench-doc-config-b.yaml --run-id kan32-b-20
+uv run kg-eval report --run eval/runs/kan32-b-20
+uv run kg-eval run --config eval/configs/mmlongbench-doc-config-c.yaml --run-id kan32-c-20
+uv run kg-eval report --run eval/runs/kan32-c-20
+uv run kg-eval run --config eval/configs/mmlongbench-doc-hybrid.yaml --run-id kan32-hybrid-20
+uv run kg-eval report --run eval/runs/kan32-hybrid-20
+```
+
+Use a new run ID after a terminal failure. Preserve `eval/.cache` and `eval/data/config-b-artifacts`
+for resume and cross-strategy artifact reuse. Compare identical manifest hashes and review each
+`tracker.jsonl` trace plus `metrics.json` cost completeness; successful fixture tests do not claim
+benchmark quality.
 
 Every strategy goes through the same `ask` function, answer prompt and context limiter.
 `context_max_chars` caps formatted excerpts including IDs/page labels and separators, excluding

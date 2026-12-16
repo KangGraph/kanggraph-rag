@@ -234,6 +234,19 @@ class LocalArtifactStore:
         self._write(f"{_document_prefix(owner_id, document_id)}/vectors.json", encoded)
 
 
+def _ensure_vectors(artifacts, owner_id, worker, config, tracker, embedder):
+    stored = artifacts.load_vectors(owner_id, worker.document_id)
+    if stored is None:
+        if embedder is None:
+            embedder = load_embedder(config.vector_embedding, tracker)
+        artifact = build_vector_artifact(worker, config, embedder, _VECTOR_LIMIT)
+        artifacts.save_vectors(owner_id, worker.document_id, artifact)
+    else:
+        # Never silently re-buy embeddings for a run whose artifact belongs to this config.
+        decode_vector_artifact(stored, worker, config, _VECTOR_LIMIT)
+    return embedder
+
+
 class ConfigBPipeline:
     mode = "live"
     supports_retrieval = True
@@ -350,16 +363,18 @@ class ConfigBPipeline:
             skip_truncated_captions=True,
         )
         worker = self._worker_document(document, inventory)
-        stored = self.artifacts.load_vectors(self.owner_id, worker.document_id)
-        if stored is None:
-            if self.embedder is None:
-                self.embedder = load_embedder(self.config.vector_embedding, self.tracker)
-            artifact = build_vector_artifact(worker, self.config, self.embedder, _VECTOR_LIMIT)
-            self.artifacts.save_vectors(self.owner_id, worker.document_id, artifact)
-        else:
-            # Never silently re-buy embeddings for a run whose artifact belongs to this config.
-            decode_vector_artifact(stored, worker, self.config, _VECTOR_LIMIT)
+        self._ensure_vectors(worker)
         return worker
+
+    def _ensure_vectors(self, worker: WorkerDocument) -> None:
+        self.embedder = _ensure_vectors(
+            self.artifacts,
+            self.owner_id,
+            worker,
+            self.config,
+            self.tracker,
+            self.embedder,
+        )
 
     def restore(self, documents):
         """Reopen persisted inventory and vectors on resume; every provider call is avoided."""
