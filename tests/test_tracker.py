@@ -85,3 +85,101 @@ def test_cost_is_none_when_prices_or_tokens_are_unknown_not_zero():
     assert compute_cost(None, usage) is None
     assert compute_cost(Pricing(input=1.0), usage) is None
     assert compute_cost(Pricing(input=1.0, output=1.0), Usage(None, None, None, None)) is None
+
+
+_USAGE = {"prompt_tokens": 100, "completion_tokens": 10}
+_PRICE_TABLE_COST = 0.00012  # (100 * 1.0 + 10 * 2.0) / 1e6
+
+
+def _llm_call(tracker, usage_raw):
+    tracker.llm_call(
+        purpose="answer",
+        model_requested="requested/model",
+        model_id="provider/model",
+        usage_raw=usage_raw,
+        latency_s=0.01,
+    )
+
+
+@pytest.mark.parametrize(
+    ("policy", "basis"),
+    [("usd_verified", "provider_usd"), ("usd_assumed", "provider_usd_assumed")],
+)
+def test_reported_cost_is_used_under_an_explicit_usd_policy(tmp_path, policy, basis):
+    with Tracker.create(
+        tmp_path,
+        pricing=Pricing(input=1.0, output=2.0),
+        reported_cost_policy=policy,
+    ) as tracker:
+        _llm_call(tracker, {**_USAGE, "cost": 0.00005})
+        total = tracker.telemetry()["cost_usd"]
+    (event,) = read_events(tracker.path)
+    assert event["cost_usd"] == pytest.approx(0.00005)
+    assert event["cost_basis"] == basis
+    assert event["reported_cost"] == 0.00005
+    assert total == pytest.approx(0.00005)
+
+
+def test_reported_cost_absent_falls_back_to_the_price_table(tmp_path):
+    with Tracker.create(
+        tmp_path,
+        pricing=Pricing(input=1.0, output=2.0),
+        reported_cost_policy="usd_verified",
+    ) as tracker:
+        _llm_call(tracker, _USAGE)
+        total = tracker.telemetry()["cost_usd"]
+    (event,) = read_events(tracker.path)
+    assert event["cost_usd"] == pytest.approx(_PRICE_TABLE_COST)
+    assert event["cost_basis"] == "price_table"
+    assert event["reported_cost"] is None
+    assert total == pytest.approx(_PRICE_TABLE_COST)
+
+
+@pytest.mark.parametrize("cost", [None, -1, True, False, float("nan"), float("inf"), "0.1"])
+def test_invalid_reported_cost_is_ignored_and_price_table_is_used(tmp_path, cost):
+    usage = dict(_USAGE) if cost is None else {**_USAGE, "cost": cost}
+    with Tracker.create(
+        tmp_path,
+        pricing=Pricing(input=1.0, output=2.0),
+        reported_cost_policy="usd_verified",
+    ) as tracker:
+        _llm_call(tracker, usage)
+        total = tracker.telemetry()["cost_usd"]
+    (event,) = read_events(tracker.path)
+    assert event["cost_usd"] == pytest.approx(_PRICE_TABLE_COST)
+    assert event["cost_basis"] == "price_table"
+    assert total == pytest.approx(_PRICE_TABLE_COST)
+
+
+def test_cost_is_null_when_neither_reported_cost_nor_prices_are_known(tmp_path):
+    with Tracker.create(tmp_path, reported_cost_policy="usd_verified") as tracker:
+        _llm_call(tracker, _USAGE)
+        total = tracker.telemetry()["cost_usd"]
+    (event,) = read_events(tracker.path)
+    assert event["cost_usd"] is None
+    assert event["cost_basis"] is None
+    assert event["reported_cost"] is None
+    assert total is None
+
+
+def test_default_unknown_policy_ignores_reported_cost(tmp_path):
+    with Tracker.create(tmp_path, pricing=Pricing(input=1.0, output=2.0)) as tracker:
+        _llm_call(tracker, {**_USAGE, "cost": 0.5})
+        total = tracker.telemetry()["cost_usd"]
+    (event,) = read_events(tracker.path)
+    assert event["cost_usd"] == pytest.approx(_PRICE_TABLE_COST)
+    assert event["cost_basis"] == "price_table"
+    assert event["reported_cost"] == 0.5
+    assert total == pytest.approx(_PRICE_TABLE_COST)
+
+
+def test_telemetry_sums_each_calls_chosen_cost(tmp_path):
+    with Tracker.create(
+        tmp_path,
+        pricing=Pricing(input=1.0, output=2.0),
+        reported_cost_policy="usd_verified",
+    ) as tracker:
+        _llm_call(tracker, {**_USAGE, "cost": 0.00005})
+        _llm_call(tracker, _USAGE)
+        total = tracker.telemetry()["cost_usd"]
+    assert total == pytest.approx(0.00005 + _PRICE_TABLE_COST)

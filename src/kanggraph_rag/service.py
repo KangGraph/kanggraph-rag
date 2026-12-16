@@ -697,6 +697,7 @@ def _worker_tracker(
             config.vector_embedding.pricing if strategy == "vector" else config.embedding.pricing
         ),
         correlation=correlation,
+        reported_cost_policy=config.llm.reported_cost_policy,
     )
     _prune_worker_runs(config.paths.runs_dir, protected=tracker.path)
     return tracker
@@ -1836,6 +1837,7 @@ def _answer_pdf(pdf_base64: str, question: str, config: Config) -> AnswerRespons
             pricing=run_config.llm.pricing,
             label="worker-answer-pdf",
             embedding_pricing=run_config.embedding.pricing,
+            reported_cost_policy=run_config.llm.reported_cost_policy,
         ) as tracker:
             try:
                 index = index_pdf(source_path, run_config, tracker=tracker)
@@ -1899,6 +1901,7 @@ def _answer_index(index: DocIndex, question: str, config: Config) -> AnswerRespo
             pricing=run_config.llm.pricing,
             label="worker-answer-index",
             embedding_pricing=run_config.embedding.pricing,
+            reported_cost_policy=run_config.llm.reported_cost_policy,
         ) as tracker:
             return _answer_with_tracker(index, question, run_config, tracker, None)
 

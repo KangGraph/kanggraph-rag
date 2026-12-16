@@ -9,6 +9,8 @@ temperature = 1.0
 max_output_tokens = 2048
 timeout_s = 120.0
 extra_body = { thinking = { type = "enabled", clear_thinking = false } }
+# The router reports usage.cost in USD (user confirmed); prefer it over [llm.pricing].
+reported_cost_policy = "usd_verified"
 
 # USD per 1M tokens from the router's public price list (https://kiyararouter.web.id/api/public/models),
 # retrieved 2026-12-16; same rates as the eval profiles. Cache writes are not modelled.

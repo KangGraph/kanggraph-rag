@@ -82,6 +82,7 @@ def _run_ask(args: argparse.Namespace) -> int:
             pricing=config.llm.pricing,
             label=label,
             embedding_pricing=config.embedding.pricing,
+            reported_cost_policy=config.llm.reported_cost_policy,
         ) as tracker:
             index = index_pdf(args.pdf, config, tracker=tracker)
             result = ask(index, args.question, config=config, tracker=tracker)
@@ -106,6 +107,7 @@ def _run_assets(args: argparse.Namespace) -> int:
             config.paths.runs_dir,
             pricing=config.llm.pricing,
             label="document-assets",
+            reported_cost_policy=config.llm.reported_cost_policy,
         ) as tracker:
             inventory = process_document(args.pdf, args.user_id, config, tracker=tracker)
             run_log = tracker.path
@@ -154,6 +156,7 @@ def _run_graph(args: argparse.Namespace) -> int:
                 config.paths.runs_dir,
                 pricing=config.llm.pricing,
                 label="document-graph",
+                reported_cost_policy=config.llm.reported_cost_policy,
             ) as tracker:
                 inventory = process_document(args.pdf, args.user_id, config, tracker=tracker)
                 run_log = tracker.path
@@ -165,6 +168,7 @@ def _run_graph(args: argparse.Namespace) -> int:
                 config.paths.runs_dir,
                 pricing=config.llm.pricing,
                 label="document-semantics",
+                reported_cost_policy=config.llm.reported_cost_policy,
             ) as tracker:
                 extraction = extract_semantics(
                     inventory,
