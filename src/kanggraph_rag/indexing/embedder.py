@@ -72,6 +72,14 @@ class FastEmbedder:
         return vectors / norms
 
 
+class EmbeddingRequestError(RuntimeError):
+    """A hosted embedding request failed; carries the HTTP status when one exists."""
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
 class OpenAICompatibleEmbedder:
     """Hosted embeddings through the OpenAI-compatible embeddings API."""
 
@@ -106,7 +114,15 @@ class OpenAICompatibleEmbedder:
                     status="error",
                     error=type(exc).__name__,
                 )
-                raise RuntimeError("Embedding provider request failed") from None
+                status_code = getattr(exc, "status_code", None)
+                raise EmbeddingRequestError(
+                    "Embedding provider request failed",
+                    status_code=(
+                        status_code
+                        if type(status_code) is int and 100 <= status_code <= 599
+                        else None
+                    ),
+                ) from None
 
             usage = response.usage.model_dump() if response.usage is not None else None
             self._tracker.embedding_call(
@@ -392,7 +408,15 @@ class CloudflareWorkersAIEmbedder:
                 error=message,
                 attempt=attempt,
             )
-            raise RetryableError(message, retryable=_retryable_failure(detail)) from None
+            raise RetryableError(
+                message,
+                retryable=_retryable_failure(detail),
+                status_code=(
+                    detail.status
+                    if type(detail.status) is int and 100 <= detail.status <= 599
+                    else None
+                ),
+            ) from None
 
         self._tracker.embedding_call(
             provider="cloudflare",

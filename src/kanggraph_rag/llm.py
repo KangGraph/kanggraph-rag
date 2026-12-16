@@ -109,6 +109,9 @@ class OpenAICompatibleClient:
             raise LLMRequestError(
                 "Answer provider request failed",
                 retryable=_retryable_failure(exc),
+                status_code=(
+                    status_code if type(status_code) is int and 100 <= status_code <= 599 else None
+                ),
             ) from None
 
         message = response.choices[0].message
