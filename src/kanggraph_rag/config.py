@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from .provider_cost import cost_policy
+
 DEFAULT_CONFIG_NAME = "kanggraph-rag.toml"
 MAX_WORKER_PDF_BYTES = 5 * 1024 * 1024
 MAX_WORKER_PAGES = 10
@@ -49,6 +51,13 @@ class LLMConfig:
     # switch, and check reasoning_tokens in the run log to confirm it worked.
     extra_body: dict[str, Any] = field(default_factory=lambda: {"thinking": {"type": "disabled"}})
     pricing: Pricing = field(default_factory=Pricing)
+    reported_cost_policy: str = "unknown"
+
+    def __post_init__(self) -> None:
+        try:
+            cost_policy(self.reported_cost_policy)
+        except ValueError as exc:
+            raise ConfigError(f"[llm] {exc}") from None
 
     def api_key(self) -> str:
         key = os.environ.get(self.api_key_env)

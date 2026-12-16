@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import Pricing
+from .provider_cost import cost_policy, valid_reported_cost
 
 _TOKEN_FIELDS = ("input_tokens", "output_tokens", "cached_tokens", "reasoning_tokens")
 
@@ -92,12 +93,14 @@ class Tracker:
         pricing: Pricing | None = None,
         embedding_pricing: Pricing | None = None,
         correlation: Mapping[str, Any] | None = None,
+        reported_cost_policy: str = "unknown",
     ) -> None:
         self.path = Path(path)
         self.run_id = run_id
         self.pricing = pricing
         self.embedding_pricing = embedding_pricing
         self.correlation = dict(correlation or {})
+        self.reported_cost_policy = cost_policy(reported_cost_policy)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._file = self.path.open("a", encoding="utf-8")
         self._lock = threading.Lock()
@@ -117,6 +120,7 @@ class Tracker:
         label: str | None = None,
         embedding_pricing: Pricing | None = None,
         correlation: Mapping[str, Any] | None = None,
+        reported_cost_policy: str = "unknown",
     ) -> Tracker:
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         run_id = f"{stamp}-{secrets.token_hex(3)}"
@@ -127,6 +131,7 @@ class Tracker:
             pricing,
             embedding_pricing=embedding_pricing,
             correlation=correlation,
+            reported_cost_policy=reported_cost_policy,
         )
 
     def log(self, event_type: str, **fields: Any) -> dict[str, Any]:
@@ -273,6 +278,17 @@ class Tracker:
         error: str | None = None,
     ) -> dict[str, Any]:
         usage = parse_usage(usage_raw)
+        reported = valid_reported_cost((usage_raw or {}).get("cost"))
+        if self.reported_cost_policy != "unknown" and reported is not None:
+            cost_usd = reported
+            cost_basis = (
+                "provider_usd_assumed"
+                if self.reported_cost_policy == "usd_assumed"
+                else "provider_usd"
+            )
+        else:
+            cost_usd = compute_cost(self.pricing, usage)
+            cost_basis = "price_table" if cost_usd is not None else None
         return self.log(
             "llm_call",
             purpose=purpose,
@@ -288,7 +304,8 @@ class Tracker:
             cached_tokens=usage.cached_tokens,
             reasoning_tokens=usage.reasoning_tokens,
             reasoning_chars=reasoning_chars,
-            cost_usd=compute_cost(self.pricing, usage),
+            cost_usd=cost_usd,
+            cost_basis=cost_basis,
             reported_cost=reported_cost(usage_raw),
             usage_raw=usage_raw,
         )

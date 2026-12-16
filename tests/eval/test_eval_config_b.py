@@ -588,7 +588,10 @@ def test_config_b_profile_keeps_worker_answer_settings_and_its_own_caption_budge
     assert benchmark.llm.model == worker.llm.model
     assert benchmark.llm.max_output_tokens == worker.llm.max_output_tokens
     assert benchmark.llm.extra_body == worker.llm.extra_body
-    assert benchmark.llm == replace(worker.llm, temperature=0.0)
+    # The worker prefers the router-reported USD cost; the eval profile keeps its own policy.
+    assert worker.llm.reported_cost_policy == "usd_verified"
+    assert benchmark.llm.reported_cost_policy == "unknown"
+    assert benchmark.llm == replace(worker.llm, temperature=0.0, reported_cost_policy="unknown")
     # The deployed worker logs cost from these same published rates.
     assert worker.llm.pricing == benchmark.llm.pricing
     assert benchmark.llm.model == "z-ai/glm-5.3-flash"

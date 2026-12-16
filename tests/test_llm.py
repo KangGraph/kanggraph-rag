@@ -253,3 +253,45 @@ def test_stream_error_logs_safe_class_and_does_not_log_provider_body(tracker):
     assert event["status"] == "error"
     assert event["error"] == "RuntimeError"
     assert "secret provider body" not in json.dumps(event)
+
+
+def test_stream_requests_usage_and_prefers_verified_reported_cost(tmp_path):
+    from types import SimpleNamespace
+
+    from kanggraph_rag.llm import LLMStreamDone
+
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+
+        def chunks():
+            yield _stream_chunk("Hello ", model="provider/real-model-v2")
+            yield _stream_chunk(finish_reason="stop", model="provider/real-model-v2")
+            yield _stream_chunk(
+                usage={"prompt_tokens": 100, "completion_tokens": 10, "cost": 0.00005},
+                model="provider/real-model-v2",
+            )
+
+        return chunks()
+
+    sdk = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    with Tracker.create(
+        tmp_path,
+        pricing=Pricing(input=1.0, output=2.0),
+        reported_cost_policy="usd_verified",
+    ) as tracker:
+        events = list(
+            OpenAICompatibleClient(
+                LLMConfig(model="requested/model"), tracker, sdk_client=sdk
+            ).stream(MESSAGES, purpose="answer")
+        )
+        (event,) = read_events(tracker.path)
+
+    assert isinstance(events[-1], LLMStreamDone)
+    assert calls[0]["stream"] is True
+    assert calls[0]["stream_options"] == {"include_usage": True}
+    assert event["cost_usd"] == pytest.approx(0.00005)
+    assert event["cost_basis"] == "provider_usd"
+    assert event["reported_cost"] == pytest.approx(0.00005)
+    assert event["usage_raw"]["cost"] == pytest.approx(0.00005)

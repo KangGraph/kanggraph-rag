@@ -101,6 +101,7 @@ class OpenAICompatibleClient:
         }
         if stream:
             kwargs["stream"] = True
+            kwargs["stream_options"] = {"include_usage": True}
         if self._config.extra_body:
             kwargs["extra_body"] = self._config.extra_body
         return kwargs

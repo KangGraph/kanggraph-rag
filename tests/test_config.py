@@ -27,6 +27,8 @@ def test_worker_profile_uses_verified_glm_route_without_changing_eval_defaults()
     assert worker.llm.base_url == "https://kiyararouter.web.id/v1"
     assert worker.llm.api_key_env == "AI_API_KEY"
     assert worker.llm.extra_body == {"thinking": {"type": "enabled", "clear_thinking": False}}
+    assert worker.llm.reported_cost_policy == "usd_verified"
+    assert Config().llm.reported_cost_policy == "unknown"
     assert worker.parser.provider == "llamaparse"
     assert worker.parser.api_key_env == "LLAMA_INDEX"
     assert worker.parser.timeout_s == 120.0
@@ -82,6 +84,18 @@ def test_unknown_key_and_section_are_rejected():
         parse_config({"llm": {"modle": "typo"}})
     with pytest.raises(ConfigError, match="Unknown section"):
         parse_config({"llmm": {}})
+
+
+@pytest.mark.parametrize("policy", ["unknown", "usd_assumed", "usd_verified"])
+def test_llm_reported_cost_policy_accepts_the_supported_values(policy):
+    config = parse_config({"llm": {"reported_cost_policy": policy}})
+    assert config.llm.reported_cost_policy == policy
+
+
+@pytest.mark.parametrize("policy", ["usd", "USD_VERIFIED", "", 1, None, ["usd_verified"]])
+def test_llm_reported_cost_policy_rejects_invalid_values(policy):
+    with pytest.raises(ConfigError, match="reported_cost_policy must be"):
+        parse_config({"llm": {"reported_cost_policy": policy}})
 
 
 def test_api_key_comes_from_the_named_env_var(monkeypatch):

@@ -78,9 +78,9 @@ Conventions:
 One JSONL file per run in `runs/` (gitignored). One run can cover many questions. Every line has `ts`, `run_id`, `type`, and `question_id` (null outside a question).
 
 - `type: "stage"`: `name` (`index_cache_lookup`, `parse`, `load_embedder`, `embed`, `retrieve`), `status`, `error`, `latency_s`, `max_rss_mb`, `meta`. Stages do not nest, so summing latency by name does not double count.
-- `type: "llm_call"`: `purpose`, `status`, `error`, `attempt`, `model_requested`, `model_id` (from the response), `latency_s`, `input_tokens`, `output_tokens`, `cached_tokens`, `reasoning_tokens`, `reasoning_chars`, `cost_usd`, `reported_cost`, `usage_raw`.
+- `type: "llm_call"`: `purpose`, `status`, `error`, `attempt`, `model_requested`, `model_id` (from the response), `latency_s`, `input_tokens`, `output_tokens`, `cached_tokens`, `reasoning_tokens`, `reasoning_chars`, `cost_usd`, `cost_basis`, `reported_cost`, `usage_raw`.
 
-Fields a provider does not report are `null`, never guessed. `cost_usd` is computed from the prices in the config and is `null` until they are set. `reported_cost` is the provider's own `cost` field, copied as is, in the provider's unit.
+Fields a provider does not report are `null`, never guessed. `cost_usd` is computed from the prices in the config and is `null` until they are set, with `cost_basis = "price_table"`. A config can set `[llm].reported_cost_policy` to `"usd_verified"` or `"usd_assumed"` to prefer the router's reported USD `cost` (`cost_basis = "provider_usd"` or `"provider_usd_assumed"`) and fall back to the price table when the response has no usable reported cost; the default `"unknown"` ignores it. `reported_cost` is the provider's own `cost` field, copied as is, in the provider's unit.
 
 ## Configuration
 
@@ -125,7 +125,7 @@ Caveats:
 
 ## Private worker
 
-`kanggraph-rag.worker-glm-5.3-flash.toml` is the private worker profile; it does not change the evaluation baseline. It requests `z-ai/glm-5.3-flash` from `https://kiyararouter.web.id/v1`, uses FastEmbed 0.9.1 with the multilingual MiniLM-L12-v2 CPU model, and reads provider keys from `AI_API_KEY` and `LLAMA_INDEX`. The profile carries `[llm.pricing]` (USD per 1M tokens, input 0.01, output 0.125, cached input 0.002) from the router's public price list, so answer, caption, extraction and question-analysis calls log `cost_usd`; calls whose usage the provider omits still log `null`. The user-approved `cb/glm-5.3-flash` identifier remains a manual alternative only; the worker never fails over automatically. BGE-M3 remains unchanged for evaluation. FastEmbed truncates embedding input at 128 tokens, so long chunks may lose late text during retrieval; retrieval quality has not been benchmarked against the evaluation baseline.
+`kanggraph-rag.worker-glm-5.3-flash.toml` is the private worker profile; it does not change the evaluation baseline. It requests `z-ai/glm-5.3-flash` from `https://kiyararouter.web.id/v1`, uses FastEmbed 0.9.1 with the multilingual MiniLM-L12-v2 CPU model, and reads provider keys from `AI_API_KEY` and `LLAMA_INDEX`. The profile carries `[llm.pricing]` (USD per 1M tokens, input 0.01, output 0.125, cached input 0.002) from the router's public price list and sets `llm.reported_cost_policy = "usd_verified"`, so calls log the router-reported USD `cost` when present and fall back to these prices when it is absent; calls whose usage the provider omits still log `null`. The user-approved `cb/glm-5.3-flash` identifier remains a manual alternative only; the worker never fails over automatically. BGE-M3 remains unchanged for evaluation. FastEmbed truncates embedding input at 128 tokens, so long chunks may lose late text during retrieval; retrieval quality has not been benchmarked against the evaluation baseline.
 
 Use only non-sensitive PDFs: the worker sends the complete PDF to LlamaParse and the question plus retrieved text to the configured answer provider. Do not promise immediate or complete provider-side deletion. Provider calls and secrets are not needed for local tests; use the configured environment-variable names for any separately approved run.
 
