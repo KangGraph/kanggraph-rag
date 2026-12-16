@@ -10,6 +10,13 @@ max_output_tokens = 2048
 timeout_s = 120.0
 extra_body = { thinking = { type = "enabled", clear_thinking = false } }
 
+# USD per 1M tokens from the router's public price list (https://kiyararouter.web.id/api/public/models),
+# retrieved 2026-12-16; same rates as the eval profiles. Cache writes are not modelled.
+[llm.pricing]
+input = 0.01
+output = 0.125
+cached_input = 0.002
+
 [embedding]
 provider = "fastembed"
 model = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
