@@ -5,7 +5,8 @@ spike measured it ~50x faster than pyoxigraph ``substitutions`` on a property pa
 text is code, never a model. The caller chooses the visible graphs; no template names ``FROM``,
 ``GRAPH``, ``SERVICE`` or ``LOAD``, and only ``SELECT`` bodies are accepted.
 
-Deferred until KAN-17 explores cross-document paths: ``cross_doc_path``.
+KAN-17 adds the five competency query templates (``cq1`` to ``cq5``) below the KAN-16
+retrieval templates; their scope checks and name/IRI resolution live in ``graph.competency``.
 
 ``mentioned_units``, ``entity_names``, ``document_owners`` and ``document_assets`` exist for
 KAN-16's retrieval: the existing set can reach units from an asset or a section but cannot go from
@@ -340,6 +341,247 @@ ORDER BY ?readingOrder ?asset
 """,
 )
 
+CQ1_VISUAL_ELEMENTS = Template(
+    name="cq1_visual_elements",
+    parameters={"owner": "literal", "entity": "iri"},
+    body=f"""PREFIX kg: <{kg.KG}>
+SELECT DISTINCT ?entity ?entityLabel ?normalizedName ?asset ?assetType ?assetId
+       ?relation ?page ?caption ?chunkId WHERE {{
+  {_VALUES}
+  ?entity a kg:Entity ;
+          kg:ownerId ?owner ;
+          kg:label ?entityLabel ;
+          kg:normalizedName ?normalizedName .
+  {{
+    ?asset kg:depicts ?entity .
+    BIND("depicts" AS ?relation)
+  }} UNION {{
+    ?asset kg:explains ?entity .
+    BIND("explains" AS ?relation)
+  }}
+  ?asset a ?assetType ;
+         kg:ownerId ?owner .
+  VALUES ?assetType {{ kg:Table kg:Figure kg:Image kg:Diagram kg:Chart }}
+  OPTIONAL {{ ?asset kg:assetId ?assetId }}
+  OPTIONAL {{ ?asset kg:pageNumber ?page }}
+  OPTIONAL {{ ?asset kg:sourceCaption ?caption }}
+  OPTIONAL {{ ?asset kg:chunkId ?chunkId }}
+}}
+ORDER BY ?relation ?page ?asset
+""",
+)
+
+CQ2_SECTION_REFERENCES = Template(
+    name="cq2_section_references",
+    parameters={"owner": "literal", "entity": "iri"},
+    body=f"""PREFIX kg: <{kg.KG}>
+SELECT DISTINCT ?entity ?entityLabel ?normalizedName ?section ?sectionTitle ?block ?text
+       ?chunkId ?page ?asset ?assetType ?assetId ?caption ?assetChunkId ?relation WHERE {{
+  {_VALUES}
+  ?entity a kg:Entity ;
+          kg:ownerId ?owner ;
+          kg:label ?entityLabel ;
+          kg:normalizedName ?normalizedName .
+  ?pageNode kg:ownerId ?owner ;
+            kg:pageNumber ?page ;
+            (kg:mentions|kg:explains) ?entity ;
+            kg:contains ?block .
+  ?block kg:text ?text .
+  {{
+    ?block kg:refersToFigure ?asset .
+    BIND("refersToFigure" AS ?relation)
+  }} UNION {{
+    ?block kg:refersToTable ?asset .
+    BIND("refersToTable" AS ?relation)
+  }}
+  ?asset a ?assetType ;
+         kg:ownerId ?owner .
+  ?section a kg:Section ;
+           kg:ownerId ?owner ;
+           kg:title ?sectionTitle ;
+           kg:contains+ ?block .
+  OPTIONAL {{ ?asset kg:assetId ?assetId }}
+  OPTIONAL {{ ?asset kg:sourceCaption ?caption }}
+  OPTIONAL {{ ?asset kg:chunkId ?assetChunkId }}
+  OPTIONAL {{ ?block kg:chunkId ?chunkId }}
+}}
+ORDER BY ?section ?block ?relation ?asset
+""",
+)
+
+CQ3_CO_OCCURRING_ENTITIES = Template(
+    name="cq3_co_occurring_entities",
+    parameters={"owner": "literal", "entity": "iri"},
+    body=f"""PREFIX kg: <{kg.KG}>
+SELECT DISTINCT ?entity ?entityLabel ?normalizedName ?other ?label ?otherNormalizedName
+       ?context ?unit ?unitType ?page ?chunkId WHERE {{
+  {_VALUES}
+  ?entity a kg:Entity ;
+          kg:ownerId ?owner ;
+          kg:label ?entityLabel ;
+          kg:normalizedName ?normalizedName .
+  ?entity kg:coOccursWith ?other .
+  ?other a kg:Entity ;
+         kg:ownerId ?owner ;
+         kg:label ?label ;
+         kg:normalizedName ?otherNormalizedName .
+  {{
+    ?unit (kg:mentions|kg:explains) ?entity ;
+          a ?unitType ;
+          kg:ownerId ?owner .
+    BIND("text" AS ?context)
+  }} UNION {{
+    ?unit kg:depicts ?entity ;
+          a ?unitType ;
+          kg:ownerId ?owner .
+    BIND("visual" AS ?context)
+  }}
+  ?unit (kg:mentions|kg:explains|kg:depicts) ?other .
+  OPTIONAL {{ ?unit kg:pageNumber ?page }}
+  OPTIONAL {{ ?unit kg:chunkId ?chunkId }}
+}}
+ORDER BY ?context ?label ?unit
+""",
+)
+
+CQ4_CROSS_DOCUMENT_EVIDENCE = Template(
+    name="cq4_cross_document_evidence",
+    parameters={
+        "owner": "literal",
+        "sourceDoc": "iri",
+        "targetDoc": "iri",
+        "sourceEntity": "iri",
+    },
+    body=f"""PREFIX kg: <{kg.KG}>
+PREFIX rdf: <{kg.RDF}>
+SELECT DISTINCT ?sourceDoc ?targetDoc ?sourceUnit ?sourcePage ?sourceEntity ?sourceLabel
+       ?targetEntity ?targetLabel
+       ?normalizedName ?evidence ?evidenceType ?evidenceId ?evidenceCaption ?page ?chunkId
+       ?section ?sectionTitle ?evidenceRole WHERE {{
+  {_VALUES}
+  ?sourceDoc a kg:Document ;
+             kg:ownerId ?owner ;
+             kg:docId ?sourceDocId .
+  ?targetDoc a kg:Document ;
+             kg:ownerId ?owner ;
+             kg:docId ?targetDocId .
+  ?sourceEntity a kg:Entity ;
+                kg:ownerId ?owner ;
+                kg:label ?sourceLabel ;
+                kg:normalizedName ?normalizedName .
+  ?sourceUnit kg:ownerId ?owner ;
+              kg:pageNumber ?sourcePage ;
+              (kg:mentions|kg:explains|kg:depicts) ?sourceEntity .
+  FILTER(STRSTARTS(STR(?sourceUnit), STR(?sourceDoc)))
+  ?sourceEntity (kg:sameAs|^kg:sameAs) ?targetEntity .
+  ?targetEntity a kg:Entity ;
+                kg:ownerId ?owner ;
+                kg:label ?targetLabel ;
+                kg:normalizedName ?normalizedName .
+  FILTER(STRSTARTS(STR(?sourceEntity), STR(?sourceDoc)))
+  FILTER(STRSTARTS(STR(?targetEntity), STR(?targetDoc)))
+  FILTER(
+    EXISTS {{
+      ?sameEvidence rdf:subject ?sourceEntity ;
+                    rdf:predicate kg:sameAs ;
+                    rdf:object ?targetEntity ;
+                    kg:ownerId ?owner .
+    }} || EXISTS {{
+      ?sameEvidence rdf:subject ?targetEntity ;
+                    rdf:predicate kg:sameAs ;
+                    rdf:object ?sourceEntity ;
+                    kg:ownerId ?owner .
+    }}
+  )
+  {{
+    ?evidence (kg:depicts|kg:explains) ?targetEntity .
+    BIND("depicts_or_explains" AS ?evidenceRole)
+  }} UNION {{
+    ?pageNode (kg:mentions|kg:explains) ?targetEntity ;
+              kg:ownerId ?owner ;
+              kg:contains ?block .
+    ?block kg:ownerId ?owner ;
+           (kg:refersToFigure|kg:refersToTable) ?evidence .
+    BIND("referenced_by_text" AS ?evidenceRole)
+  }}
+  FILTER(!BOUND(?pageNode) || (STRSTARTS(STR(?pageNode), STR(?targetDoc)) &&
+                              STRSTARTS(STR(?block), STR(?targetDoc))))
+  ?evidence a ?evidenceType ;
+            kg:ownerId ?owner .
+  VALUES ?evidenceType {{ kg:Table kg:Figure kg:Image kg:Diagram kg:Chart }}
+  FILTER(STRSTARTS(STR(?evidence), STR(?targetDoc)))
+  OPTIONAL {{ ?evidence kg:assetId ?evidenceId }}
+  OPTIONAL {{ ?evidence kg:sourceCaption ?evidenceCaption }}
+  OPTIONAL {{ ?evidence kg:pageNumber ?page }}
+  OPTIONAL {{ ?evidence kg:chunkId ?chunkId }}
+  OPTIONAL {{
+    ?section a kg:Section ;
+             kg:ownerId ?owner ;
+             kg:title ?sectionTitle ;
+             kg:contains+ ?evidence .
+  }}
+}}
+ORDER BY ?evidenceRole ?page ?evidence ?sourcePage ?sourceUnit ?section
+""",
+)
+
+CQ5_MULTIMODAL_SUBGRAPH = Template(
+    name="cq5_multimodal_subgraph",
+    parameters={"owner": "literal", "entity": "iri"},
+    body=f"""PREFIX kg: <{kg.KG}>
+PREFIX rdf: <{kg.RDF}>
+SELECT DISTINCT ?entity ?entityLabel ?normalizedName ?node ?nodeType ?relation ?page
+       ?chunkId ?caption ?section ?sectionTitle ?evidence ?confidence ?method ?snippet
+WHERE {{
+  {_VALUES}
+  ?entity a kg:Entity ;
+          kg:ownerId ?owner ;
+          kg:label ?entityLabel ;
+          kg:normalizedName ?normalizedName .
+  {{
+    VALUES ?pred {{ kg:mentions kg:explains kg:depicts }}
+    ?node ?pred ?entity ;
+          a ?nodeType ;
+          kg:ownerId ?owner .
+    BIND(
+      IF(?pred = kg:depicts, "depicts",
+        IF(?pred = kg:explains, "explains", "mentions")) AS ?relation
+    )
+    ?evidence rdf:subject ?node ;
+              rdf:predicate ?pred ;
+              rdf:object ?entity ;
+              kg:ownerId ?owner ;
+              kg:method ?method ;
+              kg:confidence ?confidence .
+    OPTIONAL {{ ?evidence kg:snippet ?snippet }}
+  }} UNION {{
+    ?pageNode (kg:mentions|kg:explains) ?entity ;
+              kg:ownerId ?owner ;
+              kg:contains ?block .
+    {{
+      ?block kg:refersToFigure ?node .
+      BIND("refersToFigure" AS ?relation)
+    }} UNION {{
+      ?block kg:refersToTable ?node .
+      BIND("refersToTable" AS ?relation)
+    }}
+    ?node a ?nodeType ;
+          kg:ownerId ?owner .
+  }}
+  OPTIONAL {{ ?node kg:pageNumber ?page }}
+  OPTIONAL {{ ?node kg:chunkId ?chunkId }}
+  OPTIONAL {{ ?node kg:sourceCaption ?caption }}
+  OPTIONAL {{
+    ?section a kg:Section ;
+             kg:ownerId ?owner ;
+             kg:title ?sectionTitle ;
+             kg:contains+ ?node .
+  }}
+}}
+ORDER BY ?relation ?page ?node ?evidence ?section
+""",
+)
+
 TEMPLATES = {
     template.name: template
     for template in (
@@ -355,5 +597,10 @@ TEMPLATES = {
         ENTITY_NAMES,
         DOCUMENT_OWNERS,
         DOCUMENT_ASSETS,
+        CQ1_VISUAL_ELEMENTS,
+        CQ2_SECTION_REFERENCES,
+        CQ3_CO_OCCURRING_ENTITIES,
+        CQ4_CROSS_DOCUMENT_EVIDENCE,
+        CQ5_MULTIMODAL_SUBGRAPH,
     )
 }
