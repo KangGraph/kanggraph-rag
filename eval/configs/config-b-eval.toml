@@ -80,7 +80,7 @@ ocr = false
 # old three-attempt ceiling once. At 14% per attempt a three-attempt ceiling leaves ~0.27% per
 # caption, about 1.6 expected fatal stalls over a run's ~600 captions; the fourth attempt takes that
 # to ~0.23 and a fifth to ~0.03, so four removes almost all of the risk for one extra window. The
-# caption pool now uses two workers after repeated 503s during full preparation. Stretch only
+# caption pool uses four workers. After repeated 503s during full preparation, stretch only
 # caption waits to 4–8, 16–32 and 32–64 seconds. Embeddings retain the default intervals.
 #
 # Caption concurrency is opt-in and stays out of the preparation identity: it cannot change
@@ -94,7 +94,7 @@ ocr = false
 [asset_caption]
 extra_body = { reasoning_effort = "low" }
 max_output_tokens = 8192
-concurrency = 2
+concurrency = 4
 backoff_multiplier = 4
 temperature = 0.0
 # Bounds a dead caption call while clearing the observed caption p95 (about 34 s) by a wide margin.
