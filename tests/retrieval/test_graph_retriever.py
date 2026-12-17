@@ -7,7 +7,7 @@ import pytest
 from pyoxigraph import Store
 
 from fakes import FakeLLM
-from graph.conftest import OWNER, heading, make_inventory, structure_document
+from graph.conftest import OWNER, block, box, heading, make_inventory, structure_document
 from kanggraph_rag.config import Config, GraphConfig, RetrievalConfig
 from kanggraph_rag.graph.build import build_turtle, document_iri
 from kanggraph_rag.graph.extract import DocumentExtraction, ExtractedEntity, UnitExtraction
@@ -15,7 +15,13 @@ from kanggraph_rag.graph.query import load_document_graph
 from kanggraph_rag.graph.semantic import semantic_payload
 from kanggraph_rag.retrieval.graph import GraphRetriever, GraphScopeError
 from kanggraph_rag.tracker import Tracker
-from kanggraph_rag.types import Chunk, DocumentInventory, InventoryPage, RetrievedChunk
+from kanggraph_rag.types import (
+    Chunk,
+    DocumentAsset,
+    DocumentInventory,
+    InventoryPage,
+    RetrievedChunk,
+)
 from kanggraph_rag.worker_storage import WorkerDocument, chunks_from_inventory, evidence_chunks
 
 ANALYSIS = '{"entities": [], "aliases": [], "question_type": "factual", "relations": []}'
@@ -377,3 +383,147 @@ def test_expansion_at_the_node_cap_records_no_edge_to_a_missing_node(tmp_path):
     assert entity in runner.trace["unresolved_nodes"]
     runner._children[entity].append(f"{document_iri(inventory.doc_id)}page/9")
     assert runner._chunk_for(runner._nodes[entity]) is None
+
+
+PIPELINE_ANALYSIS = '{"entities": ["Pipeline"], "aliases": [], "question_type": "factual"}'
+
+
+def numbered_document(
+    name: str, texts: Mapping[int, str], assets: Sequence[DocumentAsset] = ()
+) -> DocumentInventory:
+    """One text block per page, so the page nodes and the canonical chunks follow the numbers."""
+    pages = [
+        InventoryPage(
+            page_number=number,
+            width_points=612.0,
+            height_points=792.0,
+            markdown=text,
+            blocks=[block("text", text, 100.0)],
+        )
+        for number, text in sorted(texts.items())
+    ]
+    return make_inventory(name, pages=pages, assets=list(assets))
+
+
+def pipeline_on_pages(inventory: DocumentInventory, pages: Sequence[int]):
+    return semantic_payload(
+        inventory,
+        DocumentExtraction(
+            doc_id=inventory.doc_id,
+            units=tuple(mentions(inventory, page, entity("Pipeline")) for page in pages),
+        ),
+    )
+
+
+def context_pages(retrieved: list[RetrievedChunk]) -> list[int]:
+    return [item.chunk.page for item in retrieved]
+
+
+def test_equally_ranked_pages_follow_page_order_not_string_order(tmp_path):
+    """Eleven pages mention the entity and nothing tells them apart: take 2 to 6, not 10 to 12."""
+    texts = {n: f"Notes number {n} discuss assorted housekeeping topics." for n in range(1, 13)}
+    inventory = numbered_document("ties.pdf", texts)
+    runner = retriever(
+        tmp_path,
+        graph_store([inventory], semantic=lambda _i: pipeline_on_pages(inventory, range(2, 13))),
+        {inventory.doc_id: canonical(inventory)},
+        llm=FakeLLM(text=PIPELINE_ANALYSIS),
+    )
+
+    retrieved = runner.retrieve("What is zorblax?")
+
+    assert runner.trace["seeds"]["keyword"] == []
+    # ``page/10`` sorts before ``page/2`` as text, so a string tie-break picked 10, 11, 12, 2, 3.
+    assert context_pages(retrieved) == [2, 3, 4, 5, 6]
+
+
+def test_a_page_whose_text_matches_the_question_leads_its_equally_ranked_peers(tmp_path):
+    texts = {n: f"Notes number {n} discuss assorted housekeeping topics." for n in range(1, 13)}
+    texts[7] = "Notes number 7 explain the calibration procedure in detail."
+    inventory = numbered_document("relevance.pdf", texts)
+    runner = retriever(
+        tmp_path,
+        graph_store([inventory], semantic=lambda _i: pipeline_on_pages(inventory, range(2, 13))),
+        {inventory.doc_id: canonical(inventory)},
+        llm=FakeLLM(text=PIPELINE_ANALYSIS),
+    )
+
+    retrieved = runner.retrieve("What about calibration?")
+
+    # Page 7 is the only mentioning page the question's word reaches; it used to lose to 10, 11, 12.
+    assert context_pages(retrieved)[0] == 7
+    ranks = {entry["node"]: entry["keyword_rank"] for entry in runner.trace["ranked"]}
+    base = document_iri(inventory.doc_id)
+    assert ranks[f"{base}page/7"] == 0
+    assert ranks[f"{base}page/8"] is None
+
+
+def test_equal_keyword_matches_break_by_page_order_after_the_best_match(tmp_path):
+    texts = {n: f"Section {n} reviews margins briefly among unrelated words." for n in range(1, 15)}
+    texts[9] = "margins margins margins margins"
+    inventory = numbered_document("keywords.pdf", texts)
+    runner = retriever(
+        tmp_path,
+        graph_store([inventory]),
+        {inventory.doc_id: canonical(inventory)},
+        llm=FakeLLM(text=ANALYSIS),
+    )
+
+    retrieved = runner.retrieve("margins?")
+
+    # Page 9 is the best match. Pages 1 to 14 match about equally; the SQL ordered those by chunk
+    # id as text, which put 10, 11 and 12 ahead of 2, 3 and 4.
+    assert context_pages(retrieved) == [9, 1, 2, 3, 4]
+
+
+def test_keyword_relevance_does_not_outrank_a_stronger_relation(tmp_path):
+    figure = DocumentAsset(
+        asset_id="asset-0001",
+        type="figure",
+        page_number=2,
+        bbox=box(300.0, 340.0),
+        source_caption="Figure 1: layout",
+        caption="A layout diagram.",
+    )
+    texts = {
+        1: "Notes on the calibration procedure.",
+        2: "Unrelated housekeeping topics.",
+        3: "More housekeeping topics.",
+    }
+    inventory = numbered_document("relation.pdf", texts, assets=[figure])
+    semantic = semantic_payload(
+        inventory,
+        DocumentExtraction(
+            doc_id=inventory.doc_id,
+            units=(
+                mentions(inventory, 1, entity("Pipeline")),
+                UnitExtraction(
+                    unit="asset/asset-0001",
+                    page=2,
+                    kind="visual",
+                    excerpt="A layout diagram.",
+                    entities=(entity("Pipeline"),),
+                    model_id="test/model-returned",
+                ),
+            ),
+        ),
+    )
+    runner = retriever(
+        tmp_path,
+        graph_store([inventory], semantic=lambda _i: semantic),
+        {inventory.doc_id: canonical(inventory)},
+        hops=1,
+        llm=FakeLLM(text=PIPELINE_ANALYSIS),
+    )
+
+    # Only page 1 holds the question's word, so it matches and the figure does not.
+    runner.retrieve("What about calibration?")
+
+    base = document_iri(inventory.doc_id)
+    ranked = {entry["node"]: entry for entry in runner.trace["ranked"]}
+    order = [entry["node"] for entry in runner.trace["ranked"]]
+    assert ranked[f"{base}page/1"]["source"] == "expansion"
+    assert ranked[f"{base}page/1"]["keyword_rank"] == 0
+    assert ranked[f"{base}asset/asset-0001"]["keyword_rank"] is None
+    # depicts outranks a plain mention, and relation is judged before keyword relevance.
+    assert order.index(f"{base}asset/asset-0001") < order.index(f"{base}page/1")

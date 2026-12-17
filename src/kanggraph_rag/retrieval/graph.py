@@ -22,7 +22,14 @@ Ranking key, best first:
    ``coOccursWith`` edge has no evidence node by design (see ``graph.semantic``), and neither does
    a ``contains`` or ``refersTo*`` edge, so this criterion reads the predicate, not a lookup that
    could fail;
-7. chunk id, then node IRI, so equal rows still order the same way every run.
+7. keyword relevance, for expanded nodes only: the ``bm25`` rank of the node's chunk among the
+   keyword hits. An expanded node inherits its seed's rank (criterion 4), so every page an entity
+   names ties with its siblings; this puts the one whose text matches the question first. A page
+   node has no chunk of its own and takes the best rank of the chunks on that page; a node no
+   keyword hit reaches ranks behind every node one reaches. Seeds already carry their own explicit
+   order (criterion 4), which this does not second-guess;
+8. chunk id, then node IRI, compared in natural order (``page 2`` before ``page 10``), so equal
+   rows still order the same way every run and not by how the numbers happen to spell.
 
 A retrieved node becomes the *canonical chunk* named by its ``kg:chunkId`` - the same object
 Configuration B ranks and prints - so several blocks of one page collapse onto that page's text
@@ -90,6 +97,18 @@ _RELATION_IRI = {
     "depicts": kg.DEPICTS,
     "explains": kg.EXPLAINS,
 }
+_DIGITS = re.compile(r"(\d+)")
+# A node no keyword hit reaches. Any real bm25 rank is below ``[graph].fts_limit``.
+_UNRANKED = 1 << 30
+
+
+def _natural(text: str) -> tuple[object, ...]:
+    """``text`` as alternating words and whole numbers, so ``p2`` sorts before ``p10``.
+
+    ``re.split`` with a capturing group always alternates text (even positions) and digits (odd
+    positions), so two keys never compare a string with an integer.
+    """
+    return tuple(int(part) if index % 2 else part for index, part in enumerate(_DIGITS.split(text)))
 
 
 class GraphScopeError(ValueError):
@@ -109,6 +128,7 @@ class _Node:
     bare_edge: int  # 0 for an edge with an evidence node, 1 for a bare structural or derived edge
     chunk_id: str | None = None
     seed_order: int = 0
+    relevance: int = _UNRANKED  # bm25 rank of the node's chunk; lower is a better match
 
     @property
     def key(self) -> tuple[object, ...]:
@@ -118,8 +138,9 @@ class _Node:
             self.seed_order,
             self.relation,
             self.bare_edge,
-            self.chunk_id or "",
-            self.iri,
+            self.relevance,
+            _natural(self.chunk_id or ""),
+            _natural(self.iri),
         )
 
 
@@ -168,6 +189,7 @@ class GraphRetriever:
                 self._chunk_by_id[chunk.id] = chunk
                 self._page_first_chunk.setdefault((doc_id, chunk.page), chunk.id)
         self._page_node_cache: dict[tuple[str, int], list[tuple[str, str | None]]] = {}
+        self._keyword_rank: dict[str, int] = {}
         self._section_page_cache: dict[str, list[str]] = {}
         self._nodes: dict[str, _Node] = {}
         self._children: dict[str, list[str]] = {}
@@ -204,6 +226,7 @@ class GraphRetriever:
                         "hop": node.hop,
                         "chunk_id": node.chunk_id,
                         "evidence_edge": not node.bare_edge,
+                        "keyword_rank": None if node.relevance >= _UNRANKED else node.relevance,
                     }
                     for node in ranked
                 ],
@@ -273,9 +296,10 @@ class GraphRetriever:
                 return
             if per_source[source] >= self.settings.max_seeds:
                 return
+            doc_id = self._document_of(iri)
             seeds[iri] = _Node(
                 iri=iri,
-                doc_id=self._document_of(iri),
+                doc_id=doc_id,
                 source=source,
                 quality=quality,
                 hop=0,
@@ -318,6 +342,9 @@ class GraphRetriever:
 
         terms = content_words(question)
         hits = self._keyword_hits(terms)
+        # Nodes built from here on are ranked by how well their chunk matched; the hits are
+        # already in bm25 order. (Entity seeds above have no chunk and stay unranked.)
+        self._keyword_rank = {chunk_id: rank for rank, chunk_id in enumerate(hits)}
         seen_chunks: set[str] = set()
         for hit_order, chunk_id in enumerate(hits):
             if per_source["keyword"] >= self.settings.max_seeds:
@@ -578,13 +605,31 @@ class GraphRetriever:
             )
             match = " OR ".join(f'"{term}"' for term in terms)
             rows = connection.execute(
-                "SELECT chunk_id FROM chunk_text WHERE chunk_text MATCH ?"
-                " ORDER BY bm25(chunk_text), chunk_id LIMIT ?",
-                (match, self.settings.fts_limit),
+                "SELECT chunk_id, bm25(chunk_text) FROM chunk_text WHERE chunk_text MATCH ?",
+                (match,),
             ).fetchall()
         finally:
             connection.close()
-        return [row[0] for row in rows]
+        # Equal scores break by chunk id in natural order here, not in SQL, where ``p10`` < ``p2``.
+        rows.sort(key=lambda row: (row[1], _natural(row[0])))
+        return [row[0] for row in rows[: self.settings.fts_limit]]
+
+    def _relevance(self, doc_id: str, iri: str, chunk_id: str | None) -> int:
+        """The bm25 rank of a node's chunk, or of the best chunk on its page; lower is better."""
+        if not self._keyword_rank:
+            return _UNRANKED
+        if chunk_id is not None:
+            return self._keyword_rank.get(chunk_id, _UNRANKED)
+        prefix = f"{self._doc_iri[doc_id]}page/"
+        number = iri[len(prefix) :] if iri.startswith(prefix) else ""
+        if not number.isdigit():
+            return _UNRANKED
+        ranks = [
+            self._keyword_rank[chunk]
+            for _, chunk in self._page_nodes(doc_id, int(number))
+            if chunk in self._keyword_rank
+        ]
+        return min(ranks, default=_UNRANKED)
 
     def _expand(self, seeds: Sequence[_Node]) -> dict[str, _Node]:
         """Walk ``hops`` steps from the seeds through the guarded templates, deduplicated by IRI."""
@@ -610,9 +655,10 @@ class GraphRetriever:
                     existing = nodes.get(iri)
                     if existing and not chunk_id:
                         chunk_id = existing.chunk_id
+                    doc_id = self._document_of(iri)
                     node = _Node(
                         iri=iri,
-                        doc_id=self._document_of(iri),
+                        doc_id=doc_id,
                         source="expansion",
                         quality=parent.quality,
                         hop=hop,
@@ -620,6 +666,7 @@ class GraphRetriever:
                         bare_edge=0 if relation in _EVIDENCED_PREDICATES else 1,
                         chunk_id=chunk_id,
                         seed_order=parent.seed_order,
+                        relevance=self._relevance(doc_id, iri, chunk_id),
                     )
                     if existing is not None:
                         # A stronger seed reaching a node already seeded weakly (a keyword asset
@@ -763,7 +810,7 @@ class GraphRetriever:
         return selected, unresolved
 
     def _chunk_for(self, node: _Node, visited: set[str] | None = None) -> str | None:
-        """A node's own chunk, or the first chunk reached by walking its edges in graph order."""
+        """A node's own chunk, or the chunk of its best-ranked child that has one."""
         if node.chunk_id is not None:
             return node.chunk_id
         doc_iri = self._doc_iri[node.doc_id]
@@ -776,17 +823,30 @@ class GraphRetriever:
                     return chunk_id
         visited = set() if visited is None else visited
         visited.add(node.iri)
-        for iri in self._children.get(node.iri, ()):
-            if iri in visited:
-                continue
-            child = self._nodes.get(iri)
-            if child is None:
-                # Skip and count: an edge with no node degrades this node to unresolved.
+        # An edge with no node is skipped and counted: it degrades this node to unresolved.
+        children = [
+            self._nodes[iri] for iri in self._children.get(node.iri, ()) if iri in self._nodes
+        ]
+        # Judge a child by itself: the match quality it inherited says how its seed was found, not
+        # which of this node's children best stands for it.
+        for child in sorted(children, key=_child_key):
+            if child.iri in visited:
                 continue
             chunk_id = self._chunk_for(child, visited)
             if chunk_id is not None:
                 return chunk_id
         return None
+
+
+def _child_key(child: _Node) -> tuple[object, ...]:
+    """How well one child stands for the chunk-less node above it: the edge, then the text match."""
+    return (
+        child.relation,
+        child.bare_edge,
+        child.relevance,
+        _natural(child.chunk_id or ""),
+        _natural(child.iri),
+    )
 
 
 def _declares(caption: str | None, number: int, table: bool) -> bool:
