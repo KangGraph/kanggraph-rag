@@ -39,6 +39,36 @@ ACCEPTED = [
         id="emphasis-labels",
     ),
     pytest.param(
+        "The analysis gives the count. Extracted answer: 10\nAnswer format: Integer",
+        "10",
+        "Integer",
+        id="answer-label-after-sentence",
+    ),
+    pytest.param(
+        "Final.Extracted answer: 10\nAnswer format: Integer",
+        "10",
+        "Integer",
+        id="answer-label-glued-to-sentence",
+    ),
+    pytest.param(
+        "Final. **Extracted answer:** 10\n**Answer format:** Integer",
+        "10",
+        "Integer",
+        id="bold-answer-label-after-sentence",
+    ),
+    pytest.param(
+        'The report calls it "8." Extracted answer: 10\nAnswer format: Integer',
+        "10",
+        "Integer",
+        id="answer-label-after-quoted-sentence",
+    ),
+    pytest.param(
+        "1. Extracted answer: 10\n2. Answer format: Integer",
+        "10",
+        "Integer",
+        id="numbered-labels",
+    ),
+    pytest.param(
         "\n\nExtracted answer: 10   \n\n\nAnswer format: Integer   \n\n",
         "10",
         "Integer",
@@ -90,6 +120,21 @@ ACCEPTED = [
 
 REJECTED = [
     pytest.param("The answer is 8", "expected official two-field format", id="no-labels"),
+    pytest.param(
+        'The prompt says "Extracted answer: 10" and "Answer format: Integer".',
+        "expected official two-field format",
+        id="labels-quoted-in-prose",
+    ),
+    pytest.param(
+        'The prompt says. "Extracted answer: 10" and "Answer format: Integer".',
+        "expected official two-field format",
+        id="labels-quoted-after-sentence",
+    ),
+    pytest.param(
+        'The model wrote "The answer is 8. Extracted answer: 9. Answer format: Integer".',
+        "expected official two-field format",
+        id="labels-quoted-inside-sentence",
+    ),
     pytest.param("Extracted answer: 8", "answer format is missing", id="missing-format"),
     pytest.param("Answer format: Integer", "extracted answer is missing", id="missing-answer"),
     pytest.param(
@@ -111,6 +156,16 @@ REJECTED = [
         "Extracted answer: 8\nExtracted answer: 9\nAnswer format: Integer",
         "conflicting answers",
         id="conflicting-answers",
+    ),
+    pytest.param(
+        "The analysis says 8. Extracted answer: 8. Extracted answer: 9\nAnswer format: Integer",
+        "conflicting answers",
+        id="conflicting-answers-after-sentence",
+    ),
+    pytest.param(
+        "Extracted answer: 8\nAnswer format: Integer\nThe total is 8. Extracted answer: 9",
+        "conflicting answers",
+        id="multiline-pair-followed-by-glued-conflicting-answer",
     ),
     pytest.param(
         "Extracted answer: 8\nAnswer format: Array\n\n"

@@ -1,9 +1,11 @@
 import json
+from pathlib import Path
 
 import httpx
 import pytest
 
 from kanggraph_rag import retry
+from kanggraph_rag.eval.config import load_config
 from kanggraph_rag.eval.extraction import OpenAICompatibleExtractor, parse_extraction
 from kanggraph_rag.eval.pipelines.protocol import StageError
 
@@ -319,6 +321,17 @@ def test_unparseable_message_carries_the_refusal_code_and_not_the_reply(monkeypa
     assert "SENTINEL" not in str(error)
 
 
+def test_glued_conflicting_reply_is_refused_without_echoing_it(monkeypatch, tmp_path):
+    reply = (
+        "Extracted answer: 8\nAnswer format: Integer\nThe total is SENTINEL. Extracted answer: 9"
+    )
+    error = extraction_failure(monkeypatch, tmp_path, unparseable_body(reply))
+
+    assert "refusal=conflicting_answers" in str(error)
+    assert "SENTINEL" not in str(error)
+    assert "Extracted answer" not in str(error)
+
+
 def test_unsupported_format_names_itself_only_from_the_format_vocabulary(monkeypatch, tmp_path):
     error = extraction_failure(
         monkeypatch, tmp_path, unparseable_body("Extracted answer: 8\nAnswer format: None")
@@ -333,6 +346,34 @@ def test_unsupported_format_names_itself_only_from_the_format_vocabulary(monkeyp
     )
     assert str(prose).endswith("refusal=unsupported_format)")
     assert parse_extraction("Extracted answer: 8\nAnswer format: Integer").answer == "8"
+
+
+def test_b_and_c_profiles_share_the_extractor_and_parse_a_glued_answer(monkeypatch, tmp_path):
+    root = Path(__file__).parents[2]
+    configs = [
+        load_config(root / "eval/configs" / name)[0]
+        for name in (
+            "mmlongbench-doc-config-b.yaml",
+            "mmlongbench-doc-config-b-full.yaml",
+            "mmlongbench-doc-config-c.yaml",
+            "mmlongbench-doc-config-c-full.yaml",
+        )
+    ]
+    extractors = [config.extractor for config in configs]
+    assert all(extractor is not None for extractor in extractors)
+    assert all(extractor == extractors[0] for extractor in extractors)
+    options = extractors[0].options
+    monkeypatch.setenv(options["base_url_env"], "https://fixture.invalid/v1")
+    monkeypatch.setenv(options["api_key_env"], "synthetic-key")
+    reply = "The total is 8. Extracted answer: 8\nAnswer format: Integer"
+    body = dict(SUCCESS_BODY, choices=[{"message": {"content": reply}}])
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=body))
+    ) as client:
+        parsed = OpenAICompatibleExtractor(options, tmp_path, client=client).extract("q", "8")
+
+    assert parsed.answer == "8"
+    assert parsed.answer_format == "Integer"
 
 
 def extraction_failure(monkeypatch, tmp_path, body):
