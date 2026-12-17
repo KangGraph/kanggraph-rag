@@ -163,16 +163,26 @@ def test_vector_hits_seed_the_same_bounded_graph_expansion_without_analysis(tmp_
     assert llm.calls == []
     assert results[0].chunk.id == page_chunk.id
     assert len(results) <= 3
-    assert runner.trace["question_analysis"] == {"mode": "vector_seeded"}
+    assert runner.trace["question_analysis"] == {
+        "mode": "deterministic",
+        "entities": ("question", "unrelated", "page"),
+        "aliases": (),
+        "question_type": "",
+        "relations": (),
+    }
     assert runner.trace["seed_sources"]["vector"]["seed_chunks"] == [
         {"chunk_id": page_chunk.id, "rank": 1, "score": 0.91}
     ]
+    assert {"name", "keyword", "anchor", "vector"} <= set(runner.trace["seed_sources"])
+    assert runner.trace["fusion"]["method"] == "deduplicated_best_rank"
+    assert runner.trace["fusion"]["vector"][0]["chunk_id"] == page_chunk.id
     assert runner.trace["expansions"]
     assert all(entry["hop"] == 1 for entry in runner.trace["expansions"])
+    assert runner.trace["node_count"] <= 3
     assert runner.trace["context_chunk_ids"] == chunks(results)
 
 
-def test_full_vector_budget_leaves_room_for_a_graph_neighbour(tmp_path):
+def test_hybrid_preserves_vector_order_when_graph_only_expands_vector_seeds(tmp_path):
     inventory = structure_document()
     evidence = canonical(inventory)
     pages = [chunk for chunk in evidence if chunk.kind == "text"]
@@ -186,13 +196,22 @@ def test_full_vector_budget_leaves_room_for_a_graph_neighbour(tmp_path):
             RetrievedChunk(chunk=pages[1], score=0.8, rank=2),
         ],
     )
-    assert len(results) == 2
-    assert results[0].chunk == pages[0]
-    assert results[1].chunk.kind == "table"
+
+    assert [item.chunk.id for item in results] == [pages[0].id, pages[1].id]
     assert runner.trace["context_chunk_ids"] == chunks(results)
+    assert runner.trace["fusion"]["graph"]
+    assert all(
+        seed_source["seeds"] == 0
+        for source, seed_source in runner.trace["seed_sources"].items()
+        if source != "vector"
+    )
+    assert [entry["chunk_id"] for entry in runner.trace["fusion"]["vector"]] == [
+        pages[0].id,
+        pages[1].id,
+    ]
 
 
-def test_hybrid_reserves_a_resolved_neighbour_without_its_own_chunk(tmp_path):
+def test_hybrid_graph_neighbour_of_vector_seed_ranks_and_resolves_its_chunk(tmp_path):
     inventory = structure_document()
     evidence = canonical(inventory)
     page1 = next(chunk for chunk in evidence if chunk.kind == "text" and chunk.page == 1)
@@ -217,6 +236,69 @@ def test_hybrid_reserves_a_resolved_neighbour_without_its_own_chunk(tmp_path):
     ranked = {entry["node"]: entry for entry in runner.trace["ranked"]}
     assert ranked[page2_iri]["chunk_id"] is None
     assert runner.trace["resolved_chunks"] == {page2_iri: page2.id}
+    fused = {entry["chunk_id"]: entry for entry in runner.trace["fusion"]["ranked"]}
+    assert fused[page2.id]["vector_rank"] is None
+    assert fused[page2.id]["graph_rank"] == 1
+    assert fused[page2.id]["best_rank"] == 1
+
+
+def test_hybrid_explicit_anchor_wins_equal_rank_tie_and_ranks_first(tmp_path):
+    inventory = structure_document()
+    evidence = canonical(inventory)
+    pages = [chunk for chunk in evidence if chunk.kind == "text"]
+    runner = retriever(
+        tmp_path, graph_store([inventory]), {inventory.doc_id: evidence}, top_k=3, hops=1
+    )
+
+    results = runner.retrieve(
+        "What does Figure 1 show?",
+        vector_seeds=[
+            RetrievedChunk(chunk=pages[2], score=0.9, rank=1),
+            RetrievedChunk(chunk=pages[0], score=0.8, rank=2),
+        ],
+    )
+
+    assert runner.trace["anchors"] == ["figure 1"]
+    assert runner.trace["seed_sources"]["anchor"]["seeds"] > 0
+    first = runner.trace["fusion"]["ranked"][0]
+    assert first["chunk_id"] == pages[0].id
+    assert first["explicit_anchor"] is True
+    assert first["vector_rank"] == 2
+    assert first["graph_rank"] == 1
+    assert first["best_rank"] == 1
+    assert results[0].chunk.id == pages[0].id
+    assert results[1].chunk.id == pages[2].id
+
+
+def test_hybrid_deduplicates_chunk_present_in_vector_and_graph_rankings(tmp_path):
+    inventory = structure_document()
+    evidence = canonical(inventory)
+    pages = [chunk for chunk in evidence if chunk.kind == "text"]
+    runner = retriever(
+        tmp_path,
+        graph_store([inventory], semantic=pipeline_mentions),
+        {inventory.doc_id: evidence},
+        top_k=2,
+        hops=1,
+    )
+
+    results = runner.retrieve(
+        "What does Pipeline show?",
+        vector_seeds=[
+            RetrievedChunk(chunk=pages[1], score=0.9, rank=1),
+            RetrievedChunk(chunk=pages[0], score=0.8, rank=2),
+        ],
+    )
+
+    assert [item.chunk.id for item in results] == [pages[1].id, pages[0].id]
+    assert runner.trace["seed_sources"]["name"]["seeds"] == 1
+    fused = runner.trace["fusion"]["ranked"]
+    assert [entry["chunk_id"] for entry in fused[:2]] == [pages[1].id, pages[0].id]
+    assert len({entry["chunk_id"] for entry in fused}) == len(fused)
+    shared = next(entry for entry in fused if entry["chunk_id"] == pages[0].id)
+    assert shared["vector_rank"] == 2
+    assert shared["graph_rank"] == 1
+    assert shared["best_rank"] == 1
 
 
 def test_hybrid_vector_order_and_caps_ignore_chunk_id_order(tmp_path):
@@ -269,6 +351,30 @@ def test_hybrid_refuses_vector_seeds_outside_the_requested_documents(tmp_path):
             "Which page is visible?",
             vector_seeds=[RetrievedChunk(chunk=foreign, score=0.9, rank=1)],
         )
+
+
+def test_hybrid_kg_seeds_and_expansion_stay_inside_the_requested_document(tmp_path):
+    mine, extra = structure_document(), structure_document("extra.pdf")
+    store = graph_store([mine, extra], semantic=pipeline_mentions)
+    evidence = canonical(mine)
+    page = next(chunk for chunk in evidence if chunk.kind == "text")
+    runner = retriever(tmp_path, store, {mine.doc_id: evidence}, top_k=3, hops=1)
+
+    results = runner.retrieve(
+        "What does Pipeline show?",
+        vector_seeds=[RetrievedChunk(chunk=page, score=0.9, rank=1)],
+    )
+
+    assert results
+    assert all(item.chunk.doc_id == mine.doc_id for item in results)
+    assert all(
+        node.startswith(document_iri(mine.doc_id))
+        for seed_source in runner.trace["seeds"].values()
+        for node in seed_source
+    )
+    assert all(
+        entry["node"].startswith(document_iri(mine.doc_id)) for entry in runner.trace["ranked"]
+    )
 
 
 def test_named_page_and_figure_are_structural_anchors(tmp_path):
@@ -439,6 +545,8 @@ def test_deterministic_mode_spends_no_call_and_no_embedding(tmp_path):
 
     assert llm.calls == []
     assert runner.trace["question_analysis"]["mode"] == "deterministic"
+    assert "fusion" not in runner.trace
+    assert "vector" not in runner.trace["seed_sources"]
 
 
 def test_a_derived_co_occurring_edge_is_flagged_as_carrying_no_evidence(tmp_path):

@@ -79,7 +79,9 @@ timeout_s = 180.0
 # the expanded node set and the number of context chunks, on top of [retrieval].top_k and
 # context_max_chars; max_image_assets caps how many original crops ride along with the text;
 # fts_limit caps the keyword search's raw hits before they are resolved to nodes; and
-# question_analysis chooses the paid analysis call ("llm") or the deterministic ablation.
+# question_analysis chooses the paid analysis call ("llm") or the deterministic ablation. The
+# hybrid adapter always uses deterministic analysis for its KG-native seeds, so its vector fusion
+# adds no question-analysis model call.
 [graph]
 hops = 2
 max_seeds = 12

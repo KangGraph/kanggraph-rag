@@ -1,6 +1,8 @@
-# Configuration B vectors seed Configuration C's bounded graph expansion over the same frozen
-# KAN-11 subset. The shared TOML keeps the answer, caption, extraction, parser, chunking, and context
-# settings aligned with B/C. Preparation artifacts are shared with B, not duplicated.
+# Configuration B vector ranking fused with Configuration C's KG-native evidence over the same frozen
+# KAN-11 subset. Hybrid uses deterministic question analysis (no model call) for KG seeds, expands
+# combined seeds once under the C graph node/hop caps, and fuses deduplicated vector/graph rankings.
+# The shared TOML keeps the answer, caption, extraction, parser, chunking, and context settings
+# aligned with B/C. Preparation artifacts are shared with B, not duplicated.
 workspace: ..
 strategy: config-hybrid
 dataset:

@@ -222,17 +222,23 @@ def test_hybrid_reuses_b_artifacts_and_records_ranked_graph_trace_and_costs(harn
     )
     assert b.artifacts.root == adapter.artifacts.root
     assert adapter.describe()["comparison_settings"]["retrieval"] == (
-        "vector-seeded-knowledge-graph"
+        "vector-and-knowledge-graph-fusion"
+    )
+    assert adapter.describe()["comparison_settings"]["fusion"] == (
+        "deduplicated best-rank chunk ranking across vector and graph streams"
     )
     assert result.metadata["cited_asset_ids"] == ["asset-0002"]
     assert result.metadata["answer_context_images"] == 1
 
     trace = result.metadata["kg_trace"]
-    assert trace["question_analysis"]["mode"] == "vector_seeded"
+    assert trace["question_analysis"]["mode"] == "deterministic"
+    assert trace["fusion"]["method"] == "deduplicated_best_rank"
     assert any(
         hit["chunk_id"] == CHART_ID for hit in trace["seed_sources"]["vector"]["seed_chunks"]
     )
-    assert trace["expansions"]
+    assert trace["fusion"]["vector"]
+    assert trace["fusion"]["graph"]
+    assert trace["seed_sources"]["keyword"]["seeds"] > 0
     assert trace["context_chunk_ids"] == [
         entry["chunk_id"] for entry in result.metadata["retrieved_evidence"]
     ]

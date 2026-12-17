@@ -29,6 +29,14 @@ Configuration B ranks and prints - so several blocks of one page collapse onto t
 chunk and each asset keeps its own. A node with no chunk of its own (an entity, a section) takes the
 best-ranked chunk of the nodes it expands to, and a node that resolves to no chunk contributes no
 citable evidence and is counted as unresolved.
+
+Hybrid retrieval (Configuration B's vector hits plus this graph) runs the deterministic question
+analysis without a model call, keeps the vector ranking as its own stream, merges graph-native
+seeds with vector seed nodes into one bounded expansion, and fuses the deduplicated chunk lists
+by best rank. Graph nodes reached only from vector seeds carry ``VECTOR_SEED`` quality, below
+every graph-native match tier, and vector seed nodes themselves are not counted twice as graph
+hits. Equal fused ranks keep vector order, except an explicit anchor or heading seed wins its
+rank tie. Pure Configuration C never takes this path or reads vectors.
 """
 
 from __future__ import annotations
@@ -61,7 +69,13 @@ from ..graph.query import (
     QuerySolution,
     run_query,
 )
-from ..graph.question import QuestionAnalysis, analyse_question, anchors, content_words
+from ..graph.question import (
+    QuestionAnalysis,
+    analyse_question,
+    anchors,
+    content_words,
+    deterministic_analysis,
+)
 from ..llm import LLMClient
 from ..tracker import Tracker
 from ..types import Chunk, RetrievedChunk
@@ -70,6 +84,7 @@ EXACT_NAME = 0
 STRUCTURAL_ANCHOR = 1
 NAME_OVERLAP = 2
 KEYWORD_ONLY = 3
+VECTOR_SEED = KEYWORD_ONLY + 1  # hybrid-only graph evidence with no independent KG match tier
 
 SEED_RELATION = -1
 _WEAK_RELATION = 2
@@ -130,6 +145,29 @@ def _value(row: QuerySolution, name: str) -> str | None:
     return None if term is None else term.value
 
 
+@dataclass(frozen=True)
+class _FusedChunk:
+    """One distinct chunk with its rank in each stream and the best rank it earned."""
+
+    chunk_id: str
+    best_rank: int
+    vector_rank: int | None
+    graph_rank: int | None
+    graph_node: _Node | None
+    explicit_anchor: bool
+
+    @property
+    def key(self) -> tuple[object, ...]:
+        return (
+            self.best_rank,
+            0 if self.explicit_anchor else 1,
+            self.vector_rank if self.vector_rank is not None else math.inf,
+            self.graph_rank if self.graph_rank is not None else math.inf,
+            self.graph_node.key if self.graph_node is not None else (math.inf,),
+            self.chunk_id,
+        )
+
+
 class GraphRetriever:
     """Retrieve over already loaded document graphs, one named graph per document.
 
@@ -186,6 +224,8 @@ class GraphRetriever:
             "graph_retrieve", question_id=question_id, documents=len(self.documents)
         ) as meta:
             self.verify_scope()
+            question_anchors = [f"{kind} {number}" for kind, number in anchors(question)]
+            fusion = None
             if vector_seeds is None:
                 analysis, mode = analyse_question(
                     question, self.config, self.tracker, llm=self._llm, question_id=question_id
@@ -193,25 +233,67 @@ class GraphRetriever:
                 seeds, report = self._seeds(question, analysis)
                 seed_sources = ("name", "keyword", "anchor")
                 question_analysis = {"mode": mode, **analysis.model_dump()}
-                question_anchors = [f"{kind} {number}" for kind, number in anchors(question)]
+                nodes = self._expand(seeds)
+                ranked = sorted(nodes.values(), key=lambda node: node.key)
+                selected, unresolved = self._context(ranked)
             else:
-                seeds, report = self._vector_seeds(vector_seeds)
-                seed_sources = ("vector",)
-                question_analysis = {"mode": "vector_seeded"}
-                question_anchors = []
-            nodes = self._expand(seeds)
-            ranked = sorted(nodes.values(), key=lambda node: node.key)
-            # Otherwise a full top-k of vector seeds crowds out every graph neighbour.
-            k = self.config.retrieval.top_k
-            if vector_seeds is not None and 1 < k <= len(seeds):
-                seed_chunks = {seed.chunk_id for seed in seeds}
-                for index, node in enumerate(ranked):
-                    chunk_id = self._chunk_for(node)
-                    if chunk_id is not None and chunk_id not in seed_chunks:
-                        ranked.insert(k - 1, ranked.pop(index))
-                        break
-            selected, unresolved = self._context(ranked)
-            self.trace = {
+                with self.tracker.stage(
+                    "question_analysis", question_id=question_id, mode="deterministic"
+                ) as analysis_meta:
+                    analysis = deterministic_analysis(question)
+                    analysis_meta.update(entity_count=len(analysis.entities), fallback_reason=None)
+                kg_seeds, kg_report = self._seeds(question, analysis)
+                vector_nodes, vector_report = self._vector_seeds(vector_seeds)
+                seeds = self._merge_seeds(kg_seeds, vector_nodes)
+                # Report the vector seed nodes that survived the shared node cap.
+                vector_report["vector"]["seeds"] = sum(
+                    1 for node in seeds if node.source == "vector"
+                )
+                report = {**kg_report, **vector_report}
+                seed_sources = ("name", "keyword", "anchor", "vector")
+                question_analysis = {"mode": "deterministic", **analysis.model_dump()}
+                nodes = self._expand(seeds)
+                ranked = sorted(nodes.values(), key=lambda node: node.key)
+                graph_chunks, graph_nodes, resolved, unresolved = self._graph_chunks(ranked)
+                self._resolved_chunks = resolved
+                vector_chunks = [hit["chunk_id"] for hit in vector_report["vector"]["seed_chunks"]]
+                fused = self._fuse_chunks(vector_chunks, graph_chunks, graph_nodes)
+                cap = min(self.settings.max_nodes, self.config.retrieval.top_k)
+                selected = [entry.chunk_id for entry in fused[:cap]]
+                vector_scores = {
+                    hit["chunk_id"]: hit["score"] for hit in vector_report["vector"]["seed_chunks"]
+                }
+                fusion = {
+                    "method": "deduplicated_best_rank",
+                    "vector": [
+                        {"chunk_id": chunk_id, "rank": rank, "score": vector_scores[chunk_id]}
+                        for rank, chunk_id in enumerate(dict.fromkeys(vector_chunks), start=1)
+                    ],
+                    "graph": [
+                        {
+                            "chunk_id": chunk_id,
+                            "rank": rank,
+                            "node": graph_nodes[chunk_id].iri,
+                            "source": graph_nodes[chunk_id].source,
+                            "quality": graph_nodes[chunk_id].quality,
+                            "hop": graph_nodes[chunk_id].hop,
+                            "evidence_edge": not graph_nodes[chunk_id].bare_edge,
+                        }
+                        for rank, chunk_id in enumerate(dict.fromkeys(graph_chunks), start=1)
+                    ],
+                    "ranked": [
+                        {
+                            "chunk_id": entry.chunk_id,
+                            "rank": rank,
+                            "best_rank": entry.best_rank,
+                            "vector_rank": entry.vector_rank,
+                            "graph_rank": entry.graph_rank,
+                            "explicit_anchor": entry.explicit_anchor,
+                        }
+                        for rank, entry in enumerate(fused, start=1)
+                    ],
+                }
+            trace = {
                 "question_analysis": question_analysis,
                 "documents": sorted(self._doc_iri),
                 "anchors": question_anchors,
@@ -240,6 +322,9 @@ class GraphRetriever:
                 "unresolved_nodes": unresolved,
                 "empty_reason": None if seeds else self._empty_reason(report),
             }
+            if fusion is not None:
+                trace["fusion"] = fusion
+            self.trace = trace
             meta.update(
                 analysis_mode=question_analysis["mode"],
                 seed_count=len(seeds),
@@ -418,7 +503,7 @@ class GraphRetriever:
     def _vector_seeds(
         self, retrieved: Sequence[RetrievedChunk]
     ) -> tuple[list[_Node], dict[str, Any]]:
-        """Seed the shared graph expansion from Configuration B's ranked canonical chunks."""
+        """Validate Configuration B's ranked canonical chunks and make vector seed nodes."""
         ordered = sorted(retrieved, key=lambda item: item.rank)
         seeds: dict[str, _Node] = {}
         seen_chunks: set[str] = set()
@@ -465,7 +550,7 @@ class GraphRetriever:
                         iri=iri,
                         doc_id=canonical.doc_id,
                         source="vector",
-                        quality=EXACT_NAME,
+                        quality=VECTOR_SEED,
                         hop=0,
                         relation=SEED_RELATION,
                         bare_edge=0,
@@ -481,26 +566,99 @@ class GraphRetriever:
             }
         }
 
-    def _empty_reason(self, report: Mapping[str, Any]) -> str:
-        if "vector" in report:
-            return "vector: no candidate chunk resolved to this document graph"
-        name, keyword, anchor = report["name"], report["keyword"], report["anchor"]
-        return "; ".join(
-            (
-                f"name: {len(name['candidates'])} candidate names against the "
-                f"{name['entity_names']} entity names of the selected documents",
-                (
-                    f"keyword: no chunk matched {len(keyword['terms'])} content words"
-                    if keyword["terms"]
-                    else "keyword: the question has no content word to search for"
-                ),
-                (
-                    f"anchor: {', '.join(anchor['anchors'])} matched no node"
-                    if anchor["anchors"]
-                    else "anchor: the question names no page, figure or table"
-                ),
+    def _merge_seeds(self, kg_seeds: Sequence[_Node], vector_nodes: Sequence[_Node]) -> list[_Node]:
+        """Merge both seed sets under one node cap, keeping a graph-native node's quality."""
+        merged = {node.iri: node for node in kg_seeds}
+        for node in vector_nodes:
+            existing = merged.get(node.iri)
+            if existing is None:
+                merged[node.iri] = node
+            elif existing.chunk_id is None and node.chunk_id is not None:
+                merged[node.iri] = replace(existing, chunk_id=node.chunk_id)
+        return sorted(merged.values(), key=lambda node: node.key)[: self.settings.max_nodes]
+
+    def _graph_chunks(
+        self, ranked: Sequence[_Node]
+    ) -> tuple[list[str], dict[str, _Node], dict[str, str], list[str]]:
+        """Resolve ranked graph nodes to distinct canonical chunks, excluding vector seeds."""
+        chunks: list[str] = []
+        by_chunk: dict[str, _Node] = {}
+        resolved: dict[str, str] = {}
+        unresolved: list[str] = []
+        for node in ranked:
+            if node.source == "vector":
+                continue
+            chunk_id = self._chunk_for(node)
+            if chunk_id is None:
+                unresolved.append(node.iri)
+                continue
+            if node.chunk_id is None:
+                resolved[node.iri] = chunk_id
+            if chunk_id not in self._chunk_by_id:
+                raise GraphScopeError("graph named a chunk outside the requested documents")
+            if chunk_id not in by_chunk:
+                by_chunk[chunk_id] = node
+                chunks.append(chunk_id)
+        return chunks, by_chunk, resolved, unresolved
+
+    def _fuse_chunks(
+        self,
+        vector_chunks: Sequence[str],
+        graph_chunks: Sequence[str],
+        graph_nodes: Mapping[str, _Node],
+    ) -> list[_FusedChunk]:
+        """Fuse deduplicated ranked chunks by best rank; ties keep vector order."""
+        vector_rank: dict[str, int] = {}
+        for chunk_id in vector_chunks:
+            vector_rank.setdefault(chunk_id, len(vector_rank) + 1)
+        graph_rank: dict[str, int] = {}
+        for chunk_id in graph_chunks:
+            graph_rank.setdefault(chunk_id, len(graph_rank) + 1)
+        fused: list[_FusedChunk] = []
+        for chunk_id in dict.fromkeys((*vector_rank, *graph_rank)):
+            ranks = [
+                rank
+                for rank in (vector_rank.get(chunk_id), graph_rank.get(chunk_id))
+                if rank is not None
+            ]
+            best = min(ranks)
+            node = graph_nodes.get(chunk_id)
+            anchor = node is not None and node.source == "anchor" and graph_rank[chunk_id] == best
+            fused.append(
+                _FusedChunk(
+                    chunk_id=chunk_id,
+                    best_rank=best,
+                    vector_rank=vector_rank.get(chunk_id),
+                    graph_rank=graph_rank.get(chunk_id),
+                    graph_node=node,
+                    explicit_anchor=anchor,
+                )
             )
-        )
+        return sorted(fused, key=lambda entry: entry.key)
+
+    def _empty_reason(self, report: Mapping[str, Any]) -> str:
+        reasons: list[str] = []
+        name, keyword, anchor = report.get("name"), report.get("keyword"), report.get("anchor")
+        if name is not None and keyword is not None and anchor is not None:
+            reasons.extend(
+                (
+                    f"name: {len(name['candidates'])} candidate names against the "
+                    f"{name['entity_names']} entity names of the selected documents",
+                    (
+                        f"keyword: no chunk matched {len(keyword['terms'])} content words"
+                        if keyword["terms"]
+                        else "keyword: the question has no content word to search for"
+                    ),
+                    (
+                        f"anchor: {', '.join(anchor['anchors'])} matched no node"
+                        if anchor["anchors"]
+                        else "anchor: the question names no page, figure or table"
+                    ),
+                )
+            )
+        if "vector" in report:
+            reasons.append("vector: no candidate chunk resolved to this document graph")
+        return "; ".join(reasons)
 
     def _matching_sections(
         self,
@@ -797,8 +955,11 @@ class GraphRetriever:
             ):
                 yield "section_trail", _value(row, "section"), kg.CONTAINS, None
             # Adjacent pages are weak layout context, worth one remaining hop only from a strong
-            # match; a keyword-only asset would instead crowd the node cap with neighbours.
-            if node.quality <= STRUCTURAL_ANCHOR and node.chunk_id is not None:
+            # match; a keyword-only asset would instead crowd the node cap with neighbours. A
+            # vector-seeded hybrid walk keeps the same reach as its former exact-seed start.
+            if (
+                node.quality <= STRUCTURAL_ANCHOR or node.quality == VECTOR_SEED
+            ) and node.chunk_id is not None:
                 chunk = self._chunk_by_id.get(node.chunk_id)
                 if chunk is not None:
                     yield from self._adjacent_pages(doc_iri, chunk.page)
@@ -818,8 +979,9 @@ class GraphRetriever:
             if page_number > 0:
                 for child, chunk_id in self._page_nodes(node.doc_id, page_number):
                     yield "assets_on_page", child, kg.CONTAINS, chunk_id
-                # Same weak layout context as an asset, only when the page match is strong.
-                if node.quality <= STRUCTURAL_ANCHOR:
+                # Same weak layout context as an asset, only when the page match is strong or the
+                # page was reached from a vector-seeded hybrid walk.
+                if node.quality <= STRUCTURAL_ANCHOR or node.quality == VECTOR_SEED:
                     yield from self._adjacent_pages(doc_iri, int(page))
 
     def _adjacent_pages(

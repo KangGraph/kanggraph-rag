@@ -174,16 +174,23 @@ runs require `max_attempts_per_stage: 1`; this controls evaluator attempts, not 
 ### Strategies and comparability
 
 `strategy: vector` uses the shared vector retriever. `strategy: config-c` runs pure KG retrieval;
-`strategy: config-hybrid` runs B's top-k vector hits through the same bounded KG SPARQL expansion.
+`strategy: config-hybrid` fuses B's top-k vector ranking with Configuration C's KG-native evidence.
 The hybrid adapter reuses B's vector artifact, query prefix, C's graph retriever, shared inventory,
 caption/extraction paths, answer prompt and image handling; it does not copy or fall back between
-retrievers. Its graph trace is stored at `data.output.metadata.kg_trace` in each question's
-`pipeline_done` event in `tracker.jsonl`; it records vector seed chunk IDs/scores, seed IRIs, each
-expansion template/hop, ranking and final context.
+retrievers. Hybrid runs the deterministic question analysis with no model call for name/alias,
+heading, explicit anchor and FTS seeds, merges them with the validated vector seed nodes in one
+bounded graph expansion under the existing node/hop caps, resolves graph nodes to canonical chunks
+deduplicated with the vector chunks, and fuses the two ranked chunk lists by best rank (ties keep
+vector order, except an explicit anchor/heading seed wins an equal-rank tie). Vector seed nodes are
+not counted twice as graph hits; vector-seeded graph neighbors remain candidates and can rank
+anywhere, while vector order is preserved when graph adds no independent evidence.
+Its graph trace is stored at `data.output.metadata.kg_trace` in each question's
+`pipeline_done` event in `tracker.jsonl`; it records deterministic question analysis, seed sources
+(vector chunk IDs/scores plus KG names, keyword hits and anchors), seed IRIs, each expansion
+template/hop, node ranking, the `fusion` section's vector/graph rankings and best-rank fused order,
+and final context.
 `metrics.json` and `report.md` include page recall, answer scores, latency and known/unknown costs.
 All strategies share `retrieval.top_k` and the same formatted-excerpt character budget.
-When vector seeds fill the budget and `top_k` exceeds one, hybrid gives the last slot to the
-highest-ranked distinct graph neighbor with a chunk, if available. Otherwise it keeps the seeds.
 
 The reproducible hybrid entry point is
 `eval/configs/mmlongbench-doc-hybrid.yaml`. It selects the same frozen 200-question seed-42
@@ -191,7 +198,8 @@ manifest and the local Docling config used by B/C, limits the run to its first 2
 shares B's `data/config-b-artifacts` preparation scope. The shared `config-c-eval.toml` keeps the
 answer model, caption model/settings, extraction settings, prompt, chunking and context budget
 aligned with B and pure KG. It uses Cloudflare vectors and live answer/extraction providers, so this
-is a teammate command, **not** an offline test or a cost cap. No experiment was run for this change.
+is a teammate command, **not** an offline test or a cost cap. No revised live experiment was run
+for the fusion change.
 
 From the repository root, with approved provider credentials/caps and prepared dataset files:
 

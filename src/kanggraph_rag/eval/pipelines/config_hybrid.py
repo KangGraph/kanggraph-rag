@@ -1,4 +1,4 @@
-"""Hybrid benchmark adapter: Configuration B vector seeds plus Configuration C graph expansion."""
+"""Hybrid benchmark adapter: Configuration B vector ranking fused with Configuration C's graph."""
 
 from __future__ import annotations
 
@@ -27,10 +27,16 @@ class ConfigHybridPipeline(ConfigCPipeline):
         metadata["strategy"] = self.strategy
         settings = metadata["comparison_settings"]
         settings.update(
-            retrieval="vector-seeded-knowledge-graph",
+            retrieval="vector-and-knowledge-graph-fusion",
             embedding_calls="document vectors plus one query embedding per question",
-            question_analysis="none; Configuration B vector hits seed graph expansion",
-            seed_source="top-k Configuration B vector results",
+            question_analysis=(
+                "deterministic; no analysis model call for hybrid KG-native evidence"
+            ),
+            seed_source=(
+                "top-k Configuration B vector results plus deterministic name/alias, heading, "
+                "explicit anchor and FTS graph seeds"
+            ),
+            fusion="deduplicated best-rank chunk ranking across vector and graph streams",
             answer_context_deviation=(
                 "Hybrid uses Configuration C's original-image context cap; Configuration B is "
                 "text-only"
