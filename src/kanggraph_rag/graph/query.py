@@ -153,6 +153,21 @@ ORDER BY ?readingOrder ?node
 """,
 )
 
+ADJACENT_PAGES = Template(
+    name="adjacent_pages",
+    parameters={"doc": "iri", "page": "integer"},
+    body=f"""PREFIX kg: <{kg.KG}>
+SELECT DISTINCT ?node ?pageNumber WHERE {{
+  {_VALUES}
+  ?doc kg:contains ?node .
+  ?node a kg:Page ;
+        kg:pageNumber ?pageNumber .
+  FILTER(?pageNumber = ?page - 1 || ?pageNumber = ?page + 1)
+}}
+ORDER BY ?pageNumber ?node
+""",
+)
+
 TEXT_REFERRING_TO = Template(
     name="text_referring_to",
     parameters={"asset": "iri"},
@@ -328,6 +343,7 @@ ORDER BY ?readingOrder ?asset
 TEMPLATES = {
     template.name: template
     for template in (
+        ADJACENT_PAGES,
         ASSETS_ON_PAGE,
         TEXT_REFERRING_TO,
         SECTION_ITEMS,
