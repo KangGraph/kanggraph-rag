@@ -14,6 +14,7 @@ from kanggraph_rag.graph.query import (
     ENTITY_NAMES,
     EVIDENCE_FOR,
     MENTIONED_UNITS,
+    REFERRED_ASSETS,
     SECTION_ITEMS,
     SECTION_TRAIL,
     TEMPLATES,
@@ -57,6 +58,7 @@ def probe(name: str, where: str) -> Template:
 def test_only_the_provable_templates_ship():
     # KAN-16 added the four retrieval genuinely lacked: entity to its mentioning units, a
     # document's entity names, a document's declared owner, and its assets with their own captions.
+    # ``referred_assets`` is ``text_referring_to`` reversed: a paragraph to the exhibit it cites.
     assert sorted(TEMPLATES) == [
         "adjacent_pages",
         "assets_on_page",
@@ -67,6 +69,7 @@ def test_only_the_provable_templates_ship():
         "entity_names",
         "evidence_for",
         "mentioned_units",
+        "referred_assets",
         "section_items",
         "section_trail",
         "text_referring_to",
@@ -100,6 +103,23 @@ def test_assets_on_page_returns_the_blocks_and_the_asset_in_reading_order(
     ]
     assert [row["readingOrder"].value for row in rows] == ["1", "2", "3", "4", "5"]
     assert rows[0]["chunkId"].value == f"{inventory.doc_id}-p1-0"
+
+
+def test_referred_assets_returns_the_exhibit_a_paragraph_cites_even_on_another_page(
+    inventory: DocumentInventory, owner: str
+):
+    base = document_iri(inventory.doc_id)
+    store = graph_with([inventory], owner)
+
+    def cited(block: str):
+        rows = run_query(store, REFERRED_ASSETS, {"block": f"{base}block/{block}"}, graphs=[base])
+        return [(row["asset"].value, row["chunkId"].value) for row in rows]
+
+    # Page 1 cites Figure 1, which sits on page 2, and Table 1, which sits on page 1.
+    assert cited("p1-1") == [(f"{base}asset/asset-0002", f"{inventory.doc_id}-p2-1")]
+    assert cited("p1-4") == [(f"{base}asset/asset-0001", f"{inventory.doc_id}-p1-1")]
+    # A heading cites nothing.
+    assert cited("p1-0") == []
 
 
 def test_text_referring_to_returns_the_paragraphs_that_name_the_figure(

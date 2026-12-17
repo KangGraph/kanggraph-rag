@@ -31,6 +31,11 @@ Ranking key, best first:
 8. chunk id, then node IRI, compared in natural order (``page 2`` before ``page 10``), so equal
    rows still order the same way every run and not by how the numbers happen to spell.
 
+One rule is not a sort on those criteria: a figure or table that a paragraph cites is read together
+with it, so it ranks directly behind that paragraph (its key is the paragraph's key plus its own).
+Otherwise a paragraph found by keyword would be followed by every other hit before the exhibit it
+points at, and with a five-chunk context the exhibit would never be read.
+
 A retrieved node becomes the *canonical chunk* named by its ``kg:chunkId`` - the same object
 Configuration B ranks and prints - so several blocks of one page collapse onto that page's text
 chunk and each asset keeps its own. A node with no chunk of its own (an entity, a section) takes the
@@ -60,6 +65,7 @@ from ..graph.query import (
     DOCUMENT_OWNERS,
     ENTITY_NAMES,
     MENTIONED_UNITS,
+    REFERRED_ASSETS,
     SECTION_ITEMS,
     SECTION_TRAIL,
     TEXT_REFERRING_TO,
@@ -129,10 +135,11 @@ class _Node:
     chunk_id: str | None = None
     seed_order: int = 0
     relevance: int = _UNRANKED  # bm25 rank of the node's chunk; lower is a better match
+    anchor: tuple[object, ...] | None = None  # the key of the paragraph that cites this exhibit
 
     @property
     def key(self) -> tuple[object, ...]:
-        return (
+        own = (
             self.quality,
             self.hop,
             self.seed_order,
@@ -142,6 +149,9 @@ class _Node:
             _natural(self.chunk_id or ""),
             _natural(self.iri),
         )
+        # Tuples compare element by element, so a key that starts with its paragraph's key sorts
+        # after that paragraph and before the paragraph's next sibling.
+        return own if self.anchor is None else self.anchor + own
 
 
 def _value(row: QuerySolution, name: str) -> str | None:
@@ -667,6 +677,7 @@ class GraphRetriever:
                         chunk_id=chunk_id,
                         seed_order=parent.seed_order,
                         relevance=self._relevance(doc_id, iri, chunk_id),
+                        anchor=parent.key if template == "referred_assets" else None,
                     )
                     if existing is not None:
                         # A stronger seed reaching a node already seeded weakly (a keyword asset
@@ -755,6 +766,20 @@ class GraphRetriever:
                 chunk = self._chunk_by_id.get(node.chunk_id)
                 if chunk is not None:
                     yield from self._adjacent_pages(doc_iri, chunk.page)
+        elif kind == "block":
+            # The reverse of ``text_referring_to``: the exhibit a paragraph cites is usually on
+            # another page, so without this step a paragraph found by keyword is a dead end.
+            for row in run_query(
+                self.store, REFERRED_ASSETS, {"block": node.iri}, graphs=[doc_iri], max_rows=limit
+            ):
+                # The template does not say which reference predicate matched, and both rank the
+                # same, so the figure one stands for both when scoring the edge.
+                yield (
+                    "referred_assets",
+                    _value(row, "asset"),
+                    kg.REFERS_TO_FIGURE,
+                    _value(row, "chunkId"),
+                )
         elif kind == "section":
             for row in run_query(
                 self.store, SECTION_ITEMS, {"section": node.iri}, graphs=[doc_iri], max_rows=limit

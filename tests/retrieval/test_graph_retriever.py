@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 
 import pytest
 from pyoxigraph import Store
@@ -13,6 +14,7 @@ from kanggraph_rag.graph.build import build_turtle, document_iri
 from kanggraph_rag.graph.extract import DocumentExtraction, ExtractedEntity, UnitExtraction
 from kanggraph_rag.graph.query import load_document_graph
 from kanggraph_rag.graph.semantic import semantic_payload
+from kanggraph_rag.retrieval import graph as graph_module
 from kanggraph_rag.retrieval.graph import GraphRetriever, GraphScopeError
 from kanggraph_rag.tracker import Tracker
 from kanggraph_rag.types import (
@@ -20,7 +22,9 @@ from kanggraph_rag.types import (
     DocumentAsset,
     DocumentInventory,
     InventoryPage,
+    InventoryTextBlock,
     RetrievedChunk,
+    StructuredTable,
 )
 from kanggraph_rag.worker_storage import WorkerDocument, chunks_from_inventory, evidence_chunks
 
@@ -389,16 +393,23 @@ PIPELINE_ANALYSIS = '{"entities": ["Pipeline"], "aliases": [], "question_type": 
 
 
 def numbered_document(
-    name: str, texts: Mapping[int, str], assets: Sequence[DocumentAsset] = ()
+    name: str,
+    texts: Mapping[int, str],
+    assets: Sequence[DocumentAsset] = (),
+    repeats: Mapping[int, InventoryTextBlock] | None = None,
 ) -> DocumentInventory:
-    """One text block per page, so the page nodes and the canonical chunks follow the numbers."""
+    """One text block per page, so the page nodes and the canonical chunks follow the numbers.
+
+    ``repeats`` adds a block to a page, as the parser does when it repeats a table as page text.
+    """
+    repeats = repeats or {}
     pages = [
         InventoryPage(
             page_number=number,
             width_points=612.0,
             height_points=792.0,
             markdown=text,
-            blocks=[block("text", text, 100.0)],
+            blocks=[block("text", text, 100.0), *([repeats[number]] if number in repeats else [])],
         )
         for number, text in sorted(texts.items())
     ]
@@ -527,3 +538,96 @@ def test_keyword_relevance_does_not_outrank_a_stronger_relation(tmp_path):
     assert ranked[f"{base}asset/asset-0001"]["keyword_rank"] is None
     # depicts outranks a plain mention, and relation is judged before keyword relevance.
     assert order.index(f"{base}asset/asset-0001") < order.index(f"{base}page/1")
+
+
+def cited_table_document(extra_pages: int = 0) -> DocumentInventory:
+    """Page 1 cites Table 1, which sits on page 3; ``extra_pages`` more pages also match."""
+    markdown = "| quarter | value |\n| Q1 | 12 |"
+    table = DocumentAsset(
+        asset_id="asset-0001",
+        type="table",
+        page_number=3,
+        bbox=box(300.0, 340.0),
+        source_caption="Table 1: quarterly figures",
+        table=StructuredTable(rows=[["quarter", "value"], ["Q1", "12"]], markdown=markdown),
+    )
+    repeat = InventoryTextBlock(kind="table", text=markdown, bbox=box(300.0, 340.0))
+    texts = {
+        1: "Profit margins are summarised in Table 1.",
+        2: "An unrelated page about travel plans.",
+        3: "Closing remarks about travel plans.",
+    }
+    for number in range(4, 4 + extra_pages):
+        texts[number] = f"Profit margins are summarised again in appendix {number}."
+    return numbered_document("cites.pdf", texts, assets=[table], repeats={3: repeat})
+
+
+def test_a_paragraph_found_by_keyword_brings_the_table_it_cites(tmp_path):
+    inventory = cited_table_document()
+    runner = retriever(
+        tmp_path,
+        graph_store([inventory]),
+        {inventory.doc_id: canonical(inventory)},
+        llm=FakeLLM(text=ANALYSIS),
+    )
+
+    retrieved = runner.retrieve("Where are profit margins summarised?")
+
+    # The paragraph is on page 1 and the table on page 3, so only the citation connects them.
+    assert context_pages(retrieved) == [1, 3]
+    assert "Q1" in retrieved[1].chunk.text
+    assert (1, "referred_assets") in {
+        (entry["hop"], entry["template"]) for entry in runner.trace["expansions"]
+    }
+
+
+def test_a_cited_table_is_read_right_after_its_paragraph_even_when_many_pages_match(tmp_path):
+    inventory = cited_table_document(extra_pages=8)
+    runner = retriever(
+        tmp_path,
+        graph_store([inventory]),
+        {inventory.doc_id: canonical(inventory)},
+        llm=FakeLLM(text=ANALYSIS),
+    )
+
+    retrieved = runner.retrieve("Where are profit margins summarised?")
+
+    # Nine paragraphs match, more than the five-chunk context holds. The table is one hop from its
+    # paragraph, so ranked by hop alone it would sit behind all nine and never be read.
+    ids = chunks(retrieved)
+    paragraph, table = f"{inventory.doc_id}-p1-0", f"{inventory.doc_id}-p3-1"
+    assert len(ids) == 5
+    assert ids.index(table) == ids.index(paragraph) + 1
+
+
+def test_a_cited_exhibit_sorts_between_its_paragraph_and_the_next_one():
+    def seed(name: str, rank: int) -> graph_module._Node:
+        return graph_module._Node(
+            iri=f"https://x.example/id/doc/d/block/{name}",
+            doc_id="d",
+            source="keyword",
+            quality=3,
+            hop=0,
+            relation=-1,
+            bare_edge=0,
+            chunk_id=f"d-p{rank + 1}-0",
+            seed_order=rank,
+        )
+
+    first, second = seed("p1-0", 0), seed("p2-0", 1)
+    exhibit = graph_module._Node(
+        iri="https://x.example/id/doc/d/asset/a",
+        doc_id="d",
+        source="expansion",
+        quality=3,
+        hop=1,
+        relation=0,
+        bare_edge=1,
+        chunk_id="d-p9-1",
+        seed_order=first.seed_order,
+        anchor=first.key,
+    )
+
+    assert first.key < exhibit.key < second.key
+    # Any other hop-1 node still ranks behind every seed: only a citation is read together.
+    assert second.key < replace(exhibit, anchor=None).key

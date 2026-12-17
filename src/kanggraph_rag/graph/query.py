@@ -13,6 +13,10 @@ an entity to the units that mention it, cannot list a document's entity names (i
 Python, never fuzzy matched in SPARQL), cannot read a document's ``kg:ownerId`` so that the
 retriever checks scope in code instead of trusting the caller, and cannot resolve the "Figure 3" a
 question names to the asset whose own caption declares that number.
+
+``referred_assets`` is the other direction of ``text_referring_to``: from a paragraph to the figure
+or table it cites, which usually sits on another page. Without it a paragraph found by keyword is a
+dead end and the exhibit it points at is never reached.
 """
 
 from __future__ import annotations
@@ -340,12 +344,26 @@ ORDER BY ?readingOrder ?asset
 """,
 )
 
+REFERRED_ASSETS = Template(
+    name="referred_assets",
+    parameters={"block": "iri"},
+    body=f"""PREFIX kg: <{kg.KG}>
+SELECT DISTINCT ?asset ?chunkId WHERE {{
+  {_VALUES}
+  ?block (kg:refersToFigure|kg:refersToTable) ?asset .
+  OPTIONAL {{ ?asset kg:chunkId ?chunkId }}
+}}
+ORDER BY ?asset
+""",
+)
+
 TEMPLATES = {
     template.name: template
     for template in (
         ADJACENT_PAGES,
         ASSETS_ON_PAGE,
         TEXT_REFERRING_TO,
+        REFERRED_ASSETS,
         SECTION_ITEMS,
         SECTION_TRAIL,
         DEPICTS_OR_EXPLAINS,
