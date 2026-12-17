@@ -5,6 +5,7 @@ from kanggraph_rag.graph import ontology as kg
 from kanggraph_rag.graph.build import build_turtle, document_iri
 from kanggraph_rag.graph.extract import DocumentExtraction, ExtractedEntity, UnitExtraction
 from kanggraph_rag.graph.query import (
+    ADJACENT_PAGES,
     ASSETS_ON_PAGE,
     CO_OCCURRING,
     DEPICTS_OR_EXPLAINS,
@@ -58,6 +59,7 @@ def test_only_the_provable_templates_ship():
     # document's entity names, a document's declared owner, and its assets with their own captions.
     # KAN-32 adds canonical graph nodes for vector-seeded retrieval.
     assert sorted(TEMPLATES) == [
+        "adjacent_pages",
         "assets_on_page",
         "chunk_nodes",
         "co_occurring",
@@ -609,3 +611,18 @@ def test_document_assets_returns_each_asset_with_its_own_caption_in_reading_orde
         f"{inventory.doc_id}-p1-1",
         f"{inventory.doc_id}-p2-1",
     ]
+
+
+def test_adjacent_pages_returns_the_pages_before_and_after(
+    inventory: DocumentInventory, owner: str
+):
+    base = document_iri(inventory.doc_id)
+    rows = run_query(
+        graph_with([inventory], owner),
+        ADJACENT_PAGES,
+        {"doc": base, "page": 2},
+        graphs=[base],
+    )
+
+    assert [row["node"].value for row in rows] == [f"{base}page/1", f"{base}page/3"]
+    assert [row["pageNumber"].value for row in rows] == ["1", "3"]

@@ -24,10 +24,13 @@ def usage_mapping(value):
     return value
 
 
-# A label starts a line, possibly behind markdown emphasis, a bullet or a quote marker;
-# a label quoted inside a sentence stays prose.
+# A label starts a line, possibly behind markdown emphasis, a bullet, a numbered list marker
+# or a quote marker. It may also follow sentence-ending punctuation on the same line, where a
+# reasoning model glues its final field to the preceding sentence; a label quoted inside a
+# sentence stays prose.
 _LABEL = re.compile(
-    r"^[ \t>*_#`-]*(extracted answer|answer format)[ \t*_`]*:[ \t*_`]*",
+    r"(?:^[ \t>*_#`-]*(?:\d{1,3}[.)][ \t]+)?|(?<=[.!?])[\]\"')}]?[ \t>*_#`-]*)"
+    r"(extracted answer|answer format)[ \t*_`]*:[ \t*_`]*",
     re.IGNORECASE | re.MULTILINE,
 )
 _FORMATS: dict[str, Literal["Integer", "Float", "String", "List"]] = {
@@ -70,6 +73,12 @@ class UnparseableExtraction(ValueError):
         return self.code
 
 
+def _unquoted(text: str, label: re.Match) -> bool:
+    """A label inside a straight-quoted sentence on its line is prose, not a field."""
+    line_start = text.rfind("\n", 0, label.start(1)) + 1
+    return text.count('"', line_start, label.start(1)) % 2 == 0
+
+
 def _value(block: str) -> str:
     """A field value is its first non-blank line; later lines are prose, not part of it.
 
@@ -89,7 +98,7 @@ def parse_extraction(text: str) -> Extraction:
     empty answer stay refused as genuinely ambiguous.
     """
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    labels = list(_LABEL.finditer(normalized))
+    labels = [label for label in _LABEL.finditer(normalized) if _unquoted(normalized, label)]
     if not labels:
         raise UnparseableExtraction(
             "invalid extractor output; expected official two-field format", "no_label"

@@ -6,9 +6,10 @@ same owner whose normalised names are equal, and that edge is written once, in t
 document added later, with its own evidence node. No embeddings, no fuzzy matching and no model
 take part in that decision; ownership is filtered in code here, never in a prompt.
 
-A ``coOccursWith`` pair is derived from two extracted mentions that each carry their own evidence,
-so it adds none: it cannot exist without one of its mentions, and one node per pair would multiply
-a dense document's triples past the store's cap for no new fact.
+A ``coOccursWith`` pair is derived from two entities extracted from the same unit, where each
+mention carries its own evidence and the pair adds none: it cannot exist without one of its
+mentions, and one node per pair would multiply a dense document's triples past the store's cap for
+no new fact.
 """
 
 from __future__ import annotations
@@ -199,20 +200,26 @@ def semantic_payload(
             )
 
     pairs: list[tuple[str, str]] = []
-    iri_by_name_in_order = [entity.iri for entity in entities]
-    for index, first in enumerate(iri_by_name_in_order):
-        for second in iri_by_name_in_order[index + 1 :]:
-            pairs.extend(((first, second), (second, first)))
-            if len(pairs) >= MAX_CO_OCCURRENCES:
-                break
-        if len(pairs) >= MAX_CO_OCCURRENCES:
-            break
-    total = len(entities) * (len(entities) - 1)
+    seen: set[tuple[str, str]] = set()
+    for unit in extraction.units:
+        unit_iris: list[str] = []
+        for entity in unit.entities:
+            iri = iri_by_name.get(normalise_name(entity.name))
+            if iri is not None and iri not in unit_iris:
+                unit_iris.append(iri)
+        for index, first in enumerate(unit_iris):
+            for second in unit_iris[index + 1 :]:
+                pair = (min(first, second), max(first, second))
+                if pair in seen:
+                    continue
+                seen.add(pair)
+                if len(pairs) + 2 <= MAX_CO_OCCURRENCES:
+                    pairs.extend(((first, second), (second, first)))
     return SemanticPayload(
         entities=tuple(entities),
         edges=tuple(edges),
         co_occurrences=tuple(pairs),
-        skipped_co_occurrences=max(total - len(pairs), 0),
+        skipped_co_occurrences=2 * len(seen) - len(pairs),
     )
 
 
