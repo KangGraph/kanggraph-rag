@@ -9,6 +9,7 @@ from kanggraph_rag.graph.question import (
     analyse_question,
     anchors,
     content_words,
+    deterministic_analysis,
     parse_analysis,
 )
 from kanggraph_rag.tracker import Tracker
@@ -90,6 +91,17 @@ def test_content_words_drop_stopwords_short_tokens_and_repeats():
         "uses",
         "model",
     )
+
+
+def test_deterministic_analysis_caps_long_questions_at_the_schema_limit():
+    question = " ".join(f"term{index}" for index in range(20))
+
+    analysis = deterministic_analysis(question)
+
+    assert len(analysis.entities) == 12
+    assert analysis.entities[0] == "term0"
+    assert analysis.entities[-1] == "term11"
+    assert content_words(question)[-1] == "term19"
 
 
 def test_anchors_are_read_in_the_order_the_question_names_them():

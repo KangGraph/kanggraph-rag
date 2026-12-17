@@ -8,18 +8,19 @@ from typing import Protocol
 
 from pyoxigraph import NamedNode, Quad, Store
 
-from .config import Config
+from .config import MAX_WORKER_INDEX_BYTES, Config
 from .graph.build import document_iri
+from .indexing.embedder import load_embedder
 from .pipeline import PreparedAnswer, answer_prepared, prepare_answer
 from .retrieval.base import PrecomputedRetriever
 from .retrieval.graph import GraphRetriever
+from .retrieval.vector import VectorRetriever
 from .tracker import Tracker
 from .types import RetrievedChunk
 from .worker_storage import (
     WorkerArtifactError,
     WorkerArtifactTooLarge,
     WorkerDocument,
-    WorkerObjectStore,
     evidence_chunks,
 )
 
@@ -42,6 +43,14 @@ class RetrievalStrategy(Protocol):
     def answer(self, question: str, documents: Sequence[WorkerDocument]) -> WorkerAnswer: ...
 
 
+class GraphAssetStore(Protocol):
+    def load_asset(self, owner_id: str, document_id: str, object_key: str) -> bytes: ...
+
+
+class HybridArtifactStore(GraphAssetStore, Protocol):
+    def load_vectors(self, owner_id: str, document_id: str) -> str | None: ...
+
+
 class KnowledgeGraphStrategy:
     """Configuration C for the private worker: the stored graph is the only source of evidence.
 
@@ -50,29 +59,35 @@ class KnowledgeGraphStrategy:
     graph's own ``kg:ownerId``, never from a prompt.
     """
 
-    def __init__(self, store: WorkerObjectStore, config: Config, tracker: Tracker) -> None:
+    def __init__(self, store: GraphAssetStore, config: Config, tracker: Tracker) -> None:
         self.store = store
         self.config = config
         self.tracker = tracker
 
-    def prepare(self, question: str, documents: Sequence[WorkerDocument]) -> PreparedAnswer:
-        """Load the requested graphs, retrieve and prepare the answer prompt, without generating."""
+    def _graph_retriever(
+        self, documents: Sequence[WorkerDocument], graph_store: Store | None = None
+    ) -> GraphRetriever:
         if not documents:
             raise WorkerArtifactError("Knowledge graph retrieval needs at least one document")
-        store = Store()
+        store = graph_store if graph_store is not None else Store()
         chunks = {}
         for document in documents:
-            if document.graph is None:
-                raise WorkerArtifactError("Stored document graph is missing")
-            _load_named_graph(store, document_iri(document.inventory.doc_id), document.graph)
+            if graph_store is None:
+                if document.graph is None:
+                    raise WorkerArtifactError("Stored document graph is missing")
+                _load_named_graph(store, document_iri(document.inventory.doc_id), document.graph)
             chunks[document.inventory.doc_id] = evidence_chunks(document)
-        retriever = GraphRetriever(
+        return GraphRetriever(
             store,
             chunks,
             owner_id=documents[0].owner_id,
             config=self.config,
             tracker=self.tracker,
         )
+
+    def prepare(self, question: str, documents: Sequence[WorkerDocument]) -> PreparedAnswer:
+        """Load the requested graphs, retrieve and prepare the answer prompt, without generating."""
+        retriever = self._graph_retriever(documents)
         retrieved = retriever.retrieve(question)
         return prepare_answer(
             None,
@@ -122,6 +137,67 @@ class KnowledgeGraphStrategy:
                 continue
             images.append((item.chunk.id, data, asset.content_type))
         return images
+
+
+class HybridKnowledgeGraphStrategy(KnowledgeGraphStrategy):
+    """Configuration B vector seeds followed by Configuration C's bounded graph expansion."""
+
+    def __init__(
+        self,
+        store: HybridArtifactStore,
+        config: Config,
+        tracker: Tracker,
+        *,
+        embedder=None,
+        embedder_loader=load_embedder,
+        max_vector_bytes: int = MAX_WORKER_INDEX_BYTES,
+    ) -> None:
+        super().__init__(store, config, tracker)
+        self.store: HybridArtifactStore = store
+        self.embedder = embedder
+        self.embedder_loader = embedder_loader
+        self.max_vector_bytes = max_vector_bytes
+
+    def retrieve(
+        self,
+        question: str,
+        documents: Sequence[WorkerDocument],
+        *,
+        graph_store: Store | None = None,
+        question_id: str | None = None,
+    ) -> tuple[list[RetrievedChunk], GraphRetriever]:
+        from .worker_vector import QuestionEmbedder, load_document_vectors, require_hosted_embedding
+
+        require_hosted_embedding(self.config.vector_embedding)
+        retriever = self._graph_retriever(documents, graph_store)
+        retriever.verify_scope()
+        index = load_document_vectors(
+            self.store, documents, self.config, self.tracker, self.max_vector_bytes
+        )
+        if self.embedder is None:
+            self.embedder = self.embedder_loader(self.config.vector_embedding, self.tracker)
+        vector_retriever = VectorRetriever(
+            index,
+            QuestionEmbedder(self.embedder),
+            self.tracker,
+            self.config.retrieval.top_k,
+        )
+        vector_seeds = vector_retriever.retrieve(question, question_id=question_id)
+        retrieved = retriever.retrieve(question, question_id=question_id, vector_seeds=vector_seeds)
+        return retrieved, retriever
+
+    def prepare(self, question: str, documents: Sequence[WorkerDocument]) -> PreparedAnswer:
+        """Validate both artifact sets before preparing the shared answer context."""
+        retrieved, _retriever = self.retrieve(question, documents)
+        return prepare_answer(
+            None,
+            question,
+            config=self.config,
+            tracker=self.tracker,
+            retriever=PrecomputedRetriever(retrieved),
+            max_context_chars=self.config.retrieval.context_max_chars,
+            images=self._context_images(retrieved, documents),
+        )
 
 
 def _load_named_graph(store: Store, graph_iri: str, document_graph: Store) -> None:

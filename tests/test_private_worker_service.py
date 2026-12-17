@@ -337,7 +337,6 @@ def test_default_kg_strategy_fails_closed_and_unsupported_strategies_are_refused
         assert response.json()["error"]["code"] == "artifact_invalid"
         for strategy, status, code in (
             ("vector", 503, "hosted_embedding_required"),
-            ("hybrid", 501, "strategy_unavailable"),
             ("other", 422, "unsupported_strategy"),
         ):
             rejected = client.post(

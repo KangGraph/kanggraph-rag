@@ -85,8 +85,8 @@ def content_words(question: str) -> tuple[str, ...]:
 
 
 def deterministic_analysis(question: str) -> QuestionAnalysis:
-    """The fallback and the ablation: the question's content words are its entities."""
-    return QuestionAnalysis(entities=content_words(question))
+    """The fallback and the ablation: the question's content words, capped at the schema limit."""
+    return QuestionAnalysis(entities=content_words(question)[:MAX_ITEMS])
 
 
 def analyse_question(

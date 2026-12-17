@@ -323,6 +323,20 @@ SELECT ?owner ?docId WHERE {{
 """,
 )
 
+CHUNK_NODES = Template(
+    name="chunk_nodes",
+    parameters={"doc": "iri", "chunkId": "literal"},
+    body=f"""PREFIX kg: <{kg.KG}>
+SELECT DISTINCT ?node WHERE {{
+  {_VALUES}
+  ?doc kg:contains ?page .
+  ?page kg:contains ?node .
+  ?node kg:chunkId ?chunkId .
+}}
+ORDER BY ?node
+""",
+)
+
 DOCUMENT_ASSETS = Template(
     name="document_assets",
     parameters={"doc": "iri"},
@@ -596,6 +610,7 @@ TEMPLATES = {
         MENTIONED_UNITS,
         ENTITY_NAMES,
         DOCUMENT_OWNERS,
+        CHUNK_NODES,
         DOCUMENT_ASSETS,
         CQ1_VISUAL_ELEMENTS,
         CQ2_SECTION_REFERENCES,
