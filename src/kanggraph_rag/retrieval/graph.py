@@ -206,7 +206,8 @@ class GraphRetriever:
             if vector_seeds is not None and 1 < k <= len(seeds):
                 seed_chunks = {seed.chunk_id for seed in seeds}
                 for index, node in enumerate(ranked):
-                    if node.chunk_id and node.chunk_id not in seed_chunks:
+                    chunk_id = self._chunk_for(node)
+                    if chunk_id is not None and chunk_id not in seed_chunks:
                         ranked.insert(k - 1, ranked.pop(index))
                         break
             selected, unresolved = self._context(ranked)

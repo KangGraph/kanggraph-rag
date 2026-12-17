@@ -192,6 +192,85 @@ def test_full_vector_budget_leaves_room_for_a_graph_neighbour(tmp_path):
     assert runner.trace["context_chunk_ids"] == chunks(results)
 
 
+def test_hybrid_reserves_a_resolved_neighbour_without_its_own_chunk(tmp_path):
+    inventory = structure_document()
+    evidence = canonical(inventory)
+    page1 = next(chunk for chunk in evidence if chunk.kind == "text" and chunk.page == 1)
+    page2 = next(chunk for chunk in evidence if chunk.kind == "text" and chunk.page == 2)
+    table = next(chunk for chunk in evidence if chunk.kind == "table")
+    runner = retriever(
+        tmp_path, graph_store([inventory]), {inventory.doc_id: evidence}, top_k=2, hops=1
+    )
+
+    results = runner.retrieve(
+        "Which page follows the table?",
+        vector_seeds=[
+            RetrievedChunk(chunk=page1, score=0.9, rank=1),
+            RetrievedChunk(chunk=table, score=0.8, rank=2),
+        ],
+    )
+
+    assert [item.chunk.id for item in results] == [page1.id, page2.id]
+    assert [item.rank for item in results] == [1, 2]
+    assert runner.trace["context_chunk_ids"] == [page1.id, page2.id]
+    page2_iri = f"{document_iri(inventory.doc_id)}page/2"
+    ranked = {entry["node"]: entry for entry in runner.trace["ranked"]}
+    assert ranked[page2_iri]["chunk_id"] is None
+    assert runner.trace["resolved_chunks"] == {page2_iri: page2.id}
+
+
+def test_hybrid_vector_order_and_caps_ignore_chunk_id_order(tmp_path):
+    inventory = structure_document()
+    evidence = canonical(inventory)
+    pages = [chunk for chunk in evidence if chunk.kind == "text"]
+    runner = retriever(
+        tmp_path,
+        graph_store([inventory]),
+        {inventory.doc_id: evidence},
+        top_k=2,
+        hops=0,
+        max_seeds=2,
+    )
+    seeds = [
+        RetrievedChunk(chunk=pages[2], score=0.9, rank=1),
+        RetrievedChunk(chunk=pages[0], score=0.8, rank=2),
+        RetrievedChunk(chunk=pages[1], score=0.7, rank=3),
+    ]
+
+    results = runner.retrieve("Which order wins?", vector_seeds=seeds)
+
+    assert [item.chunk.id for item in results] == [pages[2].id, pages[0].id]
+    assert [item.rank for item in results] == [1, 2]
+    assert runner.trace["seed_sources"]["vector"]["seeds"] == 2
+    assert runner.trace["seed_sources"]["vector"]["limit"] == 2
+    single = retriever(
+        tmp_path,
+        graph_store([inventory]),
+        {inventory.doc_id: evidence},
+        top_k=1,
+        hops=1,
+        max_seeds=2,
+    )
+    assert [item.chunk.id for item in single.retrieve("Which order wins?", vector_seeds=seeds)] == [
+        pages[2].id
+    ]
+
+
+def test_hybrid_refuses_vector_seeds_outside_the_requested_documents(tmp_path):
+    inventory = structure_document()
+    extra = structure_document("extra.pdf")
+    store = graph_store([inventory, extra])
+    evidence = canonical(inventory)
+    foreign = next(chunk for chunk in canonical(extra) if chunk.kind == "text")
+    runner = retriever(tmp_path, store, {inventory.doc_id: evidence}, top_k=2, hops=1)
+
+    with pytest.raises(GraphScopeError, match="outside"):
+        runner.retrieve(
+            "Which page is visible?",
+            vector_seeds=[RetrievedChunk(chunk=foreign, score=0.9, rank=1)],
+        )
+
+
 def test_named_page_and_figure_are_structural_anchors(tmp_path):
     inventory = structure_document()
     figure = f"{document_iri(inventory.doc_id)}asset/asset-0002"
