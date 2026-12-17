@@ -1,6 +1,7 @@
 """Configuration C retrieval: seeds, expansion, ranking, caps and owner isolation, with no model."""
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 
 import pytest
@@ -11,8 +12,9 @@ from graph.conftest import OWNER, heading, make_inventory, structure_document
 from kanggraph_rag.config import Config, GraphConfig, RetrievalConfig
 from kanggraph_rag.graph.build import build_turtle, document_iri
 from kanggraph_rag.graph.extract import DocumentExtraction, ExtractedEntity, UnitExtraction
-from kanggraph_rag.graph.query import load_document_graph
+from kanggraph_rag.graph.query import MENTIONED_UNITS, load_document_graph
 from kanggraph_rag.graph.semantic import semantic_payload
+from kanggraph_rag.retrieval import graph as graph_module
 from kanggraph_rag.retrieval.graph import GraphRetriever, GraphScopeError
 from kanggraph_rag.tracker import Tracker
 from kanggraph_rag.types import Chunk, DocumentInventory, InventoryPage, RetrievedChunk
@@ -330,6 +332,69 @@ def test_a_derived_co_occurring_edge_is_flagged_as_carrying_no_evidence(tmp_path
     co_occurring = f"{document_iri(inventory.doc_id)}entity/accuracy"
     assert co_occurring in expanded
     assert expanded[co_occurring]["evidence_edge"] is False
+
+
+def test_a_depicting_figure_outranks_a_plain_mention_and_both_carry_evidence(tmp_path):
+    """``mentioned_units`` labels its edges with plain words; the ranking must still read them.
+
+    The template returns "mentions" / "depicts" / "explains" while the ranking tables are keyed by
+    predicate IRI, so a lookup that skipped the translation scored every such edge as the weakest
+    relation with no evidence node, and the two edges below tied on everything but their ids.
+    """
+    inventory = structure_document()
+    semantic = semantic_payload(
+        inventory,
+        DocumentExtraction(
+            doc_id=inventory.doc_id,
+            units=(
+                mentions(inventory, 1, entity("Pipeline")),
+                UnitExtraction(
+                    unit="asset/asset-0002",
+                    page=2,
+                    kind="visual",
+                    excerpt="A pipeline diagram.",
+                    entities=(entity("Pipeline"),),
+                    model_id="test/model-returned",
+                ),
+            ),
+        ),
+    )
+    runner = retriever(
+        tmp_path,
+        graph_store([inventory], semantic=lambda _inventory: semantic),
+        {inventory.doc_id: canonical(inventory)},
+        hops=1,
+        llm=FakeLLM(text='{"entities": ["Pipeline"], "aliases": [], "question_type": "factual"}'),
+    )
+
+    # The entity comes from the analysis; the question text has no word any chunk contains, so no
+    # keyword seed can put the figure in the context by another route (a seed is always evidenced).
+    runner.retrieve("What is zorblax?")
+
+    base = document_iri(inventory.doc_id)
+    figure, page = f"{base}asset/asset-0002", f"{base}page/1"
+    assert runner.trace["seeds"]["keyword"] == []
+    assert {entry["node"]: entry["source"] for entry in runner.trace["ranked"]}[figure] == (
+        "expansion"
+    )
+    order = [entry["node"] for entry in runner.trace["ranked"]]
+    ranked = {entry["node"]: entry for entry in runner.trace["ranked"]}
+    assert ranked[figure]["evidence_edge"] is True
+    assert ranked[page]["evidence_edge"] is True
+    # depicts is a stronger relation than a plain mention, whatever the two IRIs sort like.
+    assert order.index(figure) < order.index(page)
+
+
+def test_every_relation_label_of_mentioned_units_translates_to_a_ranked_predicate():
+    labels = set(re.findall(r'BIND\("(\w+)" AS \?relation\)', MENTIONED_UNITS.body))
+
+    assert labels == {"mentions", "depicts", "explains"}
+    assert labels == set(graph_module._MENTION_PREDICATES)
+    for label in labels:
+        predicate = graph_module._MENTION_PREDICATES[label]
+        # A label that missed the ranking tables would rank as the weakest edge with no evidence.
+        assert predicate in graph_module._RELATION_RANK
+        assert predicate in graph_module._EVIDENCED_PREDICATES
 
 
 def test_the_trace_records_every_hop_and_the_final_context(tmp_path):

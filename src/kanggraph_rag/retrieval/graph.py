@@ -78,6 +78,14 @@ _RELATION_RANK = {
 }
 # Every extracted edge is written with one evidence node, except the derived ``coOccursWith`` pair.
 _EVIDENCED_PREDICATES = frozenset(kg.EXTRACTED_PREDICATES - {kg.CO_OCCURS_WITH})
+# ``mentioned_units`` names the predicate it matched with a plain label, because a UNION branch
+# binds a literal. The tables above are keyed by predicate IRI, so the label is translated before
+# ranking; an unlisted label would otherwise rank as the weakest relation with no evidence node.
+_MENTION_PREDICATES = {
+    "mentions": kg.MENTIONS,
+    "depicts": kg.DEPICTS,
+    "explains": kg.EXPLAINS,
+}
 _DECLARED = re.compile(r"^\s*(fig(?:ure)?|tab(?:le)?)\.?\s*(\d+)\b", re.IGNORECASE)
 
 
@@ -483,7 +491,7 @@ class GraphRetriever:
                 yield (
                     "mentioned_units",
                     _value(row, "node"),
-                    _value(row, "relation") or "",
+                    _MENTION_PREDICATES.get(_value(row, "relation") or "", ""),
                     _value(row, "chunkId"),
                 )
             for row in run_query(
