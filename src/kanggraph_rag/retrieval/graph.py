@@ -8,17 +8,20 @@ the ranking is the total order below, so a rerun is reproducible.
 
 Ranking key, best first:
 
-1. match quality: an exact name or alias, then a page or figure anchor the question named, then a
-   token overlap with the question, then a keyword-only hit; an expanded node inherits the quality
-   of the seed that reached it, so a weak seed cannot outrank a strong one;
+1. match quality: an exact primary entity name, then a page/figure/table/section anchor the
+   question named, then an alias or token overlap with the question, then a keyword-only hit; an
+   expanded node inherits the quality of the seed that reached it, so a weak seed cannot outrank a
+   strong one;
 2. hop distance from that seed, 0 for a seed;
-3. relation relevance: ``depicts``/``explains``/``refersTo*`` above ``mentions``/``sameAs`` above
+3. the seed's source order, so a BM25 keyword hit keeps its ``bm25`` ranking instead of sorting by
+   lexicographic chunk id;
+4. relation relevance: ``depicts``/``explains``/``refersTo*`` above ``mentions``/``sameAs`` above
    ``contains`` and the derived ``coOccursWith``;
-4. evidence availability: an edge with an evidence node above a bare structural edge. A derived
+5. evidence availability: an edge with an evidence node above a bare structural edge. A derived
    ``coOccursWith`` edge has no evidence node by design (see ``graph.semantic``), and neither does
    a ``contains`` or ``refersTo*`` edge, so this criterion reads the predicate, not a lookup that
    could fail;
-5. chunk id, then node IRI, so equal rows still order the same way every run.
+6. chunk id, then node IRI, so equal rows still order the same way every run.
 
 A retrieved node becomes the *canonical chunk* named by its ``kg:chunkId`` - the same object
 Configuration B ranks and prints - so several blocks of one page collapse onto that page's text
@@ -79,6 +82,11 @@ _RELATION_RANK = {
 # Every extracted edge is written with one evidence node, except the derived ``coOccursWith`` pair.
 _EVIDENCED_PREDICATES = frozenset(kg.EXTRACTED_PREDICATES - {kg.CO_OCCURS_WITH})
 _DECLARED = re.compile(r"^\s*(fig(?:ure)?|tab(?:le)?)\.?\s*(\d+)\b", re.IGNORECASE)
+_RELATION_IRI = {
+    "mentions": kg.MENTIONS,
+    "depicts": kg.DEPICTS,
+    "explains": kg.EXPLAINS,
+}
 
 
 class GraphScopeError(ValueError):
@@ -97,12 +105,14 @@ class _Node:
     relation: int
     bare_edge: int  # 0 for an edge with an evidence node, 1 for a bare structural or derived edge
     chunk_id: str | None = None
+    seed_order: int = 0
 
     @property
     def key(self) -> tuple[object, ...]:
         return (
             self.quality,
             self.hop,
+            self.seed_order,
             self.relation,
             self.bare_edge,
             self.chunk_id or "",
@@ -147,12 +157,15 @@ class GraphRetriever:
         self.documents = {doc_id: list(chunks) for doc_id, chunks in documents.items()}
         self._doc_iri = {doc_id: document_iri(doc_id) for doc_id in sorted(self.documents)}
         self._chunk_by_id: dict[str, Chunk] = {}
+        self._page_first_chunk: dict[tuple[str, int], str] = {}
         for doc_id, chunks in self.documents.items():
             for chunk in chunks:
                 if chunk.doc_id != doc_id or chunk.id in self._chunk_by_id:
                     raise GraphScopeError("canonical chunks do not belong to their documents")
                 self._chunk_by_id[chunk.id] = chunk
+                self._page_first_chunk.setdefault((doc_id, chunk.page), chunk.id)
         self._page_node_cache: dict[tuple[str, int], list[tuple[str, str | None]]] = {}
+        self._section_page_cache: dict[str, list[str]] = {}
         self._nodes: dict[str, _Node] = {}
         self._children: dict[str, list[str]] = {}
         self._resolved_chunks: dict[str, str] = {}
@@ -236,13 +249,21 @@ class GraphRetriever:
         seeds: dict[str, _Node] = {}
         per_source = {"name": 0, "keyword": 0, "anchor": 0}
 
-        def seed(iri: str, quality: int, source: str, chunk_id: str | None) -> None:
+        def seed(
+            iri: str,
+            quality: int,
+            source: str,
+            chunk_id: str | None,
+            seed_order: int = 0,
+        ) -> None:
             known = seeds.get(iri)
             if known is not None:
                 # A second source sees the same node: the stronger match sets its rank, not the
                 # order the sources happen to run in.
                 if quality < known.quality:
-                    seeds[iri] = replace(known, quality=quality, source=source)
+                    seeds[iri] = replace(
+                        known, quality=quality, source=source, seed_order=seed_order
+                    )
                 return
             if per_source[source] >= self.settings.max_seeds:
                 return
@@ -255,34 +276,56 @@ class GraphRetriever:
                 relation=SEED_RELATION,
                 bare_edge=0,
                 chunk_id=chunk_id,
+                seed_order=seed_order,
             )
             per_source[source] += 1
 
-        names = self._entity_names()
-        candidates = list(dict.fromkeys(normalise_name(name) for name in analysis.names()))
-        candidates = [name for name in candidates if name]
-        exact = [name for name in candidates if name in names]
+        names, aliases = self._entity_names()
+        known_names = set(names) | set(aliases)
+        candidates: list[str] = []
+        for raw in analysis.names():
+            # Keep exact compound names (e.g. AT&T) before trying individual terms.
+            for part in [raw, *re.split(r"[/&,;]", raw)]:
+                normalised = normalise_name(part)
+                if normalised and normalised not in candidates:
+                    candidates.append(normalised)
+        exact = [name for name in candidates if name in known_names]
+        normalised_question = normalise_name(question)
         overlap = [
             name
-            for name in names
+            for name in known_names
             if name not in exact
             and len(name) > 2
-            and f" {name} " in f" {normalise_name(question)} "
+            and re.search(rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])", normalised_question)
         ]
-        for name in exact:
-            for iri in names[name]:
+        for name in candidates:
+            for iri in names.get(name, ()):
                 seed(iri, EXACT_NAME, "name", None)
+            for iri in aliases.get(name, ()):
+                seed(iri, NAME_OVERLAP, "name", None)
         for name in sorted(overlap):
-            for iri in names[name]:
+            for iri in names.get(name, ()):
+                seed(iri, NAME_OVERLAP, "name", None)
+            for iri in aliases.get(name, ()):
                 seed(iri, NAME_OVERLAP, "name", None)
 
         terms = content_words(question)
         hits = self._keyword_hits(terms)
-        for chunk_id in hits:
-            chunk = self._chunk_by_id[chunk_id]
+        seen_chunks: set[str] = set()
+        for hit_order, chunk_id in enumerate(hits):
+            if per_source["keyword"] >= self.settings.max_seeds:
+                break
+            if chunk_id in seen_chunks:
+                continue
+            chunk = self._chunk_by_id.get(chunk_id)
+            if chunk is None:
+                continue
+            # Multiple blocks on a page can refer to the same canonical text chunk.
             for iri, node_chunk in self._page_nodes(chunk.doc_id, chunk.page):
                 if node_chunk == chunk_id:
-                    seed(iri, KEYWORD_ONLY, "keyword", chunk_id)
+                    seen_chunks.add(chunk_id)
+                    seed(iri, KEYWORD_ONLY, "keyword", chunk_id, seed_order=hit_order)
+                    break
 
         anchored = anchors(question)
         for kind, number in anchored:
@@ -308,23 +351,30 @@ class GraphRetriever:
                             _value(row, "chunkId"),
                         )
 
+        matched_sections, section_pages = self._matching_sections(
+            hits[: self.settings.max_seeds], terms
+        )
+        for page_node in section_pages:
+            seed(page_node, STRUCTURAL_ANCHOR, "anchor", None, seed_order=1)
+
+        selected = sorted(seeds.values(), key=lambda node: node.key)[: self.settings.max_nodes]
         counted = {
-            source: sum(1 for node in seeds.values() if node.source == source)
-            for source in per_source
+            source: sum(1 for node in selected if node.source == source) for source in per_source
         }
         report = {
             "name": {
                 "candidates": candidates,
-                "entity_names": len(names),
+                "entity_names": len(known_names),
                 "seeds": counted["name"],
             },
             "keyword": {"terms": list(terms), "matches": len(hits), "seeds": counted["keyword"]},
             "anchor": {
                 "anchors": [f"{kind} {number}" for kind, number in anchored],
                 "seeds": counted["anchor"],
+                "sections": matched_sections,
             },
         }
-        return sorted(seeds.values(), key=lambda node: node.key), report
+        return selected, report
 
     def _empty_reason(self, report: Mapping[str, Any]) -> str:
         name, keyword, anchor = report["name"], report["keyword"], report["anchor"]
@@ -345,9 +395,83 @@ class GraphRetriever:
             )
         )
 
-    def _entity_names(self) -> dict[str, list[str]]:
-        """Normalised name and alias to entity IRIs, for the owner and the visible documents."""
-        found: dict[str, set[str]] = {}
+    def _matching_sections(
+        self,
+        hits: Sequence[str],
+        terms: Sequence[str],
+    ) -> tuple[list[str], list[str]]:
+        """The sections whose heading the question names, with the pages they cover.
+
+        The section hierarchy is the graph's layout structure: a heading hit on one page
+        reaches its sibling pages through ``contains`` without spending a larger budget.
+        """
+        terms_set = set(terms)
+        if not terms_set:
+            return [], []
+        visited_pages: set[tuple[str, int]] = set()
+        found: dict[str, tuple[str, str, set[str]]] = {}
+        for chunk_id in hits:
+            chunk = self._chunk_by_id.get(chunk_id)
+            if chunk is None:
+                continue
+            page_key = (chunk.doc_id, chunk.page)
+            if page_key in visited_pages:
+                continue
+            visited_pages.add(page_key)
+            doc_iri = self._doc_iri[chunk.doc_id]
+            page_iri = f"{doc_iri}page/{chunk.page}"
+            rows = run_query(
+                self.store,
+                SECTION_TRAIL,
+                {"asset": page_iri},
+                graphs=[doc_iri],
+                max_rows=self.settings.max_nodes,
+            )
+            for row in rows:
+                section_iri = _value(row, "section")
+                title = _value(row, "title")
+                if section_iri is None or title is None or section_iri in found:
+                    continue
+                title_words = set(content_words(title))
+                if not title_words or not title_words <= terms_set:
+                    continue
+                if not section_iri.startswith(f"{doc_iri}section/"):
+                    raise GraphScopeError("section outside the requested document")
+                found[section_iri] = (doc_iri, title, title_words)
+                if len(found) >= self.settings.max_seeds:
+                    break
+            if len(found) >= self.settings.max_seeds:
+                break
+        # Prefer the most specific matching heading within each document.
+        matched: list[str] = []
+        pages: list[str] = []
+        for section_iri, (doc_iri, title, words) in found.items():
+            if any(doc == doc_iri and words < other for doc, _, other in found.values()):
+                continue
+            matched.append(title)
+            for page_node in self._section_pages(section_iri, doc_iri):
+                if not page_node.startswith(f"{doc_iri}page/"):
+                    raise GraphScopeError("section page outside the requested document")
+                if page_node not in pages:
+                    pages.append(page_node)
+                    if len(pages) >= self.settings.max_seeds:
+                        return matched, pages
+        return matched, pages
+
+    def _section_pages(self, section_iri: str, doc_iri: str) -> list[str]:
+        """Page nodes below one section, using the bounded SECTION_ITEMS template."""
+        if section_iri not in self._section_page_cache:
+            rows = run_query(self.store, SECTION_ITEMS, {"section": section_iri}, graphs=[doc_iri])
+            pages = [_value(row, "node") or "" for row in rows if _value(row, "type") == kg.PAGE]
+            self._section_page_cache[section_iri] = pages
+        return self._section_page_cache[section_iri]
+
+    def _entity_names(
+        self,
+    ) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+        """Normalised primary names and aliases to entity IRIs, for this owner and documents."""
+        primary: dict[str, set[str]] = {}
+        aliases: dict[str, set[str]] = {}
         rows = run_query(
             self.store,
             ENTITY_NAMES,
@@ -359,11 +483,14 @@ class GraphRetriever:
             if iri is None or normalized is None:
                 continue
             self._document_of(iri)
+            primary.setdefault(normalized, set()).add(iri)
             alias = _value(row, "alias")
-            found.setdefault(normalized, set()).add(iri)
             if alias and normalise_name(alias):
-                found.setdefault(normalise_name(alias), set()).add(iri)
-        return {name: sorted(iris) for name, iris in sorted(found.items())}
+                aliases.setdefault(normalise_name(alias), set()).add(iri)
+        return (
+            {name: sorted(iris) for name, iris in sorted(primary.items())},
+            {name: sorted(iris) for name, iris in sorted(aliases.items())},
+        )
 
     def _page_nodes(self, doc_id: str, page: int) -> list[tuple[str, str | None]]:
         """Every node contained by one page, in reading order, with its chunk id when it has one."""
@@ -432,23 +559,22 @@ class GraphRetriever:
         for hop in range(1, self.settings.hops + 1):
             if not frontier:
                 break
-            reached: list[_Node] = []
+            pending: list[tuple[str, str]] = []
+            candidates: dict[str, tuple[_Node, _Node, str]] = {}
+            promotions: dict[str, _Node] = {}
             for parent in frontier:
-                by_template: dict[str, list[str]] = {}
-                children = self._children.setdefault(parent.iri, [])
+                self._children.setdefault(parent.iri, [])
                 for template, iri, relation, chunk_id in self._neighbours(parent):
                     if not iri:
                         continue
+                    pending.append((parent.iri, iri))
                     # The edge is recorded even when the target is already a node: resolving a
                     # node without a chunk follows the edges, not whichever seed arrived first.
                     # A target the node cap refuses gets no edge, so every recorded child has a
                     # node of its own to resolve instead of a missing one.
-                    if iri in nodes:
-                        if iri not in children:
-                            children.append(iri)
-                        continue
-                    if len(nodes) >= self.settings.max_nodes:
-                        continue
+                    existing = nodes.get(iri)
+                    if existing and not chunk_id:
+                        chunk_id = existing.chunk_id
                     node = _Node(
                         iri=iri,
                         doc_id=self._document_of(iri),
@@ -458,16 +584,47 @@ class GraphRetriever:
                         relation=_RELATION_RANK.get(relation, _WEAK_RELATION),
                         bare_edge=0 if relation in _EVIDENCED_PREDICATES else 1,
                         chunk_id=chunk_id,
+                        seed_order=parent.seed_order,
                     )
-                    nodes[iri] = node
-                    reached.append(node)
+                    if existing is not None:
+                        # A stronger seed reaching a node already seeded weakly (a keyword asset
+                        # named by an exact entity) promotes it; its rank must reflect the best
+                        # evidence, not whichever source happened to run first.
+                        if node.key < existing.key:
+                            previous = promotions.get(iri)
+                            if previous is None or node.key < previous.key:
+                                promotions[iri] = node
+                        continue
+                    known = candidates.get(iri)
+                    if known is None or node.key < known[0].key:
+                        candidates[iri] = (node, parent, template)
+            for iri, node in promotions.items():
+                nodes[iri] = node
+            added: list[tuple[_Node, _Node, str]] = []
+            for node, parent, template in sorted(candidates.values(), key=lambda item: item[0].key):
+                if len(nodes) >= self.settings.max_nodes:
+                    break
+                nodes[node.iri] = node
+                added.append((node, parent, template))
+            for parent_iri, iri in pending:
+                if iri not in nodes:
+                    continue
+                children = self._children[parent_iri]
+                if iri not in children:
                     children.append(iri)
-                    by_template.setdefault(template, []).append(iri)
-                for template, added in by_template.items():
-                    expansions.append(
-                        {"hop": hop, "from": parent.iri, "template": template, "nodes": added}
-                    )
-            frontier = sorted(reached, key=lambda node: node.key)
+            groups: dict[tuple[str, str], list[str]] = {}
+            for node, parent, template in added:
+                groups.setdefault((parent.iri, template), []).append(node.iri)
+            for (parent_iri, template), added_iris in groups.items():
+                expansions.append(
+                    {
+                        "hop": hop,
+                        "from": parent_iri,
+                        "template": template,
+                        "nodes": added_iris,
+                    }
+                )
+            frontier = [node for node, _, _ in added]
         self._expansions = expansions
         return nodes
 
@@ -480,10 +637,11 @@ class GraphRetriever:
             for row in run_query(
                 self.store, MENTIONED_UNITS, {"entity": node.iri}, graphs=[doc_iri], max_rows=limit
             ):
+                relation = _value(row, "relation") or ""
                 yield (
                     "mentioned_units",
                     _value(row, "node"),
-                    _value(row, "relation") or "",
+                    _RELATION_IRI.get(relation, relation),
                     _value(row, "chunkId"),
                 )
             for row in run_query(
@@ -544,6 +702,14 @@ class GraphRetriever:
         """A node's own chunk, or the first chunk reached by walking its edges in graph order."""
         if node.chunk_id is not None:
             return node.chunk_id
+        doc_iri = self._doc_iri[node.doc_id]
+        suffix = node.iri[len(doc_iri) :]
+        if suffix.startswith("page/"):
+            page_text = suffix[len("page/") :]
+            if page_text.isdecimal() and len(page_text) <= 10:
+                chunk_id = self._page_first_chunk.get((node.doc_id, int(page_text)))
+                if chunk_id is not None:
+                    return chunk_id
         visited = set() if visited is None else visited
         visited.add(node.iri)
         for iri in self._children.get(node.iri, ()):
