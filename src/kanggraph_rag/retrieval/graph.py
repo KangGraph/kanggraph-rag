@@ -8,20 +8,21 @@ the ranking is the total order below, so a rerun is reproducible.
 
 Ranking key, best first:
 
-1. match quality: an exact primary entity name, then a page/figure/table/section anchor the
-   question named, then an alias or token overlap with the question, then a keyword-only hit; an
-   expanded node inherits the quality of the seed that reached it, so a weak seed cannot outrank a
-   strong one;
+1. match quality: an exact primary entity name or exact section heading the question quotes, then
+   a page/figure/table/section anchor the question named, then an alias or token overlap with the
+   question, then a keyword-only hit; an expanded node inherits the quality of the seed that
+   reached it, so a weak seed cannot outrank a strong one;
 2. hop distance from that seed, 0 for a seed;
-3. the seed's source order, so a BM25 keyword hit keeps its ``bm25`` ranking instead of sorting by
+3. overlap specificity: a longer matched name above a shorter one, so "Europe IPO" beats "Europe";
+4. the seed's source order, so a BM25 keyword hit keeps its ``bm25`` ranking instead of sorting by
    lexicographic chunk id;
-4. relation relevance: ``depicts``/``explains``/``refersTo*`` above ``mentions``/``sameAs`` above
+5. relation relevance: ``depicts``/``explains``/``refersTo*`` above ``mentions``/``sameAs`` above
    ``contains`` and the derived ``coOccursWith``;
-5. evidence availability: an edge with an evidence node above a bare structural edge. A derived
+6. evidence availability: an edge with an evidence node above a bare structural edge. A derived
    ``coOccursWith`` edge has no evidence node by design (see ``graph.semantic``), and neither does
    a ``contains`` or ``refersTo*`` edge, so this criterion reads the predicate, not a lookup that
    could fail;
-6. chunk id, then node IRI, so equal rows still order the same way every run.
+7. chunk id, then node IRI, so equal rows still order the same way every run.
 
 A retrieved node becomes the *canonical chunk* named by its ``kg:chunkId`` - the same object
 Configuration B ranks and prints - so several blocks of one page collapse onto that page's text
@@ -45,6 +46,7 @@ from ..graph import ontology as kg
 from ..graph.build import document_iri
 from ..graph.extract import normalise_name
 from ..graph.query import (
+    ADJACENT_PAGES,
     ASSETS_ON_PAGE,
     CO_OCCURRING,
     DOCUMENT_ASSETS,
@@ -82,6 +84,7 @@ _RELATION_RANK = {
 # Every extracted edge is written with one evidence node, except the derived ``coOccursWith`` pair.
 _EVIDENCED_PREDICATES = frozenset(kg.EXTRACTED_PREDICATES - {kg.CO_OCCURS_WITH})
 _DECLARED = re.compile(r"^\s*(fig(?:ure)?|tab(?:le)?)\.?\s*(\d+)\b", re.IGNORECASE)
+_NUMBER = re.compile(r"[0-9]+")
 _RELATION_IRI = {
     "mentions": kg.MENTIONS,
     "depicts": kg.DEPICTS,
@@ -260,9 +263,12 @@ class GraphRetriever:
             if known is not None:
                 # A second source sees the same node: the stronger match sets its rank, not the
                 # order the sources happen to run in.
-                if quality < known.quality:
+                if (quality, seed_order) < (known.quality, known.seed_order):
                     seeds[iri] = replace(
-                        known, quality=quality, source=source, seed_order=seed_order
+                        known,
+                        quality=quality,
+                        source=source,
+                        seed_order=seed_order,
                     )
                 return
             if per_source[source] >= self.settings.max_seeds:
@@ -302,12 +308,13 @@ class GraphRetriever:
             for iri in names.get(name, ()):
                 seed(iri, EXACT_NAME, "name", None)
             for iri in aliases.get(name, ()):
-                seed(iri, NAME_OVERLAP, "name", None)
+                seed(iri, NAME_OVERLAP, "name", None, seed_order=-len(name.split()))
         for name in sorted(overlap):
+            specificity = -len(name.split())
             for iri in names.get(name, ()):
-                seed(iri, NAME_OVERLAP, "name", None)
+                seed(iri, NAME_OVERLAP, "name", None, seed_order=specificity)
             for iri in aliases.get(name, ()):
-                seed(iri, NAME_OVERLAP, "name", None)
+                seed(iri, NAME_OVERLAP, "name", None, seed_order=specificity)
 
         terms = content_words(question)
         hits = self._keyword_hits(terms)
@@ -352,10 +359,16 @@ class GraphRetriever:
                         )
 
         matched_sections, section_pages = self._matching_sections(
-            hits[: self.settings.max_seeds], terms
+            hits[: self.settings.max_seeds], terms, question
         )
-        for page_node in section_pages:
-            seed(page_node, STRUCTURAL_ANCHOR, "anchor", None, seed_order=1)
+        for page_node, exact in section_pages:
+            seed(
+                page_node,
+                EXACT_NAME if exact else STRUCTURAL_ANCHOR,
+                "anchor",
+                None,
+                seed_order=-1 if exact else 1,
+            )
 
         selected = sorted(seeds.values(), key=lambda node: node.key)[: self.settings.max_nodes]
         counted = {
@@ -399,17 +412,22 @@ class GraphRetriever:
         self,
         hits: Sequence[str],
         terms: Sequence[str],
-    ) -> tuple[list[str], list[str]]:
+        question: str,
+    ) -> tuple[list[str], list[tuple[str, bool]]]:
         """The sections whose heading the question names, with the pages they cover.
 
         The section hierarchy is the graph's layout structure: a heading hit on one page
         reaches its sibling pages through ``contains`` without spending a larger budget.
+        Numbers in a heading are matched as tokens, so "MODULE 1" does not match "MODULE 2",
+        and a heading whose full text the question quotes is an exact match like a primary name.
         """
         terms_set = set(terms)
         if not terms_set:
             return [], []
+        normalised_question = normalise_name(question)
+        question_numbers = set(_NUMBER.findall(normalised_question))
         visited_pages: set[tuple[str, int]] = set()
-        found: dict[str, tuple[str, str, set[str]]] = {}
+        found: dict[str, tuple[str, str, set[str], set[str]]] = {}
         for chunk_id in hits:
             chunk = self._chunk_by_id.get(chunk_id)
             if chunk is None:
@@ -433,30 +451,47 @@ class GraphRetriever:
                 if section_iri is None or title is None or section_iri in found:
                     continue
                 title_words = set(content_words(title))
+                title_numbers = set(_NUMBER.findall(normalise_name(title)))
                 if not title_words or not title_words <= terms_set:
+                    continue
+                if not title_numbers <= question_numbers:
                     continue
                 if not section_iri.startswith(f"{doc_iri}section/"):
                     raise GraphScopeError("section outside the requested document")
-                found[section_iri] = (doc_iri, title, title_words)
+                found[section_iri] = (doc_iri, title, title_words, title_numbers)
                 if len(found) >= self.settings.max_seeds:
                     break
             if len(found) >= self.settings.max_seeds:
                 break
         # Prefer the most specific matching heading within each document.
         matched: list[str] = []
-        pages: list[str] = []
-        for section_iri, (doc_iri, title, words) in found.items():
-            if any(doc == doc_iri and words < other for doc, _, other in found.values()):
+        pages: dict[str, bool] = {}
+        for section_iri, (doc_iri, title, words, numbers) in found.items():
+            covered = any(
+                doc == doc_iri
+                and words <= other_words
+                and numbers <= other_numbers
+                and (words < other_words or numbers < other_numbers)
+                for doc, _, other_words, other_numbers in found.values()
+            )
+            if covered:
                 continue
             matched.append(title)
+            normalised_title = normalise_name(title)
+            exact = bool(
+                normalised_title
+                and re.search(
+                    rf"(?<![a-z0-9]){re.escape(normalised_title)}(?![a-z0-9])",
+                    normalised_question,
+                )
+            )
             for page_node in self._section_pages(section_iri, doc_iri):
                 if not page_node.startswith(f"{doc_iri}page/"):
                     raise GraphScopeError("section page outside the requested document")
-                if page_node not in pages:
-                    pages.append(page_node)
-                    if len(pages) >= self.settings.max_seeds:
-                        return matched, pages
-        return matched, pages
+                pages[page_node] = exact or pages.get(page_node, False)
+                if len(pages) >= self.settings.max_seeds:
+                    return matched, list(pages.items())
+        return matched, list(pages.items())
 
     def _section_pages(self, section_iri: str, doc_iri: str) -> list[str]:
         """Page nodes below one section, using the bounded SECTION_ITEMS template."""
@@ -624,7 +659,10 @@ class GraphRetriever:
                         "nodes": added_iris,
                     }
                 )
-            frontier = [node for node, _, _ in added]
+            frontier = sorted(
+                [node for node, _, _ in added] + [nodes[iri] for iri in promotions],
+                key=lambda node: node.key,
+            )
         self._expansions = expansions
         return nodes
 
@@ -664,6 +702,12 @@ class GraphRetriever:
                 self.store, SECTION_TRAIL, {"asset": node.iri}, graphs=[doc_iri], max_rows=limit
             ):
                 yield "section_trail", _value(row, "section"), kg.CONTAINS, None
+            # Adjacent pages are weak layout context, worth one remaining hop only from a strong
+            # match; a keyword-only asset would instead crowd the node cap with neighbours.
+            if node.quality <= STRUCTURAL_ANCHOR and node.chunk_id is not None:
+                chunk = self._chunk_by_id.get(node.chunk_id)
+                if chunk is not None:
+                    yield from self._adjacent_pages(doc_iri, chunk.page)
         elif kind == "section":
             for row in run_query(
                 self.store, SECTION_ITEMS, {"section": node.iri}, graphs=[doc_iri], max_rows=limit
@@ -676,6 +720,26 @@ class GraphRetriever:
             if page.isdigit():
                 for child, chunk_id in self._page_nodes(node.doc_id, int(page)):
                     yield "assets_on_page", child, kg.CONTAINS, chunk_id
+                # Same weak layout context as an asset, only when the page match is strong.
+                if node.quality <= STRUCTURAL_ANCHOR:
+                    yield from self._adjacent_pages(doc_iri, int(page))
+
+    def _adjacent_pages(
+        self, doc_iri: str, page: int
+    ) -> Iterator[tuple[str, str | None, str, str | None]]:
+        """The pages immediately before and after one page, as weak structural context."""
+        rows = run_query(
+            self.store,
+            ADJACENT_PAGES,
+            {"doc": doc_iri, "page": page},
+            graphs=[doc_iri],
+            max_rows=2,
+        )
+        for row in rows:
+            target = _value(row, "node")
+            if target is None or not target.startswith(f"{doc_iri}page/"):
+                raise GraphScopeError("adjacent page outside the requested document")
+            yield "adjacent_pages", target, kg.CONTAINS, None
 
     def _context(self, ranked: Sequence[_Node]) -> tuple[list[str], list[str]]:
         """Ranked chunks, deduplicated, capped by node count, plus the unresolved nodes."""

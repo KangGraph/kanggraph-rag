@@ -298,3 +298,210 @@ def test_a_depicted_asset_expansion_is_an_evidence_edge(tmp_path):
     ranked = {entry["node"]: entry for entry in runner.trace["ranked"]}
     assert ranked[asset]["evidence_edge"] is True
     assert f"{inventory.doc_id}-p2-1" in [item.chunk.id for item in retrieved]
+
+
+def test_numbered_section_headings_require_the_question_number(tmp_path):
+    inventory = make_inventory(
+        "modules.pdf",
+        pages=[
+            InventoryPage(
+                page_number=1,
+                markdown="MODULE 1 Basic maps",
+                blocks=[heading("MODULE 1", 40.0), block("text", "MODULE 1 Basic maps", 100.0)],
+            ),
+            InventoryPage(
+                page_number=2,
+                markdown="MODULE 2 Advanced maps",
+                blocks=[
+                    heading("MODULE 2", 40.0),
+                    block("text", "MODULE 2 Advanced maps", 100.0),
+                ],
+            ),
+        ],
+        sections=[
+            InventorySection(title="MODULE 1", level=1, page_number=1, bbox=box(40.0, 60.0)),
+            InventorySection(title="MODULE 2", level=1, page_number=2, bbox=box(40.0, 60.0)),
+        ],
+    )
+    runner = retriever(
+        tmp_path,
+        graph_store([inventory]),
+        {inventory.doc_id: canonical(inventory)},
+        llm=FakeLLM(text='{"entities": ["module 1"], "aliases": [], "question_type": "factual"}'),
+    )
+
+    retrieved = runner.retrieve("What is the title of module 1?")
+
+    assert runner.trace["seed_sources"]["anchor"]["sections"] == ["MODULE 1"]
+    assert runner.trace["seeds"]["anchor"] == [f"{document_iri(inventory.doc_id)}page/1"]
+    assert retrieved[0].chunk.page == 1
+
+
+def test_an_exact_section_heading_outranks_an_entity_mention(tmp_path):
+    title = "Use a Knuckle to Take a Scrolling Screenshot"
+    inventory = make_inventory(
+        "guide.pdf",
+        pages=[
+            InventoryPage(
+                page_number=1,
+                markdown="Scrolling screenshot settings",
+                blocks=[block("text", "Scrolling screenshot settings", 100.0)],
+            ),
+            InventoryPage(
+                page_number=2,
+                markdown=title,
+                blocks=[heading(title, 40.0), block("text", title, 100.0)],
+            ),
+        ],
+        sections=[InventorySection(title=title, level=1, page_number=2, bbox=box(40.0, 60.0))],
+    )
+
+    def semantic(doc):
+        return semantic_payload(
+            doc,
+            DocumentExtraction(
+                doc_id=doc.doc_id,
+                units=(unit(1, "text", entity("Scrolling screenshot")),),
+            ),
+        )
+
+    runner = retriever(
+        tmp_path,
+        graph_store([inventory], semantic=semantic),
+        {inventory.doc_id: canonical(inventory)},
+        llm=FakeLLM(
+            text='{"entities": ["Scrolling Screenshot"], "aliases": [], "question_type": "factual"}'
+        ),
+    )
+
+    retrieved = runner.retrieve("How do I use a Knuckle to Take a Scrolling Screenshot?")
+
+    assert runner.trace["seed_sources"]["anchor"]["sections"] == [title]
+    assert retrieved[0].chunk.page == 2
+
+
+def test_an_exact_section_heading_reaches_the_adjacent_pages(tmp_path):
+    inventory = make_inventory(
+        "section.pdf",
+        pages=[
+            InventoryPage(
+                page_number=1,
+                markdown="Overview of maps",
+                blocks=[block("text", "Overview of maps", 100.0)],
+            ),
+            InventoryPage(
+                page_number=2,
+                markdown="MODULE 1 Basic maps",
+                blocks=[heading("MODULE 1", 40.0), block("text", "MODULE 1 Basic maps", 100.0)],
+            ),
+            InventoryPage(
+                page_number=3,
+                markdown="Next module preview",
+                blocks=[block("text", "Next module preview", 100.0)],
+            ),
+        ],
+        sections=[InventorySection(title="MODULE 1", level=1, page_number=2, bbox=box(40.0, 60.0))],
+    )
+    runner = retriever(
+        tmp_path,
+        graph_store([inventory]),
+        {inventory.doc_id: canonical(inventory)},
+        llm=FakeLLM(text='{"entities": ["module 1"], "aliases": [], "question_type": "factual"}'),
+    )
+
+    retrieved = runner.retrieve("What is the title of module 1?")
+
+    assert retrieved[0].chunk.page == 2
+    assert {item.chunk.page for item in retrieved[1:]} >= {1, 3}
+
+
+def test_a_promoted_asset_expands_to_its_adjacent_pages(tmp_path):
+    inventory = make_inventory(
+        "video.pdf",
+        pages=[
+            InventoryPage(page_number=1),
+            InventoryPage(page_number=2),
+            InventoryPage(page_number=3),
+        ],
+        assets=[
+            DocumentAsset(
+                asset_id="asset-0001", type="figure", page_number=1, caption="A car in water"
+            ),
+            DocumentAsset(
+                asset_id="asset-0002",
+                type="figure",
+                page_number=2,
+                caption="YouTube screenshot of the video",
+            ),
+            DocumentAsset(
+                asset_id="asset-0003",
+                type="figure",
+                page_number=3,
+                caption="Unrelated book cover",
+            ),
+        ],
+    )
+
+    def semantic(doc):
+        return semantic_payload(
+            doc,
+            DocumentExtraction(
+                doc_id=doc.doc_id,
+                units=(unit(2, "visual", entity("YouTube"), asset="asset-0002"),),
+            ),
+        )
+
+    runner = retriever(
+        tmp_path,
+        graph_store([inventory], semantic=semantic),
+        {inventory.doc_id: canonical(inventory)},
+        llm=FakeLLM(text='{"entities": ["YouTube"], "aliases": [], "question_type": "factual"}'),
+    )
+
+    retrieved = runner.retrieve("Which YouTube shows the data?")
+
+    assert retrieved[0].chunk.page == 2
+    assert {item.chunk.page for item in retrieved[1:]} >= {1, 3}
+
+
+def test_a_longer_overlap_match_outranks_a_shorter_one(tmp_path):
+    inventory = make_inventory(
+        "index.pdf",
+        pages=[
+            InventoryPage(
+                page_number=1,
+                markdown="Europe page",
+                blocks=[block("text", "Europe page", 100.0)],
+            ),
+            InventoryPage(
+                page_number=2,
+                markdown="Europe IPO index page",
+                blocks=[block("text", "Europe IPO index page", 100.0)],
+            ),
+        ],
+    )
+
+    def semantic(doc):
+        return semantic_payload(
+            doc,
+            DocumentExtraction(
+                doc_id=doc.doc_id,
+                units=(
+                    unit(1, "text", entity("Europe")),
+                    unit(2, "text", entity("Europe IPO - Index Value", aliases=["Europe IPO"])),
+                ),
+            ),
+        )
+
+    runner = retriever(
+        tmp_path,
+        graph_store([inventory], semantic=semantic),
+        {inventory.doc_id: canonical(inventory)},
+        llm=FakeLLM(
+            text='{"entities": ["Europe IPO index"], "aliases": [], "question_type": "chart"}'
+        ),
+    )
+
+    retrieved = runner.retrieve("Which was greater, Europe IPO index value or US IPO?")
+
+    assert retrieved[0].chunk.page == 2
