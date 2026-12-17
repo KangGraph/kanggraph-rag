@@ -210,6 +210,8 @@ def test_llm_transport_uses_only_question_response_and_preserves_usage(
             payload["messages"][1]["content"]
             == "\n\nQuestion:Which value?\nAnalysis:The value is 8.\n"
         )
+        assert [m["role"] for m in payload["messages"]] == ["user", "assistant", "user"]
+        assert "exactly two lines" in payload["messages"][-1]["content"]
         assert "reference_answer" not in request.content.decode()
         return httpx.Response(
             200,
@@ -357,8 +359,14 @@ def test_b_and_c_profiles_share_the_extractor_and_parse_a_glued_answer(monkeypat
             "mmlongbench-doc-config-b-full.yaml",
             "mmlongbench-doc-config-c.yaml",
             "mmlongbench-doc-config-c-full.yaml",
+            "mmlongbench-doc-hybrid.yaml",
+            "mmlongbench-doc-hybrid-full.yaml",
         )
     ]
+    for config in configs[1::2]:
+        assert config.run.max_questions == 200
+        assert config.run.max_attempts_per_stage == 1
+        assert config.manifest_dir == configs[0].manifest_dir
     extractors = [config.extractor for config in configs]
     assert all(extractor is not None for extractor in extractors)
     assert all(extractor == extractors[0] for extractor in extractors)

@@ -202,6 +202,11 @@ def _unparseable_message(finish_reason, reasoning_tokens, content_chars, refusal
 # holds no answer field, so no parser can recover one; it lands randomly per call rather than per
 # question, which is why every gate run lost a different handful of questions.
 _SAFETY_MARKER = "<ds_safety>"
+_FINAL_TURN = (
+    "Extract only from the last Question and Analysis. Return exactly two lines: "
+    "one 'Extracted answer:' line followed by one 'Answer format:' line. "
+    "Do not repeat examples, include reasoning, or give alternatives."
+)
 
 
 def _safety_message(finish_reason, content_chars) -> str:
@@ -297,6 +302,7 @@ class OpenAICompatibleExtractor:
             "endpoint_sha256": digest(self.base_url),
             "request_parameters": dict(self.parameters),
             "prompt_sha256": digest(self.prompt),
+            "final_turn_sha256": digest(_FINAL_TURN),
             "reported_cost_policy": self.reported_cost_policy,
         }
 
@@ -306,6 +312,7 @@ class OpenAICompatibleExtractor:
             "messages": [
                 {"role": "user", "content": self.prompt},
                 {"role": "assistant", "content": f"\n\nQuestion:{question}\nAnalysis:{response}\n"},
+                {"role": "user", "content": _FINAL_TURN},
             ],
             **self.parameters,
         }

@@ -99,6 +99,16 @@ and API keys are excluded from extractor metadata. Rotating the API key does not
 - **Breakdowns** cover evidence type, page scope, and answerability. Counts and recall denominators accompany metrics; evidence groups overlap, so their counts/costs are not additive. Standard page scope uses unique valid pages and does not pretend to reproduce the upstream raw-list scope breakdown.
 
 The official extraction prompt is pinned in `../src/kanggraph_rag/eval/resources/extraction_prompt.md`.
+For the final comparison, the adapter adds one fixed user turn after the question/analysis pair
+requesting exactly one answer and format. `final_turn_sha256` fingerprints this change. Do not pool
+scores from earlier two-message gates with these results. No reference answers reach the extractor.
+Conflicting outputs still fail and score zero; report them separately from wrong predictions.
+
+Run `mmlongbench-doc-config-b-full.yaml`, `mmlongbench-doc-config-c-full.yaml`, then
+`mmlongbench-doc-hybrid-full.yaml` sequentially on one revision. Use the same 200-question manifest,
+one evaluator attempt per stage and no selective re-extraction. Record provider transport attempts
+separately. Break out the first 20 development questions from the remaining 180. Report shared
+preparation, vector indexing and graph indexing separately; cached work is not a zero-cost build.
 `OpenAICompatibleExtractor` has mock transport coverage and a separate manual calibration script.
 Malformed usage records a failed extraction while retaining any valid reported charge. Usage logs
 separate `model_requested` from the actual response `model`; `metrics.json` summarizes both.
