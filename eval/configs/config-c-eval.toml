@@ -53,11 +53,12 @@ ocr = false
 # Captions are identical to B's, deliberately: C reads the crops and captions B prepared, so any
 # difference would fork the prepared scope and caption the corpus twice. See config-b-eval.toml for
 # the measurements behind the lowest reasoning depth, the 8192 budget, the 180 s timeout and the
-# four attempts behind concurrency 4.
+# four attempts with longer caption backoff and two workers.
 [asset_caption]
 extra_body = { reasoning_effort = "low" }
 max_output_tokens = 8192
-concurrency = 4
+concurrency = 2
+backoff_multiplier = 4
 temperature = 0.0
 timeout_s = 180.0
 

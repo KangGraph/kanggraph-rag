@@ -48,7 +48,7 @@ def backoff(attempt: int) -> float:
     return low + (high - low) * jitter()
 
 
-def run[T](attempt_once: Callable[[int], T]) -> T:
+def run[T](attempt_once: Callable[[int], T], *, backoff_multiplier: int = 1) -> T:
     """Run ``attempt_once(attempt)`` until it succeeds, a failure is fatal, or the ceiling.
 
     ``attempt`` counts from 1, so each attempt can be its own tracked call with its own usage. A
@@ -62,5 +62,5 @@ def run[T](attempt_once: Callable[[int], T]) -> T:
         except Exception as error:
             if not getattr(error, "retryable", False) or attempt >= ATTEMPTS:
                 raise
-            sleep(backoff(attempt))
+            sleep(backoff(attempt) * backoff_multiplier)
             attempt += 1

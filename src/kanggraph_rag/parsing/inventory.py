@@ -686,15 +686,16 @@ def _empty_caption_message(response: LLMResponse) -> str:
     return f"Caption provider returned an empty caption ({detail})"
 
 
-def _caption_response(caption_llm: LLMClient, messages: list[dict[str, Any]]) -> LLMResponse:
+def _caption_response(
+    caption_llm: LLMClient, messages: list[dict[str, Any]], *, backoff_multiplier: int
+) -> LLMResponse:
     """Bound a stalled caption: every attempt is its own tracked call with its own usage.
 
-    The shared policy waits a jittered 1-2 s before the second attempt, 4-8 s before the third and
-    8-16 s before the fourth, so a pool-wide outage is not re-hit in lockstep. A caption that
-    succeeds first time never waits, and a non-retryable provider error is never delayed.
+    The caption profile stretches transient retry delays without adding attempts.
     """
     return retry_run(
-        lambda attempt: caption_llm.complete(messages, purpose="asset_caption", attempt=attempt)
+        lambda attempt: caption_llm.complete(messages, purpose="asset_caption", attempt=attempt),
+        backoff_multiplier=backoff_multiplier,
     )
 
 
@@ -753,6 +754,7 @@ def _caption_inventory(
                     ],
                 }
             ],
+            backoff_multiplier=config.asset_caption.backoff_multiplier,
         )
         caption = response.text.strip()
         cost = compute_cost(config.llm.pricing, parse_usage(response.usage))

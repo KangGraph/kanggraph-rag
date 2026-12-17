@@ -647,7 +647,7 @@ class ScriptedCaptionSDK:
         return SimpleNamespace(model="router/caption-model", usage=usage, choices=[choice])
 
 
-def caption_attempts(script, tmp_path, monkeypatch, *, jitter=(0.5,)):
+def caption_attempts(script, tmp_path, monkeypatch, *, jitter=(0.5,), multiplier=1):
     """Run one caption through the real client with a scripted SDK; return the recorded events.
 
     The retry backoff is injected rather than slept: ``sleeps`` records each wait and ``jitter``
@@ -659,7 +659,11 @@ def caption_attempts(script, tmp_path, monkeypatch, *, jitter=(0.5,)):
     monkeypatch.setattr(retry, "sleep", sleeps.append)
     monkeypatch.setattr(retry, "jitter", lambda: next(fractions))
     asset = DocumentAsset(asset_id="asset-0001", type="figure", page_number=1)
-    config = Config(asset_caption=AssetCaptionConfig(extra_body={}, max_output_tokens=64))
+    config = Config(
+        asset_caption=AssetCaptionConfig(
+            extra_body={}, max_output_tokens=64, backoff_multiplier=multiplier
+        )
+    )
     sdk = ScriptedCaptionSDK(script)
     with Tracker.create(tmp_path / "runs") as tracker:
         client = OpenAICompatibleClient(
@@ -779,10 +783,13 @@ def test_caption_three_timeouts_then_success_records_four_attempts(tmp_path, mon
     assert sleeps == [1.5, 6.0, 12.0]  # 1-2 s, then 4-8 s, then 8-16 s before attempt 4
 
 
-def test_caption_retry_is_capped_at_four_attempts(tmp_path, monkeypatch):
+@pytest.mark.parametrize("multiplier", [1, 4])
+def test_caption_retry_is_capped_at_four_attempts(tmp_path, monkeypatch, multiplier):
     request: Any = httpx.Request("POST", "https://example.test/v1/chat/completions")
     script = [APITimeoutError(request=request)] * 4
-    captions, error, events, sdk, sleeps = caption_attempts(script, tmp_path, monkeypatch)
+    captions, error, events, sdk, sleeps = caption_attempts(
+        script, tmp_path, monkeypatch, multiplier=multiplier
+    )
     assert captions is None
     assert isinstance(error, LLMRequestError) and error.retryable is True
     # The ceiling is four attempts in total: no fifth call is made even though one would succeed.
@@ -790,7 +797,7 @@ def test_caption_retry_is_capped_at_four_attempts(tmp_path, monkeypatch):
     assert [event["status"] for event in events] == ["error"] * 4
     assert len(sdk.calls) == 4
     # Three waits only: no fourth backoff is taken once the ceiling is reached.
-    assert sleeps == [1.5, 6.0, 12.0]
+    assert sleeps == [delay * multiplier for delay in (1.5, 6.0, 12.0)]
 
 
 @pytest.mark.parametrize(

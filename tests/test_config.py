@@ -234,6 +234,7 @@ def test_the_configuration_b_profile_keeps_its_measured_settings():
     assert config.llm.pricing == Pricing(input=0.01, output=0.125, cached_input=0.002)
     assert config.asset_caption.extra_body == {"reasoning_effort": "low"}
     assert config.asset_caption.max_output_tokens == 8192
-    assert config.asset_caption.concurrency == 4
+    assert config.asset_caption.concurrency == 2
+    assert config.asset_caption.backoff_multiplier == 4
     assert config.asset_caption.timeout_s == 180.0
     assert config.retrieval.context_max_chars == 12000

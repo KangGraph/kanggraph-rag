@@ -128,8 +128,11 @@ class AssetCaptionConfig:
     # Captions are network-bound, so a bounded pool is the lever on preparation time. 1 keeps the
     # serial path; concurrency cannot change prepared content, so it is not part of the identity.
     concurrency: int = 1
+    backoff_multiplier: int = 1
 
     def __post_init__(self) -> None:
+        if type(self.backoff_multiplier) is not int or not 1 <= self.backoff_multiplier <= 4:
+            raise ConfigError("[asset_caption] backoff_multiplier must be an integer from 1 to 4")
         if self.concurrency < 1:
             raise ConfigError(
                 f"[asset_caption] concurrency must be at least 1, got {self.concurrency}"
