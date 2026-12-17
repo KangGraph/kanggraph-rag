@@ -56,3 +56,4 @@ pricing:
     as_of: "2026-12-10"
     input_per_million: 0.0126
     output_per_million: 0.0378
+    cached_input_per_million: 0.00252

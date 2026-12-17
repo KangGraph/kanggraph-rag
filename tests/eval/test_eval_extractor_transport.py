@@ -363,6 +363,10 @@ def test_b_and_c_profiles_share_the_extractor_and_parse_a_glued_answer(monkeypat
     assert all(extractor is not None for extractor in extractors)
     assert all(extractor == extractors[0] for extractor in extractors)
     options = extractors[0].options
+    key = f"{options['provider']}/{options['model']}"
+    rates = [config.pricing[key] for config in configs]
+    assert all(rate == rates[0] for rate in rates)
+    assert rates[0]["cached_input_per_million"] == 0.00252
     monkeypatch.setenv(options["base_url_env"], "https://fixture.invalid/v1")
     monkeypatch.setenv(options["api_key_env"], "synthetic-key")
     reply = "The total is 8. Extracted answer: 8\nAnswer format: Integer"
