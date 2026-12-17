@@ -116,6 +116,12 @@ ACCEPTED = [
         "String",
         id="abstention",
     ),
+    pytest.param(
+        "Extracted answer: ...\nAnswer format: String",
+        "...",
+        "String",
+        id="punctuation-only-answer",
+    ),
 ]
 
 REJECTED = [
@@ -172,6 +178,18 @@ REJECTED = [
         "Extracted answer: 8\nAnswer format: The value is a piece of plain text",
         "unsupported answer format 'Array'",
         id="only-unrecognized-formats",
+    ),
+    pytest.param(
+        "Extracted answer: ...\nAnswer format: String\n\n"
+        "Extracted answer: A complete sentence answer (left/right).\nAnswer format: String",
+        "conflicting answers",
+        id="punctuation-only-answer-conflicts-with-substantive-answer",
+    ),
+    pytest.param(
+        "Extracted answer: ...\nAnswer format: String\n\n"
+        "Extracted answer: ?\nAnswer format: String",
+        "conflicting answers",
+        id="distinct-punctuation-answers-conflict",
     ),
 ]
 
