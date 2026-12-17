@@ -36,7 +36,10 @@ seeds with vector seed nodes into one bounded expansion, and fuses the deduplica
 by best rank. Graph nodes reached only from vector seeds carry ``VECTOR_SEED`` quality, below
 every graph-native match tier, and vector seed nodes themselves are not counted twice as graph
 hits. Equal fused ranks keep vector order, except an explicit anchor or heading seed wins its
-rank tie. Pure Configuration C never takes this path or reads vectors.
+rank tie. When vector hits fill the fused cap and graph-only chunks displace them, the last slot
+is reserved for the highest-ranked resolved cross-page neighbour reached from a vector seed; a
+vector seed merged with a keyword seed keeps that reach. Pure Configuration C never takes this
+path or reads vectors.
 """
 
 from __future__ import annotations
@@ -212,6 +215,8 @@ class GraphRetriever:
         self._nodes: dict[str, _Node] = {}
         self._children: dict[str, list[str]] = {}
         self._resolved_chunks: dict[str, str] = {}
+        self._vector_reached: set[str] = set()
+        self._vector_expanded: set[str] = set()
 
     def retrieve(
         self,
@@ -252,13 +257,14 @@ class GraphRetriever:
                 report = {**kg_report, **vector_report}
                 seed_sources = ("name", "keyword", "anchor", "vector")
                 question_analysis = {"mode": "deterministic", **analysis.model_dump()}
-                nodes = self._expand(seeds)
+                nodes = self._expand(seeds, vector_seed_iris=[node.iri for node in vector_nodes])
                 ranked = sorted(nodes.values(), key=lambda node: node.key)
                 graph_chunks, graph_nodes, resolved, unresolved = self._graph_chunks(ranked)
                 self._resolved_chunks = resolved
                 vector_chunks = [hit["chunk_id"] for hit in vector_report["vector"]["seed_chunks"]]
                 fused = self._fuse_chunks(vector_chunks, graph_chunks, graph_nodes)
                 cap = min(self.settings.max_nodes, self.config.retrieval.top_k)
+                fused = self._reserve_vector_neighbour(fused, ranked, vector_chunks, cap)
                 selected = [entry.chunk_id for entry in fused[:cap]]
                 vector_scores = {
                     hit["chunk_id"]: hit["score"] for hit in vector_report["vector"]["seed_chunks"]
@@ -636,6 +642,48 @@ class GraphRetriever:
             )
         return sorted(fused, key=lambda entry: entry.key)
 
+    def _reserve_vector_neighbour(
+        self,
+        fused: Sequence[_FusedChunk],
+        ranked: Sequence[_Node],
+        vector_chunks: Sequence[str],
+        cap: int,
+    ) -> list[_FusedChunk]:
+        """Keep one cross-page vector-expanded neighbour in the last fused slot when needed.
+
+        The last slot is reserved only when vector hits fill the cap and a graph-only chunk already
+        displaced one; otherwise vector order stays intact. The candidate must reach a page the
+        selected fused context does not cover yet, so same-page assets do not evict another page.
+        """
+        if cap <= 1 or len(vector_chunks) < cap:
+            return list(fused)
+        selected = fused[:cap]
+        if not any(entry.vector_rank is None for entry in selected):
+            return list(fused)
+        vector_ids = set(vector_chunks)
+        selected_ids = {entry.chunk_id for entry in selected}
+        selected_pages = set()
+        for chunk_id in selected_ids:
+            chunk = self._chunk_by_id[chunk_id]
+            selected_pages.add((chunk.doc_id, chunk.page))
+        for node in ranked:
+            if node.source != "expansion" or node.iri not in self._vector_expanded:
+                continue
+            chunk_id = self._chunk_for(node)
+            if chunk_id is None or chunk_id in vector_ids or chunk_id in selected_ids:
+                continue
+            chunk = self._chunk_by_id.get(chunk_id)
+            if chunk is None or (chunk.doc_id, chunk.page) in selected_pages:
+                continue
+            entry = next((item for item in fused if item.chunk_id == chunk_id), None)
+            if entry is None:
+                continue
+            reserved = list(fused)
+            reserved.remove(entry)
+            reserved.insert(cap - 1, entry)
+            return reserved
+        return list(fused)
+
     def _empty_reason(self, report: Mapping[str, Any]) -> str:
         reasons: list[str] = []
         name, keyword, anchor = report.get("name"), report.get("keyword"), report.get("anchor")
@@ -838,10 +886,15 @@ class GraphRetriever:
             connection.close()
         return [row[0] for row in rows]
 
-    def _expand(self, seeds: Sequence[_Node]) -> dict[str, _Node]:
+    def _expand(
+        self, seeds: Sequence[_Node], *, vector_seed_iris: Sequence[str] = ()
+    ) -> dict[str, _Node]:
         """Walk ``hops`` steps from the seeds through the guarded templates, deduplicated by IRI."""
         nodes = {node.iri: node for node in seeds}
         self._nodes, self._children, expansions = nodes, {}, []
+        seed_iris = set(vector_seed_iris)
+        self._vector_reached = set(seed_iris)
+        self._vector_expanded = set()
         frontier = sorted(seeds, key=lambda node: node.key)
         for hop in range(1, self.settings.hops + 1):
             if not frontier:
@@ -854,6 +907,10 @@ class GraphRetriever:
                 for template, iri, relation, chunk_id in self._neighbours(parent):
                     if not iri:
                         continue
+                    if parent.iri in self._vector_reached:
+                        self._vector_reached.add(iri)
+                        if iri not in seed_iris:
+                            self._vector_expanded.add(iri)
                     pending.append((parent.iri, iri))
                     # The edge is recorded even when the target is already a node: resolving a
                     # node without a chunk follows the edges, not whichever seed arrived first.
@@ -958,7 +1015,9 @@ class GraphRetriever:
             # match; a keyword-only asset would instead crowd the node cap with neighbours. A
             # vector-seeded hybrid walk keeps the same reach as its former exact-seed start.
             if (
-                node.quality <= STRUCTURAL_ANCHOR or node.quality == VECTOR_SEED
+                node.quality <= STRUCTURAL_ANCHOR
+                or node.quality == VECTOR_SEED
+                or node.iri in self._vector_reached
             ) and node.chunk_id is not None:
                 chunk = self._chunk_by_id.get(node.chunk_id)
                 if chunk is not None:
@@ -981,7 +1040,11 @@ class GraphRetriever:
                     yield "assets_on_page", child, kg.CONTAINS, chunk_id
                 # Same weak layout context as an asset, only when the page match is strong or the
                 # page was reached from a vector-seeded hybrid walk.
-                if node.quality <= STRUCTURAL_ANCHOR or node.quality == VECTOR_SEED:
+                if (
+                    node.quality <= STRUCTURAL_ANCHOR
+                    or node.quality == VECTOR_SEED
+                    or node.iri in self._vector_reached
+                ):
                     yield from self._adjacent_pages(doc_iri, int(page))
 
     def _adjacent_pages(

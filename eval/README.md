@@ -184,11 +184,13 @@ deduplicated with the vector chunks, and fuses the two ranked chunk lists by bes
 vector order, except an explicit anchor/heading seed wins an equal-rank tie). Vector seed nodes are
 not counted twice as graph hits; vector-seeded graph neighbors remain candidates and can rank
 anywhere, while vector order is preserved when graph adds no independent evidence.
+If graph-only evidence displaces a hit from a full vector list, the last slot can go to the
+highest-ranked vector-expanded neighbor on a document page not yet represented in the selection.
 Its graph trace is stored at `data.output.metadata.kg_trace` in each question's
 `pipeline_done` event in `tracker.jsonl`; it records deterministic question analysis, seed sources
 (vector chunk IDs/scores plus KG names, keyword hits and anchors), seed IRIs, each expansion
-template/hop, node ranking, the `fusion` section's vector/graph rankings and best-rank fused order,
-and final context.
+template/hop, node ranking and the `fusion` section's vector/graph rankings and final fused order.
+Use `data.output.metadata.retrieved_evidence` for the actual context after the character budget.
 `metrics.json` and `report.md` include page recall, answer scores, latency and known/unknown costs.
 All strategies share `retrieval.top_k` and the same formatted-excerpt character budget.
 

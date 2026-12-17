@@ -242,6 +242,61 @@ def test_hybrid_graph_neighbour_of_vector_seed_ranks_and_resolves_its_chunk(tmp_
     assert fused[page2.id]["best_rank"] == 1
 
 
+def test_hybrid_reserves_cross_page_vector_neighbour_when_graph_native_fills_cap(tmp_path):
+    inventory = structure_document()
+    evidence = canonical(inventory)
+    pages = [chunk for chunk in evidence if chunk.kind == "text"]
+    table = next(chunk for chunk in evidence if chunk.kind == "table")
+    runner = retriever(
+        tmp_path,
+        graph_store([inventory], semantic=pipeline_mentions),
+        {inventory.doc_id: evidence},
+        top_k=2,
+        hops=1,
+    )
+
+    results = runner.retrieve(
+        "What does Pipeline show?",
+        vector_seeds=[
+            RetrievedChunk(chunk=table, score=0.9, rank=1),
+            RetrievedChunk(chunk=pages[2], score=0.8, rank=2),
+        ],
+    )
+
+    assert [item.chunk.page for item in results] == [1, 2]
+    assert [item.rank for item in results] == [1, 2]
+    assert runner.trace["seed_sources"]["name"]["seeds"] > 0
+    assert runner.trace["context_chunk_ids"] == chunks(results)
+    assert [entry["chunk_id"] for entry in runner.trace["fusion"]["ranked"][:2]] == chunks(results)
+    assert results[-1].chunk.id not in {
+        hit["chunk_id"] for hit in runner.trace["seed_sources"]["vector"]["seed_chunks"]
+    }
+
+
+def test_hybrid_vector_seed_keeps_adjacent_page_reach_when_keyword_merges_it(tmp_path):
+    inventory = structure_document()
+    evidence = canonical(inventory)
+    table = next(chunk for chunk in evidence if chunk.kind == "table")
+    page2 = next(chunk for chunk in evidence if chunk.kind == "text" and chunk.page == 2)
+    runner = retriever(
+        tmp_path,
+        graph_store([inventory], semantic=pipeline_mentions),
+        {inventory.doc_id: evidence},
+        top_k=2,
+        hops=1,
+    )
+
+    runner.retrieve(
+        "What does Pipeline show accuracy?",
+        vector_seeds=[RetrievedChunk(chunk=table, score=0.9, rank=1)],
+    )
+
+    page2_iri = f"{document_iri(inventory.doc_id)}page/2"
+    assert runner.trace["seed_sources"]["vector"]["seeds"] == 0
+    assert page2_iri in {entry["node"] for entry in runner.trace["ranked"]}
+    assert runner.trace["resolved_chunks"][page2_iri] == page2.id
+
+
 def test_hybrid_explicit_anchor_wins_equal_rank_tie_and_ranks_first(tmp_path):
     inventory = structure_document()
     evidence = canonical(inventory)
