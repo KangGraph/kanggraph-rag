@@ -324,6 +324,99 @@ def test_ask_streams_typed_grounded_citations_for_multiple_documents(worker_cont
     assert len(strategy.calls) == 2
 
 
+def test_five_document_ask_limit_defaults_to_kg_and_rejects_six(worker_context, monkeypatch):
+    _config, store = worker_context
+    digests = [_seed_document(store, _pdf_bytes(padding=index)) for index in range(6)]
+    strategy = GroundedStrategy()
+    monkeypatch.setitem(service._STRATEGY_FACTORIES, "kg", lambda store, config, tracker: strategy)
+    payload = {
+        "owner_id": OWNER,
+        "document_ids": digests[:5],
+        "question": "What does the source say?",
+    }
+
+    with TestClient(service.app) as client:
+        accepted = client.post("/v1/ask", headers=_auth(), json=payload)
+        loaded_after_five = len(store.loaded_owners)
+        six = client.post("/v1/ask", headers=_auth(), json={**payload, "document_ids": digests})
+        duplicate = client.post(
+            "/v1/ask",
+            headers=_auth(),
+            json={**payload, "document_ids": [digests[0], digests[0]]},
+        )
+
+    assert accepted.status_code == 200
+    event = json.loads(accepted.text)
+    assert event["type"] == "answer"
+    assert event["data"]["strategy"] == "kg"
+    assert event["data"]["document_ids"] == digests[:5]
+    assert [item["document_id"] for item in event["data"]["citations"]] == digests[:5]
+    assert [item["page"] for item in event["data"]["citations"]] == [1] * 5
+    assert loaded_after_five == 5
+    assert six.status_code == duplicate.status_code == 422
+    assert six.json()["error"]["code"] == duplicate.json()["error"]["code"] == "invalid_request"
+    assert len(store.loaded_owners) == loaded_after_five
+    assert len(strategy.calls) == 1
+
+
+def test_single_document_default_kg_ask_remains_supported(worker_context, monkeypatch):
+    _config, store = worker_context
+    digest = _seed_document(store, _pdf_bytes())
+    strategy = GroundedStrategy()
+    monkeypatch.setitem(service._STRATEGY_FACTORIES, "kg", lambda store, config, tracker: strategy)
+    payload = {
+        "owner_id": OWNER,
+        "document_ids": [digest],
+        "question": "What does the source say?",
+    }
+
+    with TestClient(service.app) as client:
+        response = client.post("/v1/ask", headers=_auth(), json=payload)
+
+    assert response.status_code == 200
+    event = json.loads(response.text)
+    assert event["data"]["strategy"] == "kg"
+    assert event["data"]["document_ids"] == [digest]
+    assert event["data"]["citations"] == [
+        {"document_id": digest, "page": 1, "chunk_id": f"{digest[:12]}-p1-0", "asset_id": None}
+    ]
+    assert len(strategy.calls) == 1
+
+
+def test_multi_document_ask_rejects_missing_or_cross_owner_documents_without_partial_answer(
+    worker_context, monkeypatch
+):
+    _config, store = worker_context
+    own = _seed_document(store, _pdf_bytes())
+    other_owner = _seed_document(store, _pdf_bytes(padding=5), owner="owner-other")
+    strategy = GroundedStrategy()
+    monkeypatch.setitem(service._STRATEGY_FACTORIES, "kg", lambda store, config, tracker: strategy)
+    base = {
+        "owner_id": OWNER,
+        "document_ids": [own, other_owner],
+        "strategy": "kg",
+        "question": "What does the source say?",
+    }
+
+    with TestClient(service.app) as client:
+        cross_after_ready = client.post("/v1/ask", headers=_auth(), json=base)
+        cross_before_ready = client.post(
+            "/v1/ask",
+            headers=_auth(),
+            json={**base, "document_ids": [other_owner, own]},
+        )
+        missing = client.post(
+            "/v1/ask",
+            headers=_auth(),
+            json={**base, "document_ids": [own, "0" * 64]},
+        )
+
+    for response in (cross_after_ready, cross_before_ready, missing):
+        assert response.status_code == 404
+        assert response.json()["error"]["code"] == "document_not_found"
+    assert strategy.calls == []
+
+
 def test_default_kg_strategy_fails_closed_and_unsupported_strategies_are_refused(worker_context):
     _config, store = worker_context
     digest = _seed_document(store, _pdf_bytes())

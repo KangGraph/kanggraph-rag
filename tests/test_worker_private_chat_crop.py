@@ -4,6 +4,8 @@ import base64
 import hashlib
 import io
 import json
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pypdfium2 as pdfium
@@ -14,7 +16,7 @@ from pyoxigraph import RdfFormat, Store, parse
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
 
-from fakes import FakeEmbedder
+from fakes import FakeEmbedder, FakeLLM
 from kanggraph_rag import pipeline, service
 from kanggraph_rag.config import (
     Config,
@@ -34,6 +36,7 @@ from kanggraph_rag.worker_storage import (
     WorkerDocument,
     chunks_from_inventory,
 )
+from kanggraph_rag.worker_vector import build_vector_artifact
 
 TOKEN = "kan19-test-token"
 OWNER = "owner-kan19"
@@ -41,11 +44,13 @@ PAGE_ONE = "The launch window opens at dawn."
 PAGE_TWO = "The payload mass is 17 kilograms."
 
 
-def _pdf_bytes() -> bytes:
+def _pdf_bytes(label: str | None = None) -> bytes:
     buffer = io.BytesIO()
     document = canvas.Canvas(buffer, pagesize=letter)
     document.setFont("Helvetica", 12)
     document.drawString(72, 720, PAGE_ONE)
+    if label:
+        document.drawString(72, 700, label)
     document.showPage()
     document.drawString(72, 720, PAGE_TWO)
     document.showPage()
@@ -606,19 +611,26 @@ def _crop_context(monkeypatch, tmp_path):
     return config, store
 
 
-def _crop_document(store, *, asset_key_override=None):
+def _crop_document(
+    store,
+    *,
+    asset_key_override=None,
+    owner=OWNER,
+    source=None,
+    color=(240, 100, 20),
+):
     from kanggraph_rag.types import (
         DocumentAsset,
         InventoryBBox,
         StructuredTable,
     )
 
-    source = _pdf_bytes()
+    source = source or _pdf_bytes()
     digest = hashlib.sha256(source).hexdigest()
     parser_identity = "hosted-parser-crop"
-    png = _png_bytes()
+    png = _png_bytes(color)
     png_sha = hashlib.sha256(png).hexdigest()
-    key = f"docs/{OWNER}/{digest}/parsers/crop/assets/asset-0001-{png_sha}.png"
+    key = f"docs/{owner}/{digest}/parsers/crop/assets/asset-0001-{png_sha}.png"
     inventory = _inventory(source, parser_identity)
     image_asset = DocumentAsset(
         asset_id="asset-0001",
@@ -639,7 +651,7 @@ def _crop_document(store, *, asset_key_override=None):
         table=StructuredTable(rows=[["metric", "value"], ["mass", "17"]], markdown="| m | v |"),
     )
     stored = store.save_inventory(
-        OWNER,
+        owner,
         digest,
         parser_identity,
         inventory.model_copy(update={"assets": [image_asset, table_asset]}),
@@ -655,7 +667,7 @@ def _crop_document(store, *, asset_key_override=None):
                 "assets": [stored_asset, *[a for a in stored.assets if a.asset_id != "asset-0001"]]
             }
         )
-    store.save_document(OWNER, digest, source, stored, chunks)
+    store.save_document(owner, digest, source, stored, chunks)
     return digest, source, stored, png
 
 
@@ -856,3 +868,110 @@ def test_kg_index_loads_scoped_parser_asset_crops_for_extraction(context, monkey
     doc_id, images = seen_crops[0]
     assert doc_id == store.documents[(OWNER, digest)].inventory.doc_id
     assert images == {"asset-0001": (png, "image/png")}
+
+
+def test_multi_document_same_page_streaming_citations_and_crops_stay_document_scoped(
+    context, monkeypatch
+):
+    config, store = context
+    config = replace(config, retrieval=RetrievalConfig(top_k=8))
+    service.app.dependency_overrides[service.get_runtime] = lambda: config
+    first_digest, _first_source, _first_inventory, first_png = _crop_document(
+        store,
+        source=_pdf_bytes("First document"),
+        color=(240, 100, 20),
+    )
+    second_digest, _second_source, _second_inventory, second_png = _crop_document(
+        store,
+        source=_pdf_bytes("Second document"),
+        color=(20, 100, 240),
+    )
+    assert first_png != second_png
+    embedder = FakeEmbedder()
+    monkeypatch.setattr(service, "load_embedder", lambda _embedding, _tracker: embedder)
+    for digest in (first_digest, second_digest):
+        document = store.documents[(OWNER, digest)]
+        store.save_vectors(OWNER, digest, build_vector_artifact(document, config, embedder))
+    first_document = store.documents[(OWNER, first_digest)]
+    second_document = store.documents[(OWNER, second_digest)]
+    first_chunk = next(chunk for chunk in first_document.chunks if chunk.asset_id == "asset-0001")
+    second_chunk = next(chunk for chunk in second_document.chunks if chunk.asset_id == "asset-0001")
+    assert first_chunk.page == second_chunk.page == 1
+    assert first_chunk.id != second_chunk.id
+    llm = FakeLLM(
+        text=f"First [{first_chunk.id}] and second [{second_chunk.id}].",
+        chunks=[f"First [{first_chunk.id}] ", f"and second [{second_chunk.id}]."],
+    )
+    monkeypatch.setattr(pipeline, "OpenAICompatibleClient", lambda _config, _tracker: llm)
+
+    with TestClient(service.app) as client:
+        response = client.post(
+            "/v1/ask",
+            headers=_auth(),
+            json={
+                "owner_id": OWNER,
+                "document_ids": [first_digest, second_digest],
+                "strategy": "vector",
+                "question": "What do both figures show?",
+                "stream": True,
+            },
+        )
+        events = _lines(response)
+        answer = events[-1]["data"]
+
+        def crop(citation):
+            return citation["document_id"], client.post(
+                "/v1/crop",
+                headers=_auth(),
+                json={
+                    "owner_id": OWNER,
+                    "document_id": citation["document_id"],
+                    "page": citation["page"],
+                    "chunk_id": citation["chunk_id"],
+                },
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            crops = dict(pool.map(crop, answer["citations"]))
+        cross_document = client.post(
+            "/v1/crop",
+            headers=_auth(),
+            json={
+                "owner_id": OWNER,
+                "document_id": first_digest,
+                "page": 1,
+                "chunk_id": second_chunk.id,
+            },
+        )
+
+    assert response.status_code == 200
+    assert "synthetic-kan19.pdf" not in response.text
+    assert "synthetic-kan19.pdf" not in json.dumps(llm.stream_calls)
+    assert [event["type"] for event in events][0] == "retrieval"
+    assert [event["type"] for event in events][-1] == "answer"
+    assert any(event["type"] == "delta" for event in events)
+    assert (
+        "".join(event["data"]["text"] for event in events if event["type"] == "delta") == llm.text
+    )
+    assert answer["document_ids"] == [first_digest, second_digest]
+    assert answer["citations"] == [
+        {
+            "document_id": first_digest,
+            "page": 1,
+            "chunk_id": first_chunk.id,
+            "asset_id": "asset-0001",
+        },
+        {
+            "document_id": second_digest,
+            "page": 1,
+            "chunk_id": second_chunk.id,
+            "asset_id": "asset-0001",
+        },
+    ]
+    sources = events[0]["data"]["sources"]
+    assert all(citation in sources for citation in answer["citations"])
+    assert crops[first_digest].status_code == crops[second_digest].status_code == 200
+    assert crops[first_digest].content == first_png
+    assert crops[second_digest].content == second_png
+    assert cross_document.status_code == 404
+    assert cross_document.json()["error"]["code"] == "chunk_not_found"

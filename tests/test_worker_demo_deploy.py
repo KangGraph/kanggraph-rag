@@ -84,11 +84,13 @@ def _auth():
     return {"Authorization": f"Bearer {TOKEN}"}
 
 
-def _pdf_bytes():
+def _pdf_bytes(label: str | None = None):
     buffer = BytesIO()
     document = canvas.Canvas(buffer, pagesize=letter)
     document.setFont("Helvetica", 12)
     document.drawString(72, 720, PAGE_ONE)
+    if label:
+        document.drawString(72, 700, label)
     document.showPage()
     document.drawString(72, 720, PAGE_TWO)
     document.showPage()
@@ -346,6 +348,55 @@ def test_expired_runtime_artifacts_fail_closed_and_reindex_renews_them(deploy_co
     loaded = current["store"].load_document(OWNER, digest)
     assert loaded is not None
     assert loaded.expires_at > datetime.now(UTC)
+
+
+def test_multi_document_ask_fails_closed_when_one_document_expired(deploy_context):
+    _config, client, _current, _png, _parser_calls, strategy = deploy_context
+    first_source = _pdf_bytes("First")
+    second_source = _pdf_bytes("Second")
+    first_digest = hashlib.sha256(first_source).hexdigest()
+    second_digest = hashlib.sha256(second_source).hexdigest()
+    assert first_digest != second_digest
+    with TestClient(service.app) as app:
+        for source in (first_source, second_source):
+            indexed = app.post("/v1/index", headers=_auth(), json=_index_payload(source, "kg"))
+            assert indexed.status_code == 200
+        manifest_key = ("private-test-bucket", f"docs/{OWNER}/{second_digest}/worker.json")
+        manifest = json.loads(client.objects[manifest_key]["body"])
+        manifest["expires_at"] = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+        client.objects[manifest_key]["body"] = json.dumps(manifest).encode()
+        payload = {
+            "owner_id": OWNER,
+            "document_ids": [first_digest, second_digest],
+            "strategy": "kg",
+            "question": "What is the payload mass?",
+        }
+        combined = app.post("/v1/ask", headers=_auth(), json=payload)
+        streamed = app.post("/v1/ask", headers=_auth(), json={**payload, "stream": True})
+        expired_crop = app.post(
+            "/v1/crop",
+            headers=_auth(),
+            json={
+                "owner_id": OWNER,
+                "document_id": second_digest,
+                "page": 1,
+                "chunk_id": f"{second_digest[:12]}-p1-0",
+            },
+        )
+        first_only = app.post(
+            "/v1/ask",
+            headers=_auth(),
+            json={**payload, "document_ids": [first_digest]},
+        )
+
+    assert combined.status_code == streamed.status_code == 410
+    assert (
+        combined.json()["error"]["code"] == streamed.json()["error"]["code"] == "document_expired"
+    )
+    assert expired_crop.status_code == 410
+    assert expired_crop.json()["error"]["code"] == "document_expired"
+    assert strategy.calls == ["What is the payload mass?"]
+    assert first_only.status_code == 200
 
 
 def test_streaming_ask_and_crop_share_one_heavy_job_gate(deploy_context, monkeypatch):
