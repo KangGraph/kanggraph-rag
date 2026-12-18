@@ -33,7 +33,9 @@ def test_worker_profile_uses_verified_glm_route_without_changing_eval_defaults()
     assert worker.parser.api_key_env == "LLAMA_INDEX"
     assert worker.parser.timeout_s == 120.0
     assert worker.worker.max_pdf_bytes == 5 * 1024 * 1024
-    assert worker.worker.max_pages == 10
+    assert worker.worker.max_pages == 50
+    assert Config().worker.max_pdf_bytes == 5 * 1024 * 1024
+    assert Config().worker.max_pages == 50
     assert worker.embedding.provider == "fastembed"
     assert worker.embedding.model == "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
     assert worker.embedding.version == "fastembed-0.9.1"

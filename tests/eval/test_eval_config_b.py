@@ -2,7 +2,7 @@
 
 Covers the shared worker inventory path (text, table and captioned figure chunks with asset IDs
 and crops), hosted-vector configuration and pricing, a synthetic PDF above the private worker's
-10-page demo cap, recall from the ranked retrieved list rather than citations, and resume reuse.
+page cap, recall from the ranked retrieved list rather than citations, and resume reuse.
 """
 
 import json
@@ -15,7 +15,13 @@ import pytest
 from pypdf import PdfWriter
 
 from fakes import FakeBBox, FakeEmbedder, item, wide_vector_document
-from kanggraph_rag.config import MAX_WORKER_INDEX_BYTES, Config, ParserConfig, WorkerConfig
+from kanggraph_rag.config import (
+    MAX_WORKER_INDEX_BYTES,
+    MAX_WORKER_PAGES,
+    Config,
+    ParserConfig,
+    WorkerConfig,
+)
 from kanggraph_rag.config import load_config as load_rag_config
 from kanggraph_rag.eval.config import load_config
 from kanggraph_rag.eval.io import read_json
@@ -49,7 +55,7 @@ def _write_pdf(path, pages=PAGE_COUNT):
     return path
 
 
-def _converter():
+def _converter(page_count=PAGE_COUNT):
     def picture(page):
         provenance = [SimpleNamespace(page_no=page, bbox=FakeBBox(40, 600, 240, 300))]
 
@@ -77,7 +83,7 @@ def _converter():
     ]
     pages = {
         page: SimpleNamespace(size=SimpleNamespace(width=612.0, height=792.0))
-        for page in range(1, PAGE_COUNT + 1)
+        for page in range(1, page_count + 1)
     }
     document = SimpleNamespace(pages=pages, iterate_items=lambda: iter((i, 0) for i in items))
     return SimpleNamespace(convert=lambda path: SimpleNamespace(document=document))
@@ -556,8 +562,9 @@ def test_config_b_resume_fails_closed_when_vectors_are_missing(config_b_run):
 
 
 def test_in_process_inventory_needs_an_explicit_worker_limit_lift(tmp_path, monkeypatch):
-    pdf = _write_pdf(tmp_path / "bounded.pdf")
-    monkeypatch.setattr(inventory_module, "build_converter", lambda config: _converter())
+    page_count = MAX_WORKER_PAGES + 1
+    pdf = _write_pdf(tmp_path / "bounded.pdf", pages=page_count)
+    monkeypatch.setattr(inventory_module, "build_converter", lambda config: _converter(page_count))
     harness = Harness()
     monkeypatch.setattr(
         inventory_module,
@@ -566,7 +573,7 @@ def test_in_process_inventory_needs_an_explicit_worker_limit_lift(tmp_path, monk
     )
     config = Config(
         parser=ParserConfig(provider="docling"),
-        worker=WorkerConfig(max_pdf_bytes=8 * 1024 * 1024, max_pages=20),
+        worker=WorkerConfig(max_pdf_bytes=8 * 1024 * 1024, max_pages=MAX_WORKER_PAGES + 10),
     )
     store = LocalArtifactStore(tmp_path / "artifacts")
     with Tracker.create(tmp_path / "runs") as tracker:
@@ -575,7 +582,7 @@ def test_in_process_inventory_needs_an_explicit_worker_limit_lift(tmp_path, monk
         inventory = process_document(
             pdf, "eval", config, tracker=tracker, store=store, enforce_worker_limits=False
         )
-    assert inventory.num_pages == PAGE_COUNT
+    assert inventory.num_pages == page_count
     assert harness.caption_calls == 1
 
 

@@ -59,7 +59,7 @@ runs_dir = "/tmp/kanggraph-rag-runs"
 
 [worker]
 max_pdf_bytes = 5242880
-max_pages = 10
+max_pages = 50
 
 [asset_caption]
 extra_body = { thinking = { type = "disabled" } }

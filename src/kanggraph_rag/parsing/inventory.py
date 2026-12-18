@@ -8,8 +8,10 @@ import io
 import ipaddress
 import math
 import re
-from collections.abc import Callable, Mapping, Sequence
+import threading
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -123,6 +125,17 @@ def _inventory_parser_identity(config: Config) -> str:
     return f"{parser_signature(config.parser)};inventory={INVENTORY_FORMAT_VERSION}"
 
 
+# PDFium is not thread-safe, even across distinct documents in the same process.
+_pdfium_lock = threading.Lock()
+
+
+@contextmanager
+def serialized_pdfium() -> Iterator[None]:
+    with _pdfium_lock:
+        yield
+
+
+@serialized_pdfium()
 def _pdf_dimensions(path: Path, max_pdf_bytes: int, max_pages: int) -> list[tuple[float, float]]:
     """The caller supplies the bound: worker HTTP caps or an in-process benchmark limit."""
     if path.stat().st_size > max_pdf_bytes:
@@ -497,6 +510,7 @@ def _crop_box(box: InventoryBBox, page_number: int, width: float, height: float)
     return InventoryBBox(x0=x0, y0=y0, x1=x1, y1=y1)
 
 
+@serialized_pdfium()
 def _docling_image(path: Path, page_number: int, box: InventoryBBox) -> bytes:
     import pypdfium2 as pdfium
 
