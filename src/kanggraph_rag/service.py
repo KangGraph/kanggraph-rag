@@ -64,7 +64,7 @@ from .indexing.store import (
 )
 from .parsing.asset_storage import AssetStorageError
 from .parsing.docling_parser import parser_signature
-from .parsing.inventory import _inventory_parser_identity, process_document
+from .parsing.inventory import _inventory_parser_identity, process_document, serialized_pdfium
 from .pipeline import (
     AnswerComplete,
     AnswerDelta,
@@ -112,13 +112,15 @@ MAX_PROGRESS_REQUEST_BYTES = 8 * 1024
 MAX_CROP_REQUEST_BYTES = 8 * 1024
 WORKER_RUN_FILE_LIMIT = 100
 WORKER_RUN_MAX_AGE_S = 24 * 60 * 60
-_PRIVATE_ROUTES = {"/v1/index", "/v1/index/progress", "/v1/ask", "/v1/crop"}
+_PRIVATE_ROUTES = {"/v1/index", "/v1/index/progress", "/v1/pages", "/v1/ask", "/v1/crop"}
 logger = logging.getLogger(__name__)
 # A strategy is built per request: it needs that request's store, configuration and tracker.
 _STRATEGY_FACTORIES: dict[
     str, Callable[[WorkerObjectStore, Config, Tracker], RetrievalStrategy]
 ] = {"kg": KnowledgeGraphStrategy}
 _INDEX_GATE = threading.BoundedSemaphore(MAX_WORKER_CONCURRENT_INDEXES)
+# Preflight reads a bounded PDF independently so it can run while the index gate is held.
+_PAGES_GATE = threading.BoundedSemaphore(1)
 _PROGRESS_LOCK = threading.Lock()
 _ACTIVE_INDEX_PROGRESS: dict[tuple[str, str], _IndexProgress] = {}
 
@@ -310,6 +312,10 @@ class PrivateIndexResponse(BaseModel):
     cached: bool
 
 
+class PrivatePagesResponse(BaseModel):
+    pages: int = Field(ge=1, le=MAX_WORKER_PAGES)
+
+
 class ConfigResponse(BaseModel):
     fingerprint: str
 
@@ -478,6 +484,7 @@ app.add_middleware(
     path_limits={
         "/v1/index": MAX_INDEX_REQUEST_BYTES,
         "/v1/index/progress": MAX_PROGRESS_REQUEST_BYTES,
+        "/v1/pages": MAX_INDEX_REQUEST_BYTES,
         "/v1/ask": MAX_ASK_REQUEST_BYTES,
         "/v1/crop": MAX_CROP_REQUEST_BYTES,
     },
@@ -885,6 +892,30 @@ def _decode_private_pdf(encoded: str, config: Config) -> bytes:
     return content
 
 
+def _private_pdf_input(request: PrivateIndexRequest, config: Config) -> tuple[bytes, int]:
+    content = _decode_private_pdf(request.pdf_base64, config)
+    if hashlib.sha256(content).hexdigest() != request.document_id:
+        raise WorkerAPIError(
+            422, "document_id_mismatch", "Document identifier does not match the PDF"
+        )
+    max_pages = min(
+        config.worker.max_pages,
+        request.max_pages if request.max_pages is not None else config.worker.max_pages,
+        MAX_WORKER_PAGES,
+    )
+    return content, max_pages
+
+
+def _checked_private_page_count(source_path: Path, max_pages: int) -> int:
+    try:
+        page_count = _page_count(source_path, max_pages)
+    except HTTPException:
+        raise WorkerAPIError(422, "invalid_pdf", "Uploaded content is not a readable PDF") from None
+    if page_count > max_pages:
+        raise WorkerAPIError(413, "too_many_pages", "PDF exceeds the configured page limit")
+    return page_count
+
+
 @app.post(
     "/v1/index",
     response_model=PrivateIndexResponse,
@@ -905,17 +936,7 @@ def index_private_document(
             "hosted_parser_required",
             "Private indexing requires the configured hosted parser",
         )
-    content = _decode_private_pdf(request.pdf_base64, config)
-    digest = hashlib.sha256(content).hexdigest()
-    if digest != request.document_id:
-        raise WorkerAPIError(
-            422, "document_id_mismatch", "Document identifier does not match the PDF"
-        )
-    max_pages = min(
-        config.worker.max_pages,
-        request.max_pages if request.max_pages is not None else config.worker.max_pages,
-        MAX_WORKER_PAGES,
-    )
+    content, max_pages = _private_pdf_input(request, config)
     if not _INDEX_GATE.acquire(blocking=False):
         raise WorkerAPIError(429, "worker_busy", "Worker is busy; retry later")
     try:
@@ -923,14 +944,7 @@ def index_private_document(
             root = Path(temporary)
             source_path = root / "source.pdf"
             source_path.write_bytes(content)
-            try:
-                page_count = _page_count(source_path, max_pages)
-            except HTTPException:
-                raise WorkerAPIError(
-                    422, "invalid_pdf", "Uploaded content is not a readable PDF"
-                ) from None
-            if page_count > max_pages:
-                raise WorkerAPIError(413, "too_many_pages", "PDF exceeds the configured page limit")
+            page_count = _checked_private_page_count(source_path, max_pages)
             progress_key = (request.owner_id, request.document_id)
 
             def report_progress(
@@ -1042,6 +1056,32 @@ def index_private_document(
                 _clear_active_index_progress(progress_key)
     finally:
         _INDEX_GATE.release()
+
+
+@app.post(
+    "/v1/pages",
+    response_model=PrivatePagesResponse,
+    tags=["worker"],
+    dependencies=[Depends(require_service_token)],
+    responses=_private_error_responses(),
+)
+def count_private_document_pages(
+    request: PrivateIndexRequest,
+    config: Annotated[Config, Depends(get_runtime)],
+) -> PrivatePagesResponse:
+    _strategy_name(request.strategy)
+    # Let short overlapping uploads finish without waiting for a full indexing job.
+    if not _PAGES_GATE.acquire(timeout=1):
+        raise WorkerAPIError(429, "worker_busy", "Worker is busy; retry later")
+    try:
+        content, max_pages = _private_pdf_input(request, config)
+        with tempfile.TemporaryDirectory(prefix="kanggraph-rag-private-pages-") as temporary:
+            source_path = Path(temporary) / "source.pdf"
+            source_path.write_bytes(content)
+            pages = _checked_private_page_count(source_path, max_pages)
+            return PrivatePagesResponse(pages=pages)
+    finally:
+        _PAGES_GATE.release()
 
 
 @app.post(
@@ -1620,6 +1660,7 @@ def _verified_crop_source(store: WorkerObjectStore, document: WorkerDocument) ->
     return source
 
 
+@serialized_pdfium()
 def _render_pdf_png(
     source: bytes,
     document: WorkerDocument,
@@ -1905,6 +1946,7 @@ def _answer_pdf(pdf_base64: str, question: str, config: Config) -> AnswerRespons
             return _answer_with_tracker(index, question, config, tracker, artifact)
 
 
+@serialized_pdfium()
 def _page_count(path: Path, max_pages: int) -> int:
     document = None
     try:

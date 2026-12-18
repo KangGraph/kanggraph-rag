@@ -16,6 +16,7 @@ from reportlab.pdfgen import canvas
 from fakes import FakeEmbedder
 from kanggraph_rag import service
 from kanggraph_rag.config import (
+    MAX_WORKER_PAGES,
     MAX_WORKER_PDF_BYTES,
     Config,
     EmbeddingConfig,
@@ -177,6 +178,7 @@ def test_health_auth_openapi_and_legacy_routes_are_preserved(worker_context):
     with TestClient(service.app) as client:
         assert client.get("/healthz").json() == {"ok": True}
         assert client.post("/v1/index").status_code == 401
+        assert client.post("/v1/pages").status_code == 401
         assert client.post("/v1/ask").status_code == 401
         assert client.get("/openapi.json").status_code == 401
         assert client.get("/v1/config", headers=_auth()).json() == {
@@ -189,10 +191,11 @@ def test_health_auth_openapi_and_legacy_routes_are_preserved(worker_context):
             "/v1/answer",
             "/v1/index",
             "/v1/index/progress",
+            "/v1/pages",
             "/v1/ask",
             "/v1/crop",
         }
-        for path in ("/v1/index", "/v1/index/progress", "/v1/ask"):
+        for path in ("/v1/index", "/v1/index/progress", "/v1/pages", "/v1/ask"):
             assert schema["paths"][path]["post"]["security"] == [{"BearerAuth": []}]
         ask_schema = schema["paths"]["/v1/ask"]["post"]["responses"]["200"]
         assert "application/x-ndjson" in ask_schema["content"]
@@ -529,7 +532,7 @@ def test_private_index_request_max_pages_validated_and_enforced_before_provider(
     with TestClient(service.app) as client:
         invalid = [
             client.post("/v1/index", headers=_auth(), json=_index_payload(source, max_pages=value))
-            for value in (0, 11, True, "2", 1.5)
+            for value in (0, 51, True, "2", 1.5)
         ]
         limited = client.post(
             "/v1/index", headers=_auth(), json=_index_payload(source, max_pages=1)
@@ -877,3 +880,196 @@ def test_private_index_tracker_keeps_missing_provider_values_null_and_correlated
         assert call[field] is None
     stages = [event for event in events if event["type"] == "stage"]
     assert all(event["latency_s"] >= 0 for event in stages)
+
+
+def _use_default_demo_worker_limits(service_config: Config) -> Config:
+    return Config(
+        paths=service_config.paths,
+        parser=service_config.parser,
+        worker=WorkerConfig(
+            max_pdf_bytes=MAX_WORKER_PDF_BYTES,
+            max_pages=MAX_WORKER_PAGES,
+        ),
+    )
+
+
+def test_private_pages_returns_only_actual_page_count_without_provider_or_storage(
+    worker_context, monkeypatch
+):
+    config, store = worker_context
+    source = _pdf_bytes(pages=2)
+    forbidden_calls = []
+
+    def forbidden(*args, **kwargs):
+        forbidden_calls.append((args, kwargs))
+        raise AssertionError("preflight must not touch providers, storage or indexing")
+
+    monkeypatch.setattr(service, "process_document", forbidden)
+    monkeypatch.setattr(service, "extract_semantics", forbidden)
+    monkeypatch.setattr(service, "_worker_store", forbidden)
+    monkeypatch.setattr(service, "_worker_tracker", forbidden)
+    with TestClient(service.app) as client:
+        response = client.post("/v1/pages", headers=_auth(), json=_index_payload(source))
+
+    assert response.status_code == 200
+    assert response.json() == {"pages": 2}
+    assert response.headers["cache-control"] == "private, no-store"
+    assert forbidden_calls == []
+    assert store.save_calls == 0
+    assert not list(Path(config.paths.runs_dir).glob("*.jsonl"))
+
+
+def test_private_pages_enforces_requested_config_and_default_50_page_limit(
+    worker_context, monkeypatch
+):
+    config, _store = worker_context
+    service.app.dependency_overrides[service.get_runtime] = lambda: _use_default_demo_worker_limits(
+        config
+    )
+    monkeypatch.setattr(
+        service, "process_document", lambda *args, **kwargs: pytest.fail("no provider call")
+    )
+    with TestClient(service.app) as client:
+        for pages in (10, 11, 50):
+            response = client.post(
+                "/v1/pages", headers=_auth(), json=_index_payload(_pdf_bytes(pages=pages))
+            )
+            assert response.status_code == 200
+            assert response.json() == {"pages": pages}
+
+        too_many = client.post(
+            "/v1/pages", headers=_auth(), json=_index_payload(_pdf_bytes(pages=51))
+        )
+        limited = client.post(
+            "/v1/pages",
+            headers=_auth(),
+            json=_index_payload(_pdf_bytes(pages=11), max_pages=10),
+        )
+        capped = client.post(
+            "/v1/pages",
+            headers=_auth(),
+            json=_index_payload(_pdf_bytes(pages=11), max_pages=50),
+        )
+        invalid_request = client.post(
+            "/v1/pages",
+            headers=_auth(),
+            json=_index_payload(_pdf_bytes(pages=1), max_pages=51),
+        )
+
+        service.app.dependency_overrides[service.get_runtime] = lambda: config
+        lower_config_ten = client.post(
+            "/v1/pages", headers=_auth(), json=_index_payload(_pdf_bytes(pages=10))
+        )
+        lower_config_eleven = client.post(
+            "/v1/pages", headers=_auth(), json=_index_payload(_pdf_bytes(pages=11))
+        )
+
+    assert too_many.status_code == 413
+    assert too_many.json()["error"]["code"] == "too_many_pages"
+    assert limited.status_code == 413
+    assert limited.json()["error"]["code"] == "too_many_pages"
+    assert capped.status_code == 200
+    assert capped.json() == {"pages": 11}
+    assert invalid_request.status_code == 422
+    assert invalid_request.json()["error"]["code"] == "invalid_request"
+    assert lower_config_ten.status_code == 200
+    assert lower_config_ten.json() == {"pages": 10}
+    assert lower_config_eleven.status_code == 413
+    assert lower_config_eleven.json()["error"]["code"] == "too_many_pages"
+
+
+def test_private_pages_enforces_five_mebibyte_upload_cap(worker_context):
+    config, _store = worker_context
+    service.app.dependency_overrides[service.get_runtime] = lambda: _use_default_demo_worker_limits(
+        config
+    )
+    source = _pdf_bytes(pages=1)
+    at_limit = source + b" " * (MAX_WORKER_PDF_BYTES - len(source))
+    over_limit = at_limit + b" "
+    with TestClient(service.app) as client:
+        accepted = client.post("/v1/pages", headers=_auth(), json=_index_payload(at_limit))
+        rejected = client.post("/v1/pages", headers=_auth(), json=_index_payload(over_limit))
+
+    assert len(at_limit) == MAX_WORKER_PDF_BYTES
+    assert accepted.status_code == 200
+    assert accepted.json() == {"pages": 1}
+    assert rejected.status_code == 413
+    assert rejected.json()["error"]["code"] == "pdf_too_large"
+
+
+def test_private_pages_matches_private_pdf_errors_without_side_effects(worker_context, monkeypatch):
+    _config, _store = worker_context
+    source = _pdf_bytes(pages=1)
+    calls = []
+
+    def forbidden(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise AssertionError("preflight must not touch providers, storage or indexing")
+
+    monkeypatch.setattr(service, "process_document", forbidden)
+    monkeypatch.setattr(service, "_worker_store", forbidden)
+    monkeypatch.setattr(service, "_worker_tracker", forbidden)
+    with TestClient(service.app) as client:
+        bad_base64 = client.post(
+            "/v1/pages",
+            headers=_auth(),
+            json={**_index_payload(source), "pdf_base64": "%%%"},
+        )
+        mismatch = client.post(
+            "/v1/pages",
+            headers=_auth(),
+            json={**_index_payload(source), "document_id": "0" * 64},
+        )
+        not_pdf = client.post("/v1/pages", headers=_auth(), json=_index_payload(b"not a pdf"))
+        unreadable = client.post(
+            "/v1/pages", headers=_auth(), json=_index_payload(b"%PDF-not-a-real-pdf")
+        )
+        unsupported = client.post(
+            "/v1/pages",
+            headers=_auth(),
+            json={**_index_payload(source), "strategy": "other"},
+        )
+        hybrid = client.post(
+            "/v1/pages",
+            headers=_auth(),
+            json={**_index_payload(source), "strategy": "hybrid"},
+        )
+
+    assert bad_base64.status_code == 422
+    assert bad_base64.json()["error"]["code"] == "invalid_pdf_base64"
+    assert mismatch.status_code == 422
+    assert mismatch.json()["error"]["code"] == "document_id_mismatch"
+    assert not_pdf.status_code == 422
+    assert not_pdf.json()["error"]["code"] == "invalid_pdf"
+    assert unreadable.status_code == 422
+    assert unreadable.json()["error"]["code"] == "invalid_pdf"
+    assert unsupported.status_code == 422
+    assert unsupported.json()["error"]["code"] == "unsupported_strategy"
+    assert hybrid.status_code == 501
+    assert hybrid.json()["error"]["code"] == "strategy_unavailable"
+    assert calls == []
+
+
+def test_private_pages_preflight_runs_during_indexing_and_is_bounded(worker_context):
+    _config, _store = worker_context
+    payload = _index_payload(_pdf_bytes(pages=1))
+    assert service._INDEX_GATE.acquire(blocking=False)
+    try:
+        with TestClient(service.app) as client:
+            during_index = client.post("/v1/pages", headers=_auth(), json=payload)
+            index_busy = client.post("/v1/index", headers=_auth(), json=payload)
+    finally:
+        service._INDEX_GATE.release()
+    assert during_index.status_code == 200
+    assert during_index.json() == {"pages": 1}
+    assert index_busy.status_code == 429
+    assert index_busy.json()["error"]["code"] == "worker_busy"
+
+    assert service._PAGES_GATE.acquire(blocking=False)
+    try:
+        with TestClient(service.app) as client:
+            concurrent = client.post("/v1/pages", headers=_auth(), json=payload)
+    finally:
+        service._PAGES_GATE.release()
+    assert concurrent.status_code == 429
+    assert concurrent.json()["error"]["code"] == "worker_busy"

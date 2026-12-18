@@ -143,7 +143,7 @@ def test_private_worker_roundtrips_index_and_skips_document_parse_and_embedding(
     "config",
     [
         Config(worker=WorkerConfig(max_pdf_bytes=5 * 1024 * 1024 + 1)),
-        Config(worker=WorkerConfig(max_pages=11)),
+        Config(worker=WorkerConfig(max_pages=51)),
         Config(parser=ParserConfig(timeout_s=float("inf"))),
         Config(llm=LLMConfig(timeout_s=float("inf"))),
         Config(llm=LLMConfig(max_output_tokens=2049)),
@@ -172,6 +172,7 @@ def test_worker_auth_health_and_openapi(worker_config):
             "/v1/answer",
             "/v1/index",
             "/v1/index/progress",
+            "/v1/pages",
             "/v1/ask",
             "/v1/crop",
         }
