@@ -378,6 +378,55 @@ def test_vector_ask_merges_multiple_documents_without_loading_graphs(worker_cont
     assert store.graph_loads == 0
 
 
+@pytest.mark.parametrize("strategy", ["kg", "vector"])
+@pytest.mark.parametrize("stream", [False, True])
+def test_multi_document_ask_fails_closed_when_one_document_lacks_its_required_index(
+    worker_context, monkeypatch, strategy, stream
+):
+    config, store = worker_context
+    embedder = FakeEmbedder()
+    embedder_loads = []
+    monkeypatch.setattr(
+        service,
+        "load_embedder",
+        lambda embedding, tracker: embedder_loads.append(embedding) or embedder,
+    )
+    llm = FakeLLM()
+    monkeypatch.setattr(pipeline, "OpenAICompatibleClient", lambda _config, _tracker: llm)
+    documents = [
+        _seed_document(store, _pdf_bytes("First")),
+        _seed_document(store, _pdf_bytes("Second")),
+    ]
+    for document in documents:
+        store.save_graph(OWNER, document.document_id, build_turtle(document.inventory, OWNER))
+        store.save_vectors(
+            OWNER,
+            document.document_id,
+            build_vector_artifact(document, config, embedder),
+        )
+    second = documents[1]
+    if strategy == "kg":
+        store.graphs.pop((OWNER, second.document_id))
+    else:
+        store.vectors.pop((OWNER, second.document_id))
+    payload = {
+        "owner_id": OWNER,
+        "document_ids": [document.document_id for document in documents],
+        "strategy": strategy,
+        "question": "Which visual shows revenue growth?",
+        "stream": stream,
+    }
+
+    with TestClient(service.app) as client:
+        response = client.post("/v1/ask", headers=_auth(), json=payload)
+
+    assert response.status_code == 502
+    expected_code = "artifact_invalid" if strategy == "kg" else "vector_data_unavailable"
+    assert response.json()["error"]["code"] == expected_code
+    assert embedder_loads == []
+    assert llm.calls == llm.stream_calls == []
+
+
 def test_vector_ask_fails_closed_when_stored_vectors_are_missing_or_inconsistent(
     worker_context, monkeypatch
 ):

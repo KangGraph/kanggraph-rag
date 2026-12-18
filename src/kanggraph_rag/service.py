@@ -37,6 +37,7 @@ from pydantic import (
 from starlette.background import BackgroundTask
 
 from .config import (
+    MAX_WORKER_ASK_DOCUMENTS,
     MAX_WORKER_CONCURRENT_INDEXES,
     MAX_WORKER_CROP_BYTES,
     MAX_WORKER_INDEX_BYTES,
@@ -221,8 +222,8 @@ class PrivateAskRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     owner_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
-    document_ids: list[str] = Field(min_length=1, max_length=32)
-    strategy: str = Field(min_length=1, max_length=32)
+    document_ids: list[str] = Field(min_length=1, max_length=MAX_WORKER_ASK_DOCUMENTS)
+    strategy: str = Field(default="kg", min_length=1, max_length=32)
     question: str = Field(min_length=1, max_length=MAX_WORKER_QUESTION_CHARS)
     stream: StrictBool = False
 
@@ -1821,7 +1822,8 @@ def crop_private_document(
     request: PrivateCropRequest,
     config: Annotated[Config, Depends(get_runtime)],
 ) -> Response:
-    if not _INDEX_GATE.acquire(blocking=False):
+    # Browsers request all citation thumbnails together; serialize short bursts.
+    if not _INDEX_GATE.acquire(timeout=2):
         raise WorkerAPIError(429, "worker_busy", "Worker is busy; retry later")
     try:
         try:
