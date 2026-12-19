@@ -13,7 +13,9 @@ KAN-16's retrieval: the existing set can reach units from an asset or a section 
 an entity to the units that mention it, cannot list a document's entity names (indexed and owned in
 Python, never fuzzy matched in SPARQL), cannot read a document's ``kg:ownerId`` so that the
 retriever checks scope in code instead of trusting the caller, and cannot resolve the "Figure 3" a
-question names to the asset whose own caption declares that number.
+question names to the asset whose own caption declares that number. ``page_entities`` is KAN-38's
+reverse direction: the same-owner entities a page mentions or explains, used when selected PDFs
+have derived cross-PDF links.
 """
 
 from __future__ import annotations
@@ -291,6 +293,26 @@ SELECT DISTINCT ?node ?nodeType ?relation ?page ?chunkId WHERE {{
   OPTIONAL {{ ?node kg:chunkId ?chunkId }}
 }}
 ORDER BY ?relation ?node
+""",
+)
+
+PAGE_ENTITIES = Template(
+    name="page_entities",
+    parameters={"unit": "iri", "owner": "literal"},
+    body=f"""PREFIX kg: <{kg.KG}>
+SELECT DISTINCT ?entity ?relation WHERE {{
+  {_VALUES}
+  {{
+    ?unit kg:mentions ?entity .
+    BIND("mentions" AS ?relation)
+  }} UNION {{
+    ?unit kg:explains ?entity .
+    BIND("explains" AS ?relation)
+  }}
+  ?entity a kg:Entity ;
+          kg:ownerId ?owner .
+}}
+ORDER BY ?relation ?entity
 """,
 )
 
@@ -608,6 +630,7 @@ TEMPLATES = {
         CO_OCCURRING,
         EVIDENCE_FOR,
         MENTIONED_UNITS,
+        PAGE_ENTITIES,
         ENTITY_NAMES,
         DOCUMENT_OWNERS,
         CHUNK_NODES,

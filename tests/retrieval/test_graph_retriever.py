@@ -15,7 +15,13 @@ from kanggraph_rag.graph.query import load_document_graph
 from kanggraph_rag.graph.semantic import semantic_payload
 from kanggraph_rag.retrieval.graph import GraphRetriever, GraphScopeError
 from kanggraph_rag.tracker import Tracker
-from kanggraph_rag.types import Chunk, DocumentInventory, InventoryPage, RetrievedChunk
+from kanggraph_rag.types import (
+    Chunk,
+    DocumentAsset,
+    DocumentInventory,
+    InventoryPage,
+    RetrievedChunk,
+)
 from kanggraph_rag.worker_storage import WorkerDocument, chunks_from_inventory, evidence_chunks
 
 ANALYSIS = '{"entities": [], "aliases": [], "question_type": "factual", "relations": []}'
@@ -676,3 +682,355 @@ def test_expansion_at_the_node_cap_records_no_edge_to_a_missing_node(tmp_path):
     assert entity in runner.trace["unresolved_nodes"]
     runner._children[entity].append(f"{document_iri(inventory.doc_id)}page/9")
     assert runner._chunk_for(runner._nodes[entity]) is None
+
+
+def cross_document_pair():
+    """Two documents whose unlinked graphs share one exact-normalised entity name."""
+    first = make_inventory(
+        "first.pdf",
+        pages=[
+            InventoryPage(
+                page_number=1,
+                markdown="Zephyr manual mentions the launch window in a note.",
+                blocks=[heading("Zephyr manual", 40.0)],
+            )
+        ],
+    )
+    second = make_inventory(
+        "second.pdf",
+        pages=[
+            InventoryPage(
+                page_number=1,
+                markdown="Unrelated weather notes.",
+                blocks=[heading("Weather", 40.0)],
+            )
+        ],
+        assets=[
+            DocumentAsset(
+                asset_id="asset-0001",
+                type="figure",
+                page_number=1,
+                caption="Figure 1: launch window chart.",
+            )
+        ],
+    )
+
+    def semantic(document):
+        if document.doc_id == first.doc_id:
+            units = (mentions(first, 1, entity("Launch Window", aliases=["LW"])),)
+        else:
+            units = (
+                UnitExtraction(
+                    unit="asset/asset-0001",
+                    page=1,
+                    kind="visual",
+                    excerpt="Figure 1: launch window chart.",
+                    entities=(entity("launch window"),),
+                    model_id="test/model-returned",
+                ),
+            )
+        return semantic_payload(
+            document,
+            DocumentExtraction(doc_id=document.doc_id, units=units),
+        )
+
+    return first, second, semantic
+
+
+def cross_asset_chunk(inventory: DocumentInventory) -> str:
+    return next(
+        chunk.id for chunk in chunks_from_inventory(inventory) if chunk.asset_id == "asset-0001"
+    )
+
+
+def test_cross_pdf_alias_bridge_reaches_the_second_pdfs_visual_evidence(tmp_path):
+    first, second, semantic = cross_document_pair()
+    runner = retriever(
+        tmp_path,
+        graph_store([first, second], semantic=semantic),
+        {first.doc_id: canonical(first), second.doc_id: canonical(second)},
+        llm=FakeLLM(
+            text='{"entities": ["LW"], "aliases": [], "question_type": "factual", "relations": []}'
+        ),
+    )
+
+    retrieved = runner.retrieve("What does LW label?")
+
+    ids = chunks(retrieved)
+    target_chunk = cross_asset_chunk(second)
+    assert ids[0] == f"{first.doc_id}-p1-0"
+    assert target_chunk in ids
+    assert retrieved[[item.chunk.id for item in retrieved].index(target_chunk)].chunk.page == 1
+    target_iri = f"{document_iri(second.doc_id)}entity/launch-window"
+    steps = runner.trace["derived_cross_pdf_steps"]
+    assert steps == [
+        {
+            "entity": target_iri,
+            "normalized_name": "launch window",
+            "source_entity": f"{document_iri(first.doc_id)}entity/launch-window",
+            "source_document": first.doc_id,
+            "target_document": second.doc_id,
+            "derived": True,
+            "hop": 1,
+        }
+    ]
+    derived_expansion = next(
+        entry for entry in runner.trace["expansions"] if entry["template"] == "derived_same_as"
+    )
+    assert derived_expansion["derived"] is True
+    assert derived_expansion["source_document"] == first.doc_id
+    assert derived_expansion["target_documents"] == [second.doc_id]
+    ranked = {entry["node"]: entry for entry in runner.trace["ranked"]}
+    assert ranked[target_iri]["derived"] is True
+    assert ranked[target_iri]["cross_document"] is True
+    assert ranked[target_iri]["cross_document_weight"] == 1
+    assert runner.trace["ranking_weights"] == {"cross_document": 1}
+
+
+def test_cross_pdf_keyword_page_match_bridges_through_a_page_mention(tmp_path):
+    first, second, semantic = cross_document_pair()
+    runner = retriever(
+        tmp_path,
+        graph_store([first, second], semantic=semantic),
+        {first.doc_id: canonical(first), second.doc_id: canonical(second)},
+        llm=FakeLLM(text=ANALYSIS),
+    )
+
+    retrieved = runner.retrieve("What does zephyr describe?")
+
+    ids = chunks(retrieved)
+    target_chunk = cross_asset_chunk(second)
+    assert f"{first.doc_id}-p1-0" in ids
+    assert target_chunk in ids
+    assert runner.trace["seeds"]["keyword"] == [f"{document_iri(first.doc_id)}page/1"]
+    assert runner.trace["derived_cross_pdf_steps"][0]["source_document"] == first.doc_id
+    assert runner.trace["derived_cross_pdf_steps"][0]["target_document"] == second.doc_id
+    assert any(entry["template"] == "page_entities" for entry in runner.trace["expansions"])
+
+
+def test_unselected_and_foreign_graphs_add_nothing_and_raise_nothing(tmp_path):
+    first, second, semantic = cross_document_pair()
+    extra = make_inventory(
+        "extra.pdf",
+        pages=[
+            InventoryPage(
+                page_number=1,
+                markdown="Extra document mentions the launch window.",
+            )
+        ],
+    )
+    foreign = make_inventory(
+        "foreign.pdf",
+        pages=[
+            InventoryPage(
+                page_number=1,
+                markdown="Foreign document mentions the launch window.",
+            )
+        ],
+    )
+
+    def scoped_semantic(document):
+        if document.doc_id in {first.doc_id, second.doc_id}:
+            return semantic(document)
+        return semantic_payload(
+            document,
+            DocumentExtraction(
+                doc_id=document.doc_id,
+                units=(mentions(document, 1, entity("Launch Window")),),
+            ),
+        )
+
+    store = graph_store([first, second, extra], semantic=scoped_semantic)
+    load_document_graph(
+        store,
+        document_iri(foreign.doc_id),
+        build_turtle(
+            foreign,
+            "owner-b",
+            semantic_payload(
+                foreign,
+                DocumentExtraction(
+                    doc_id=foreign.doc_id,
+                    units=(mentions(foreign, 1, entity("launch window")),),
+                ),
+            ),
+        ),
+    )
+    runner = retriever(
+        tmp_path,
+        store,
+        {first.doc_id: canonical(first), second.doc_id: canonical(second)},
+        llm=FakeLLM(
+            text='{"entities": ["LW"], "aliases": [], "question_type": "factual", "relations": []}'
+        ),
+    )
+
+    retrieved = runner.retrieve("What does LW label?")
+
+    assert {item.chunk.doc_id for item in retrieved} <= {first.doc_id, second.doc_id}
+    assert runner.trace["documents"] == sorted([first.doc_id, second.doc_id])
+    assert all(
+        step["source_document"] in {first.doc_id, second.doc_id}
+        and step["target_document"] in {first.doc_id, second.doc_id}
+        for step in runner.trace["derived_cross_pdf_steps"]
+    )
+    selected_iris = tuple(document_iri(doc) for doc in (first.doc_id, second.doc_id))
+    assert all(
+        iri.startswith(selected_iris) and peer.startswith(selected_iris)
+        for iri, (_name, peers) in runner._derived_links.items()
+        for peer in peers
+    )
+    extra_iri = document_iri(extra.doc_id)
+    foreign_iri = document_iri(foreign.doc_id)
+    assert all(
+        not entry["node"].startswith((extra_iri, foreign_iri)) for entry in runner.trace["ranked"]
+    )
+
+
+def test_cross_pdf_neighbour_cannot_displace_a_stronger_same_pdf_match(tmp_path):
+    first, second, semantic = cross_document_pair()
+    documents = {first.doc_id: canonical(first), second.doc_id: canonical(second)}
+    alias = '{"entities": ["LW"], "aliases": [], "question_type": "factual", "relations": []}'
+    capped = retriever(
+        tmp_path,
+        graph_store([first, second], semantic=semantic),
+        documents,
+        max_nodes=2,
+        llm=FakeLLM(text=alias),
+    )
+
+    retrieved = capped.retrieve("What does LW label?")
+
+    assert chunks(retrieved) == [f"{first.doc_id}-p1-0"]
+    assert capped.trace["node_count"] <= 2
+    assert cross_asset_chunk(second) not in chunks(retrieved)
+    assert capped.trace["derived_cross_pdf_steps"] == []
+    ranked = capped.trace["ranked"]
+    assert [entry["node"].split("/doc/")[-1] for entry in ranked[:2]] == [
+        f"{first.doc_id}/entity/launch-window",
+        f"{first.doc_id}/page/1",
+    ]
+    assert all(entry["cross_document"] is False for entry in ranked)
+
+    expanded = retriever(
+        tmp_path,
+        graph_store([first, second], semantic=semantic),
+        documents,
+        llm=FakeLLM(text=alias),
+    )
+    results = expanded.retrieve("What does LW label?")
+    assert cross_asset_chunk(second) in chunks(results)
+    ranked_nodes = [entry["node"] for entry in expanded.trace["ranked"]]
+    source_entity = f"{document_iri(first.doc_id)}entity/launch-window"
+    target_entity = f"{document_iri(second.doc_id)}entity/launch-window"
+    target_asset = f"{document_iri(second.doc_id)}asset/asset-0001"
+    assert ranked_nodes.index(source_entity) < ranked_nodes.index(target_entity)
+    assert ranked_nodes.index(target_entity) < ranked_nodes.index(target_asset)
+    by_node = {entry["node"]: entry for entry in expanded.trace["ranked"]}
+    assert by_node[target_asset]["cross_document"] is True
+    assert by_node[target_asset]["cross_document_weight"] == 1
+    assert by_node[source_entity]["cross_document_weight"] == 0
+
+
+def test_single_document_retrieval_is_unchanged_by_cross_pdf_derivation(tmp_path):
+    inventory = structure_document()
+    runner = retriever(
+        tmp_path,
+        graph_store([inventory], semantic=pipeline_mentions),
+        {inventory.doc_id: canonical(inventory)},
+        llm=FakeLLM(
+            text=(
+                '{"entities": ["Pipeline"], "aliases": [], '
+                '"question_type": "factual", "relations": []}'
+            )
+        ),
+    )
+
+    retrieved = runner.retrieve("What does the pipeline show about accuracy?")
+
+    assert [item.chunk.id for item in retrieved] == [
+        f"{inventory.doc_id}-p1-0",
+        f"{inventory.doc_id}-p2-0",
+        f"{inventory.doc_id}-p1-1",
+        f"{inventory.doc_id}-p2-1",
+    ]
+    assert [item.rank for item in retrieved] == [1, 2, 3, 4]
+    assert runner.trace["derived_cross_pdf_steps"] == []
+    assert runner._derived_links == {}
+    assert all(
+        entry["derived"] is False
+        and entry["cross_document"] is False
+        and entry["cross_document_weight"] == 0
+        for entry in runner.trace["ranked"]
+    )
+    assert all(
+        entry["template"] not in {"derived_same_as", "page_entities"}
+        for entry in runner.trace["expansions"]
+    )
+
+
+def test_hybrid_follows_the_same_derived_cross_pdf_link(tmp_path):
+    first, second, semantic = cross_document_pair()
+    first_chunks = canonical(first)
+    second_chunks = canonical(second)
+    seed = next(chunk for chunk in first_chunks if chunk.kind == "text")
+    runner = retriever(
+        tmp_path,
+        graph_store([first, second], semantic=semantic),
+        {first.doc_id: first_chunks, second.doc_id: second_chunks},
+        top_k=5,
+    )
+
+    retrieved = runner.retrieve(
+        "What does LW label?",
+        vector_seeds=[RetrievedChunk(chunk=seed, score=0.9, rank=1)],
+    )
+
+    ids = chunks(retrieved)
+    target_chunk = cross_asset_chunk(second)
+    assert seed.id in ids
+    assert target_chunk in ids
+    assert runner.trace["question_analysis"]["mode"] == "deterministic"
+    assert runner.trace["derived_cross_pdf_steps"][0]["target_document"] == second.doc_id
+    assert any(entry["chunk_id"] == target_chunk for entry in runner.trace["fusion"]["graph"])
+    ranked_target = next(
+        entry for entry in runner.trace["ranked"] if entry["chunk_id"] == target_chunk
+    )
+    assert ranked_target["cross_document"] is True
+    assert ranked_target["cross_document_weight"] == 1
+
+
+def test_derived_links_compare_normalised_primary_names_not_aliases(tmp_path):
+    first = make_inventory(
+        "aliased.pdf",
+        pages=[InventoryPage(page_number=1, markdown="First mentions the launch window.")],
+    )
+    second = make_inventory(
+        "alias-only.pdf",
+        pages=[InventoryPage(page_number=1, markdown="Second mentions LW.")],
+    )
+
+    def semantic(document):
+        name = entity("Launch Window", aliases=["LW"]) if document is first else entity("LW")
+        return semantic_payload(
+            document,
+            DocumentExtraction(
+                doc_id=document.doc_id,
+                units=(mentions(document, 1, name),),
+            ),
+        )
+
+    runner = retriever(
+        tmp_path,
+        graph_store([first, second], semantic=semantic),
+        {first.doc_id: canonical(first), second.doc_id: canonical(second)},
+        llm=FakeLLM(
+            text='{"entities": ["LW"], "aliases": [], "question_type": "factual", "relations": []}'
+        ),
+    )
+
+    runner.retrieve("What does LW mean?")
+
+    assert runner._derived_links == {}
+    assert runner.trace["derived_cross_pdf_steps"] == []
+    assert all(entry["template"] != "derived_same_as" for entry in runner.trace["expansions"])

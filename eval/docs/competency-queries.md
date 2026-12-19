@@ -157,6 +157,8 @@ target visual asset and page. All 15 paths were found. This is an evidence check
 - CQ4 depends on `kg:sameAs` links being materialized by the graph producer. The frozen artifact
   `graph.ttl` files have none; the offline demo materialises them in memory. CQ4 is direct
   cross-document between the two named graphs, not a transitive walk through unselected documents.
+  KAN-38 production retrieval instead derives same-name links across the selected ask documents at
+  question time without storing them; see [cross-pdf-retrieval.md](cross-pdf-retrieval.md).
 - CQ5 does not use the paid question-analysis model. It ranks entity seeds lexically from
   `question.content_words` plus normalised names/aliases, takes at most four seeds, then orders
   rows by seed score, evidence presence, relation (`depicts`/`refersTo*` before `explains` before
