@@ -25,6 +25,7 @@ from kanggraph_rag.config import load_config as load_rag_config
 from kanggraph_rag.eval.pipelines import config_b, config_c
 from kanggraph_rag.eval.pipelines.config_b import ConfigBPipeline
 from kanggraph_rag.eval.pipelines.config_c import ConfigCPipeline, LocalGraphStore
+from kanggraph_rag.eval.pipelines.protocol import StageError
 from kanggraph_rag.eval.schemas import Document, PipelineRequest
 from kanggraph_rag.graph import extract as extract_module
 from kanggraph_rag.graph import question as question_module
@@ -508,3 +509,106 @@ def test_frozen_inventory_is_read_only_and_scoped_to_manifest(harness, monkeypat
     shutil.copytree(original.artifacts.root, adapter.artifacts.root, dirs_exist_ok=True)
     adapter.prepare([_document()])
     adapter.restore([_document()])
+
+
+def test_config_c_frozen_extraction_cache_reuses_residual_skip_without_model_calls(
+    harness, monkeypatch
+):
+    state, workspace = harness
+    adapter = ConfigCPipeline(
+        {
+            "rag_config_path": "configs/config-c-eval.toml",
+            "artifact_dir": "data/artifacts",
+            "frozen_extraction_cache": True,
+        },
+        workspace,
+    )
+    journal = bind(adapter, workspace, "config-c-frozen")
+    inventory = _inventory(_inventory_parser_identity(adapter.config))
+    skip = "asset/asset-0002 page 1: unparseable reply (residual skip)"
+    unit = extract_module.UnitExtraction(
+        unit="page/1",
+        page=1,
+        kind="text",
+        excerpt="Revenue grows over the year.",
+        entities=(extract_module.ExtractedEntity(name="Revenue", confidence=0.9),),
+        model_id="extract-actual",
+    )
+    key = extract_module.extraction_key(inventory, adapter.config)
+    cache_dir = Path(adapter.config.paths.cache_dir) / "graph-extraction"
+    extract_module.ExtractionCache(cache_dir).save(
+        key,
+        extract_module.DocumentExtraction(
+            doc_id=inventory.doc_id,
+            units=(unit,),
+            skipped=(skip,),
+            model_ids=("extract-actual",),
+        ),
+    )
+    cache_file = cache_dir / f"{key}.json"
+    before = cache_file.read_bytes()
+    monkeypatch.setattr(
+        extract_module,
+        "OpenAICompatibleClient",
+        lambda *args, **kwargs: pytest.fail("frozen extraction constructed a model client"),
+    )
+
+    adapter.prepare([_document()])
+
+    assert state.extractions == 0
+    assert cache_file.read_bytes() == before
+    assert adapter.describe()["comparison_settings"]["extraction_cache"].startswith("frozen")
+    graph = next(adapter.artifacts.root.rglob("graph.ttl")).read_text(encoding="utf-8")
+    assert "Revenue" in graph
+    stages = [
+        event["pipeline_event"]
+        for event in journal.events
+        if event["type"] == "pipeline_event"
+        and event["pipeline_event"].get("type") == "stage"
+        and event["pipeline_event"].get("name") == "graph_extraction"
+    ]
+    assert len(stages) == 1
+    meta = stages[0]["meta"]
+    assert meta["cache_hit"] is True
+    assert meta["unit_count"] == 1
+    assert meta["skipped_count"] == 1
+    assert meta["skipped"] == [skip]
+    assert meta["call_count"] == 0
+    assert meta["cost_usd"] == 0.0 and meta["reported_cost"] == 0.0
+    assert meta["model_ids"] == ["extract-actual"]
+
+
+def test_config_c_frozen_extraction_cache_fails_closed_when_cache_is_absent(harness):
+    state, workspace = harness
+    adapter = ConfigCPipeline(
+        {
+            "rag_config_path": "configs/config-c-eval.toml",
+            "artifact_dir": "data/artifacts",
+            "frozen_extraction_cache": True,
+        },
+        workspace,
+    )
+    bind(adapter, workspace, "config-c-frozen-absent")
+
+    with pytest.raises(StageError, match="frozen graph extraction cache is missing"):
+        adapter.prepare([_document()])
+
+    assert state.extractions == 0
+    cache_dir = Path(adapter.config.paths.cache_dir) / "graph-extraction"
+    assert not cache_dir.exists() or not list(cache_dir.glob("*.json"))
+    assert not list(adapter.artifacts.root.rglob("graph.ttl"))
+
+
+def test_config_c_frozen_extraction_cache_is_an_explicit_boolean_option(harness):
+    _state, workspace = harness
+    with pytest.raises(ValueError, match="frozen_extraction_cache must be a boolean"):
+        ConfigCPipeline(
+            {
+                "rag_config_path": "configs/config-c-eval.toml",
+                "artifact_dir": "data/artifacts",
+                "frozen_extraction_cache": "yes",
+            },
+            workspace,
+        )
+    normal = pipeline(workspace)
+    assert "extraction_cache" not in normal.describe()["comparison_settings"]

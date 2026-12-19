@@ -139,6 +139,22 @@ def test_extraction_refuses_a_reply_it_cannot_trust(text: str):
         parse_reply(text)
 
 
+def test_extraction_keeps_valid_entities_beyond_the_prompt_guidance_caps():
+    entities = [
+        {"name": f"Entity {index}", "aliases": [f"E{index}"], "confidence": 0.5}
+        for index in range(33)
+    ]
+    entities[0]["name"] = "A" * 200
+    entities[0]["aliases"] = [f"alias {index}" for index in range(11)]
+
+    parsed = parse_reply(json.dumps({"entities": entities}))
+
+    assert len(parsed.entities) == 33
+    assert parsed.entities[0].name == "A" * 200
+    assert parsed.entities[0].aliases == [f"alias {index}" for index in range(11)]
+    assert parsed.entities[-1].name == "Entity 32"
+
+
 def test_extraction_calls_once_per_page_and_once_per_visual_asset(
     inventory: DocumentInventory, owner: str, tmp_path
 ):
@@ -289,6 +305,187 @@ def test_extraction_second_run_with_the_same_settings_buys_no_calls(
     assert first.calls == 3 and second_llm.calls == []
     assert second.calls == 0 and second.cache_hit is True
     assert second.units == first.units
+
+
+def test_extraction_retries_a_cached_skip_without_rebuying_its_successful_siblings(
+    inventory: DocumentInventory, owner: str, tmp_path
+):
+    images = {"asset-0002": (b"crop", "image/png")}
+
+    def malformed_page_two(prompt: str, attempt: int) -> LLMResponse:
+        del attempt
+        if "Page 2 of " in prompt:
+            return LLMResponse(
+                text="not json at all",
+                model_id="test/model-returned",
+                usage=USAGE,
+                finish_reason="stop",
+            )
+        return reply([entity("Pipeline")])
+
+    first_llm = ScriptedLLM(malformed_page_two)
+    first = run_extraction(inventory, PRICED, first_llm, tmp_path, images=images)
+    assert first.calls == 4 and len(first.skipped) == 1
+    assert [unit.unit for unit in first.units] == [
+        "page/1",
+        "page/3",
+        "asset/asset-0002",
+    ]
+    assert first.skipped[0].startswith("page/2 page 2: unparseable reply")
+
+    calls: list[str] = []
+
+    def repaired_page_two(prompt: str, attempt: int) -> LLMResponse:
+        del attempt
+        calls.append(prompt)
+        assert "Page 2 of " in prompt
+        return reply([entity("Retried", 0.7)])
+
+    second_llm = ScriptedLLM(repaired_page_two)
+    second = run_extraction(inventory, PRICED, second_llm, tmp_path, images=images)
+
+    assert len(second_llm.calls) == 1 and len(calls) == 1
+    assert second.cache_hit is False
+    assert second.calls == 1
+    assert second.cost_usd == pytest.approx((100 * 2.0 + 20 * 4.0) / 1_000_000)
+    assert second.reported_cost == pytest.approx(0.25)
+    assert second.skipped == ()
+    assert [unit.unit for unit in second.units] == [
+        "page/1",
+        "page/2",
+        "page/3",
+        "asset/asset-0002",
+    ]
+    assert second.unit("page/2") is not None
+    page_two = second.unit("page/2")
+    page_one = second.unit("page/1")
+    assert page_two is not None and page_one is not None
+    assert [item.name for item in page_two.entities] == ["Retried"]
+    assert [item.name for item in page_one.entities] == ["Pipeline"]
+
+    def forbidden_call(prompt: str, attempt: int) -> LLMResponse:
+        raise AssertionError(f"complete cache was re-called: {prompt[:40]} {attempt}")
+
+    third_llm = ScriptedLLM(forbidden_call)
+    third = run_extraction(inventory, PRICED, third_llm, tmp_path, images=images)
+    assert third_llm.calls == []
+    assert third.cache_hit is True and third.calls == 0
+    assert third.cost_usd == 0.0 and third.reported_cost == 0.0
+    assert third.units == second.units
+    assert third.skipped == ()
+
+
+def test_frozen_extraction_reuses_a_residual_skip_without_calls_or_cache_write(
+    inventory: DocumentInventory, owner: str, tmp_path, monkeypatch
+):
+    images = {"asset-0002": (b"crop", "image/png")}
+
+    def malformed_page_two(prompt: str, attempt: int) -> LLMResponse:
+        del attempt
+        if "Page 2 of " in prompt:
+            return LLMResponse(
+                text="not json at all",
+                model_id="test/model-returned",
+                usage=USAGE,
+                finish_reason="stop",
+            )
+        return reply([entity("Pipeline")])
+
+    first = run_extraction(
+        inventory, PRICED, ScriptedLLM(malformed_page_two), tmp_path, images=images
+    )
+    assert len(first.skipped) == 1
+    cache_dir = tmp_path / "cache"
+    cache_file = next(cache_dir.glob("*.json"))
+    before = cache_file.read_bytes()
+
+    monkeypatch.setattr(
+        extract,
+        "OpenAICompatibleClient",
+        lambda *args, **kwargs: pytest.fail("frozen extraction constructed a model client"),
+    )
+    tracker = Tracker(tmp_path / "frozen.jsonl", "run-frozen")
+    frozen = extract.extract_semantics(
+        inventory,
+        {},
+        PRICED,
+        tracker,
+        cache=ExtractionCache(cache_dir),
+        frozen_cache=True,
+    )
+
+    assert frozen.cache_hit is True
+    assert frozen.calls == 0
+    assert frozen.cost_usd == 0.0 and frozen.reported_cost == 0.0
+    assert frozen.units == first.units
+    assert frozen.skipped == first.skipped
+    assert frozen.model_ids == first.model_ids
+    assert cache_file.read_bytes() == before
+    assert list(cache_dir.glob("*.json")) == [cache_file]
+
+    stage = json.loads((tmp_path / "frozen.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert stage["type"] == "stage" and stage["name"] == "graph_extraction"
+    meta = stage["meta"]
+    assert meta["cache_hit"] is True
+    assert meta["unit_count"] == len(first.units)
+    assert meta["skipped_count"] == 1
+    assert meta["skipped"] == list(first.skipped)
+    assert meta["call_count"] == 0
+    assert meta["cost_usd"] == 0.0 and meta["reported_cost"] == 0.0
+    assert meta["model_ids"] == list(first.model_ids)
+
+
+def test_frozen_extraction_fails_closed_on_absent_or_mismatched_cache(
+    inventory: DocumentInventory, owner: str, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        extract,
+        "OpenAICompatibleClient",
+        lambda *args, **kwargs: pytest.fail("frozen extraction constructed a model client"),
+    )
+    tracker = Tracker(tmp_path / "frozen.jsonl", "run-frozen")
+    absent = ExtractionCache(tmp_path / "empty-cache")
+    with pytest.raises(ValueError, match="frozen graph extraction cache is missing or invalid"):
+        extract.extract_semantics(inventory, {}, PRICED, tracker, cache=absent, frozen_cache=True)
+    assert not (tmp_path / "empty-cache").exists()
+
+    run_extraction(inventory, PRICED, extraction_llm({}), tmp_path)
+    changed = replace(PRICED, extraction=replace(PRICED.extraction, model="test/other-model"))
+    with pytest.raises(ValueError, match="frozen graph extraction cache is missing or invalid"):
+        extract.extract_semantics(
+            inventory,
+            {},
+            changed,
+            tracker,
+            cache=ExtractionCache(tmp_path / "cache"),
+            frozen_cache=True,
+        )
+
+
+def test_frozen_extraction_refuses_an_incomplete_cache_entry(
+    inventory: DocumentInventory, owner: str, tmp_path, monkeypatch
+):
+    run_extraction(inventory, PRICED, extraction_llm({}), tmp_path)
+    cache_dir = tmp_path / "cache"
+    cache_file = next(cache_dir.glob("*.json"))
+    payload = json.loads(cache_file.read_text(encoding="utf-8"))
+    payload["units"] = [unit for unit in payload["units"] if unit["unit"] != "page/1"]
+    cache_file.write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(
+        extract,
+        "OpenAICompatibleClient",
+        lambda *args, **kwargs: pytest.fail("frozen extraction constructed a model client"),
+    )
+
+    with pytest.raises(ValueError, match="incomplete: missing page/1"):
+        extract.extract_semantics(
+            inventory,
+            {},
+            PRICED,
+            Tracker(tmp_path / "frozen.jsonl", "run-frozen"),
+            cache=ExtractionCache(cache_dir),
+            frozen_cache=True,
+        )
 
 
 def test_extraction_prices_each_call_and_records_the_document_total(
