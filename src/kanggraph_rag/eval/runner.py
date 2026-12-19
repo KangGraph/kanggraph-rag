@@ -57,6 +57,7 @@ def run(config, root: Path, run_id=None, resume=None, _checkpoint=lambda stage: 
         raise ValueError("run directory already exists; use --resume or a new ID")
     manifest = prepare(config, root)
     dataset = Dataset.model_validate(manifest["dataset"])
+    selected = select_samples(config, dataset)
     pipeline = plugin(config.pipeline.factory)(config.pipeline.options, root)
     extractor = plugin(config.extractor.factory)(config.extractor.options, root)
     expected_dataset = "fixture" if config.run.mode == "fixture" else "benchmark"
@@ -104,6 +105,13 @@ def run(config, root: Path, run_id=None, resume=None, _checkpoint=lambda stage: 
                         "extractor_metadata": extractor_metadata,
                         "scorer": VERSION,
                         "max_questions": config.run.max_questions,
+                        # Only a run that names its questions carries the key, so the hash of
+                        # every other run stays what it was.
+                        **(
+                            {"question_ids": sorted(config.run.question_ids)}
+                            if config.run.question_ids is not None
+                            else {}
+                        ),
                     }
                 ),
                 manifest=manifest,
@@ -124,7 +132,6 @@ def run(config, root: Path, run_id=None, resume=None, _checkpoint=lambda stage: 
                     strategy=config.strategy,
                     manifest_hash=manifest["manifest_hash"],
                 )
-            selected = dataset.samples[: config.run.max_questions]
             selected_ids = {doc_id for sample in selected for doc_id in sample.document_ids}
             documents = [d for d in dataset.documents if d.document_id in selected_ids]
             was_prepared = tracker.last("preparation_done") is not None
@@ -235,6 +242,17 @@ def run(config, root: Path, run_id=None, resume=None, _checkpoint=lambda stage: 
             tracker.append("invocation_end", elapsed_ms=(time.perf_counter() - invocation) * 1000)
             metrics = export(tracker.events, directory)
     return directory, metrics
+
+
+def select_samples(config, dataset):
+    """The samples a run answers: the named ones, or else the first ``max_questions``."""
+    if config.run.question_ids is None:
+        return dataset.samples[: config.run.max_questions]
+    wanted = set(config.run.question_ids)
+    unknown = sorted(wanted - {sample.sample_id for sample in dataset.samples})
+    if unknown:
+        raise ValueError(f"run.question_ids are not in the frozen manifest: {unknown[:3]}")
+    return [sample for sample in dataset.samples if sample.sample_id in wanted]
 
 
 def _stage(tracker, config, stage, sample_id, call, result_class):
