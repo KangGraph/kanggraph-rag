@@ -1,0 +1,9 @@
+workspace: ..
+dataset:
+  factory: kanggraph_rag.eval.loaders.canonical:CanonicalLoader
+  options:
+    source_path: data/m3docvqa-30/dataset.json
+manifest_dir: data/manifests/mmqa-30
+sampling:
+  size: 30
+  seed: 42

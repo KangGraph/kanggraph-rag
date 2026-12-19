@@ -9,3 +9,5 @@ The code is distributed under Apache License 2.0. The upstream license is includ
 `../src/kanggraph_rag/eval/resources/extraction_prompt.md` is the unmodified upstream prompt at the same revision. `../tests/eval/fixtures/upstream_scores.json` contains test inputs and expected scores generated from that pinned scorer; its source hash is included.
 
 Dataset PDFs/annotations are downloaded to the ignored `data/` directory and are not part of this code distribution. Their original source attribution and revision are retained in the manifest. Consult the upstream dataset terms when distributing data.
+
+`../scripts/m3docvqa_30/` pins question IDs of **MultimodalQA** (Talmor et al., 2021, https://github.com/allenai/multimodalqa, commit `4dd14328c6d02a4daa357cc6032915a0b14602e3`) and names and revision IDs of Wikipedia pages. It contains no question text, answer fields or page content. The builder downloads that content into the ignored `data/` directory. The MultimodalQA repository states no licence; Wikipedia text is CC BY-SA and pictures carry their own licences.
