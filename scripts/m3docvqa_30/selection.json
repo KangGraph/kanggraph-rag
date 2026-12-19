@@ -1,0 +1,862 @@
+{
+ "questions": [
+  {
+   "sample_id": "mmqa-01",
+   "qid": "f48153a08b98279b614f8c2cbff63c53",
+   "document_ids": [
+    "History_of_Walmart",
+    "Gus_1976_film",
+    "Brisbane_Heat",
+    "Hammond_Indiana",
+    "Whitney_film"
+   ],
+   "gold_documents": [
+    "Hammond_Indiana",
+    "History_of_Walmart"
+   ],
+   "decoy_documents": [
+    "Gus_1976_film",
+    "Whitney_film",
+    "Brisbane_Heat"
+   ]
+  },
+  {
+   "sample_id": "mmqa-02",
+   "qid": "f6e543bad0cfd5933910a923705275ea",
+   "document_ids": [
+    "PlayStation_Theater",
+    "In_the_Heights",
+    "2013_Los_Angeles_Galaxy_season",
+    "David_Beckham",
+    "A_Film_with_Me_in_It"
+   ],
+   "gold_documents": [
+    "2013_Los_Angeles_Galaxy_season",
+    "David_Beckham"
+   ],
+   "decoy_documents": [
+    "In_the_Heights",
+    "PlayStation_Theater",
+    "A_Film_with_Me_in_It"
+   ]
+  },
+  {
+   "sample_id": "mmqa-03",
+   "qid": "a26e3dd8e5692f59a3e599613948a09c",
+   "document_ids": [
+    "Irandhir_Santos",
+    "A_Film_with_Me_in_It",
+    "Kings_Park_Stadium",
+    "Kevin_James",
+    "Sandy_Wexler"
+   ],
+   "gold_documents": [
+    "Kevin_James",
+    "Sandy_Wexler"
+   ],
+   "decoy_documents": [
+    "Kings_Park_Stadium",
+    "Irandhir_Santos",
+    "A_Film_with_Me_in_It"
+   ]
+  },
+  {
+   "sample_id": "mmqa-04",
+   "qid": "9f774fb3e6ef1f1111a7dd702a0954a9",
+   "document_ids": [
+    "The_Voice_UK_series_6",
+    "Pac_Land",
+    "2013_Vanderbilt_Commodores_football_team",
+    "Angry_All_the_Time",
+    "Carnival_Music"
+   ],
+   "gold_documents": [
+    "Carnival_Music",
+    "Angry_All_the_Time"
+   ],
+   "decoy_documents": [
+    "2013_Vanderbilt_Commodores_football_team",
+    "The_Voice_UK_series_6",
+    "Pac_Land"
+   ]
+  },
+  {
+   "sample_id": "mmqa-05",
+   "qid": "e950ebf7c5f25a971d748b883fc181db",
+   "document_ids": [
+    "Pac_Land",
+    "Mike_Einziger",
+    "Irandhir_Santos",
+    "Calgary_Boomers",
+    "Stampede_Corral"
+   ],
+   "gold_documents": [
+    "Stampede_Corral",
+    "Calgary_Boomers"
+   ],
+   "decoy_documents": [
+    "Mike_Einziger",
+    "Pac_Land",
+    "Irandhir_Santos"
+   ]
+  },
+  {
+   "sample_id": "mmqa-06",
+   "qid": "3c76a1f8ad00a1c6928a65a370f48cbf",
+   "document_ids": [
+    "Irandhir_Santos",
+    "Mass_Effect_3",
+    "Fraser_Clarke_Heston",
+    "Tricia_Helfer",
+    "Brisbane_Heat"
+   ],
+   "gold_documents": [
+    "Tricia_Helfer",
+    "Mass_Effect_3"
+   ],
+   "decoy_documents": [
+    "Fraser_Clarke_Heston",
+    "Irandhir_Santos",
+    "Brisbane_Heat"
+   ]
+  },
+  {
+   "sample_id": "mmqa-07",
+   "qid": "c49e7cfc4919fe9ca4a361579c582e39",
+   "document_ids": [
+    "Shaun_of_the_Dead",
+    "The_Voice_UK_series_6",
+    "Mehdi_Mahdavikia",
+    "Harry_Potter_and_the_Prisoner_of_Azkaban_film",
+    "Sheila_Allen_English_actress"
+   ],
+   "gold_documents": [
+    "Harry_Potter_and_the_Prisoner_of_Azkaban_film",
+    "Sheila_Allen_English_actress"
+   ],
+   "decoy_documents": [
+    "Mehdi_Mahdavikia",
+    "The_Voice_UK_series_6",
+    "Shaun_of_the_Dead"
+   ]
+  },
+  {
+   "sample_id": "mmqa-08",
+   "qid": "55a09cd2851312997e76be21d8d91234",
+   "document_ids": [
+    "The_Assailant",
+    "Angry_All_the_Time",
+    "Harry_Potter_and_the_Prisoner_of_Azkaban_film",
+    "Mehdi_Mahdavikia",
+    "Irandhir_Santos"
+   ],
+   "gold_documents": [
+    "Irandhir_Santos",
+    "The_Assailant"
+   ],
+   "decoy_documents": [
+    "Harry_Potter_and_the_Prisoner_of_Azkaban_film",
+    "Angry_All_the_Time",
+    "Mehdi_Mahdavikia"
+   ]
+  },
+  {
+   "sample_id": "mmqa-09",
+   "qid": "e4d1817480e11b2550a4b5138c5502c5",
+   "document_ids": [
+    "Elections_in_Odisha",
+    "Mehdi_Mahdavikia",
+    "Communist_Party_of_India",
+    "Marcy_Harriell",
+    "Sheila_Allen_English_actress"
+   ],
+   "gold_documents": [
+    "Elections_in_Odisha",
+    "Communist_Party_of_India"
+   ],
+   "decoy_documents": [
+    "Marcy_Harriell",
+    "Sheila_Allen_English_actress",
+    "Mehdi_Mahdavikia"
+   ]
+  },
+  {
+   "sample_id": "mmqa-10",
+   "qid": "d276180f6d6d6166df799edbe1d56a0f",
+   "document_ids": [
+    "Harry_Potter_and_the_Prisoner_of_Azkaban_film",
+    "Gillette_Stadium",
+    "Marcy_Harriell",
+    "Dylan_Moran",
+    "In_the_Heights"
+   ],
+   "gold_documents": [
+    "Marcy_Harriell",
+    "In_the_Heights"
+   ],
+   "decoy_documents": [
+    "Harry_Potter_and_the_Prisoner_of_Azkaban_film",
+    "Gillette_Stadium",
+    "Dylan_Moran"
+   ]
+  },
+  {
+   "sample_id": "mmqa-11",
+   "qid": "09aacae91b5e591e78c1920168ab1cb4",
+   "document_ids": [
+    "Main_Tera_Hero",
+    "Sakura_no_Sono",
+    "The_Cherry_Orchard",
+    "Mark_Needham",
+    "Christine_Estabrook"
+   ],
+   "gold_documents": [
+    "Sakura_no_Sono",
+    "The_Cherry_Orchard",
+    "Christine_Estabrook"
+   ],
+   "decoy_documents": [
+    "Mark_Needham",
+    "Main_Tera_Hero"
+   ]
+  },
+  {
+   "sample_id": "mmqa-12",
+   "qid": "2f7dc1705f3baa62fd582c6a9057b88e",
+   "document_ids": [
+    "Mark_Needham",
+    "Kevin_James",
+    "Larry_McCormick_TV",
+    "Bailee_Madison",
+    "Gus_1976_film"
+   ],
+   "gold_documents": [
+    "Larry_McCormick_TV",
+    "Gus_1976_film"
+   ],
+   "decoy_documents": [
+    "Bailee_Madison",
+    "Mark_Needham",
+    "Kevin_James"
+   ]
+  },
+  {
+   "sample_id": "mmqa-13",
+   "qid": "4eafd578403cb1ff22ba09d75a41584a",
+   "document_ids": [
+    "Young_Crazy",
+    "2013_Los_Angeles_Galaxy_season",
+    "The_Sign_of_the_Four",
+    "Kevin_James",
+    "Fraser_Clarke_Heston"
+   ],
+   "gold_documents": [
+    "Fraser_Clarke_Heston",
+    "The_Sign_of_the_Four"
+   ],
+   "decoy_documents": [
+    "Kevin_James",
+    "2013_Los_Angeles_Galaxy_season",
+    "Young_Crazy"
+   ]
+  },
+  {
+   "sample_id": "mmqa-14",
+   "qid": "ef7df13c7532d9880fc6053baf00f280",
+   "document_ids": [
+    "PlayStation_Theater",
+    "Whitney_film",
+    "Pac_Land",
+    "Kings_Park_Stadium",
+    "Main_Tera_Hero"
+   ],
+   "gold_documents": [
+    "Kings_Park_Stadium",
+    "Whitney_film"
+   ],
+   "decoy_documents": [
+    "PlayStation_Theater",
+    "Main_Tera_Hero",
+    "Pac_Land"
+   ]
+  },
+  {
+   "sample_id": "mmqa-15",
+   "qid": "b9aa8fe6d6b1d9dfdf3aeb6b83ff98af",
+   "document_ids": [
+    "Main_Tera_Hero",
+    "Ali_Daei",
+    "Mehdi_Mahdavikia",
+    "Stampede_Corral",
+    "2003_04_Persepolis_F_C_season"
+   ],
+   "gold_documents": [
+    "2003_04_Persepolis_F_C_season",
+    "Ali_Daei",
+    "Mehdi_Mahdavikia"
+   ],
+   "decoy_documents": [
+    "Main_Tera_Hero",
+    "Stampede_Corral"
+   ]
+  },
+  {
+   "sample_id": "mmqa-16",
+   "qid": "a017d0e2dd795d857d74f4117e725b4c",
+   "document_ids": [
+    "Bailee_Madison",
+    "The_Fosters_2013_TV_series",
+    "Shaun_of_the_Dead",
+    "Sandy_Wexler",
+    "Mike_Einziger"
+   ],
+   "gold_documents": [
+    "Bailee_Madison",
+    "The_Fosters_2013_TV_series"
+   ],
+   "decoy_documents": [
+    "Sandy_Wexler",
+    "Mike_Einziger",
+    "Shaun_of_the_Dead"
+   ]
+  },
+  {
+   "sample_id": "mmqa-17",
+   "qid": "9f47244b973db244b5715b6ccf60badf",
+   "document_ids": [
+    "Tricia_Helfer",
+    "Sandy_Wexler",
+    "Tween_Fest",
+    "Tim_Meadows",
+    "Troye_Sivan"
+   ],
+   "gold_documents": [
+    "Tim_Meadows",
+    "Tween_Fest",
+    "Troye_Sivan"
+   ],
+   "decoy_documents": [
+    "Tricia_Helfer",
+    "Sandy_Wexler"
+   ]
+  },
+  {
+   "sample_id": "mmqa-18",
+   "qid": "5f76981c9ceaff75670a0f297a2d2c4e",
+   "document_ids": [
+    "Carnival_Music",
+    "Blue_Smoke_album",
+    "Bailee_Madison",
+    "Mark_Needham",
+    "Sakura_no_Sono"
+   ],
+   "gold_documents": [
+    "Mark_Needham",
+    "Blue_Smoke_album"
+   ],
+   "decoy_documents": [
+    "Carnival_Music",
+    "Sakura_no_Sono",
+    "Bailee_Madison"
+   ]
+  },
+  {
+   "sample_id": "mmqa-19",
+   "qid": "4fabdd794970c085509ff0273db89c13",
+   "document_ids": [
+    "Blue_Smoke_album",
+    "List_of_One_Day_International_cricket_records",
+    "Brisbane_Heat",
+    "Elections_in_Odisha",
+    "Supriya_Shukla"
+   ],
+   "gold_documents": [
+    "List_of_One_Day_International_cricket_records",
+    "Brisbane_Heat"
+   ],
+   "decoy_documents": [
+    "Blue_Smoke_album",
+    "Supriya_Shukla",
+    "Elections_in_Odisha"
+   ]
+  },
+  {
+   "sample_id": "mmqa-20",
+   "qid": "dd9b89314be8f76d84a1ee17dacd1f82",
+   "document_ids": [
+    "Let_It_Bleed",
+    "2013_Vanderbilt_Commodores_football_team",
+    "Gillette_Stadium",
+    "Carnival_Music",
+    "Kevin_James"
+   ],
+   "gold_documents": [
+    "Gillette_Stadium",
+    "2013_Vanderbilt_Commodores_football_team"
+   ],
+   "decoy_documents": [
+    "Carnival_Music",
+    "Let_It_Bleed",
+    "Kevin_James"
+   ]
+  },
+  {
+   "sample_id": "mmqa-21",
+   "qid": "c4fe7e51b95ba2700bff6a1b95a2fda9",
+   "document_ids": [
+    "Frankie_Ballard",
+    "Young_Crazy",
+    "Fraser_Clarke_Heston",
+    "Toru_Iwatani",
+    "Mehdi_Mahdavikia"
+   ],
+   "gold_documents": [
+    "Frankie_Ballard",
+    "Young_Crazy"
+   ],
+   "decoy_documents": [
+    "Toru_Iwatani",
+    "Mehdi_Mahdavikia",
+    "Fraser_Clarke_Heston"
+   ]
+  },
+  {
+   "sample_id": "mmqa-22",
+   "qid": "8b535487aee207fccf01292ee9d86dcd",
+   "document_ids": [
+    "David_Beckham",
+    "Young_Crazy",
+    "Brisbane_Heat",
+    "Main_Tera_Hero",
+    "Supriya_Shukla"
+   ],
+   "gold_documents": [
+    "Supriya_Shukla",
+    "Main_Tera_Hero"
+   ],
+   "decoy_documents": [
+    "Young_Crazy",
+    "David_Beckham",
+    "Brisbane_Heat"
+   ]
+  },
+  {
+   "sample_id": "mmqa-23",
+   "qid": "a2683d2d5cb57888f39f06ed08115ba1",
+   "document_ids": [
+    "Sai_Dharam_Tej",
+    "Secondary_education_in_France",
+    "1969_in_music",
+    "Supreme_film",
+    "David_Beckham"
+   ],
+   "gold_documents": [
+    "Sai_Dharam_Tej",
+    "Supreme_film"
+   ],
+   "decoy_documents": [
+    "Secondary_education_in_France",
+    "David_Beckham",
+    "1969_in_music"
+   ]
+  },
+  {
+   "sample_id": "mmqa-24",
+   "qid": "b655b144610ea391f0f3d186572de8f3",
+   "document_ids": [
+    "1969_in_music",
+    "Let_It_Bleed",
+    "Calgary_Boomers",
+    "2003_04_Persepolis_F_C_season",
+    "Kevin_James"
+   ],
+   "gold_documents": [
+    "1969_in_music",
+    "Let_It_Bleed"
+   ],
+   "decoy_documents": [
+    "2003_04_Persepolis_F_C_season",
+    "Calgary_Boomers",
+    "Kevin_James"
+   ]
+  },
+  {
+   "sample_id": "mmqa-25",
+   "qid": "7b255d8dc60c6c692280a85ebfb30cb3",
+   "document_ids": [
+    "Blue_Smoke_album",
+    "Whitney_film",
+    "Harry_Buck",
+    "Secondary_education_in_France",
+    "Shorty_Awards"
+   ],
+   "gold_documents": [
+    "Secondary_education_in_France",
+    "Harry_Buck"
+   ],
+   "decoy_documents": [
+    "Whitney_film",
+    "Blue_Smoke_album",
+    "Shorty_Awards"
+   ]
+  },
+  {
+   "sample_id": "mmqa-26",
+   "qid": "51681320fc947dc1eac502e8e390a2b4",
+   "document_ids": [
+    "Mike_Einziger",
+    "The_Voice_UK_series_6",
+    "Wake_Me_Up_Avicii_song",
+    "Angry_All_the_Time",
+    "In_the_Heights"
+   ],
+   "gold_documents": [
+    "Wake_Me_Up_Avicii_song",
+    "Mike_Einziger",
+    "The_Voice_UK_series_6"
+   ],
+   "decoy_documents": [
+    "In_the_Heights",
+    "Angry_All_the_Time"
+   ]
+  },
+  {
+   "sample_id": "mmqa-27",
+   "qid": "f7703b97595e6c85b989ce719c6bb279",
+   "document_ids": [
+    "A_Film_with_Me_in_It",
+    "Communist_Party_of_India",
+    "Kings_Park_Stadium",
+    "Toru_Iwatani",
+    "Pac_Land"
+   ],
+   "gold_documents": [
+    "Toru_Iwatani",
+    "Pac_Land"
+   ],
+   "decoy_documents": [
+    "A_Film_with_Me_in_It",
+    "Communist_Party_of_India",
+    "Kings_Park_Stadium"
+   ]
+  },
+  {
+   "sample_id": "mmqa-28",
+   "qid": "e3027465630e99e8f964a29664034467",
+   "document_ids": [
+    "Bailee_Madison",
+    "2003_04_Persepolis_F_C_season",
+    "Mike_Einziger",
+    "We_re_an_American_Band_song",
+    "1969_in_music"
+   ],
+   "gold_documents": [
+    "We_re_an_American_Band_song",
+    "1969_in_music"
+   ],
+   "decoy_documents": [
+    "Bailee_Madison",
+    "2003_04_Persepolis_F_C_season",
+    "Mike_Einziger"
+   ]
+  },
+  {
+   "sample_id": "mmqa-29",
+   "qid": "e42d2e5733ffd3fa455b3856ff513b10",
+   "document_ids": [
+    "Shaun_of_the_Dead",
+    "Troye_Sivan",
+    "A_Film_with_Me_in_It",
+    "Ali_Daei",
+    "Dylan_Moran"
+   ],
+   "gold_documents": [
+    "A_Film_with_Me_in_It",
+    "Dylan_Moran",
+    "Shaun_of_the_Dead"
+   ],
+   "decoy_documents": [
+    "Ali_Daei",
+    "Troye_Sivan"
+   ]
+  },
+  {
+   "sample_id": "mmqa-30",
+   "qid": "b79327232551450a342418e44bc0f853",
+   "document_ids": [
+    "PlayStation_Theater",
+    "Pac_Land",
+    "Shorty_Awards",
+    "Harry_Buck",
+    "Young_Crazy"
+   ],
+   "gold_documents": [
+    "Shorty_Awards",
+    "PlayStation_Theater"
+   ],
+   "decoy_documents": [
+    "Young_Crazy",
+    "Harry_Buck",
+    "Pac_Land"
+   ]
+  }
+ ],
+ "pages": {
+  "1969_in_music": {
+   "url": "https://en.wikipedia.org/wiki/1969_in_music",
+   "revid": 1014801890
+  },
+  "2003_04_Persepolis_F_C_season": {
+   "url": "https://en.wikipedia.org/wiki/2003–04_Persepolis_F.C._season",
+   "revid": 1006427898
+  },
+  "2013_Los_Angeles_Galaxy_season": {
+   "url": "https://en.wikipedia.org/wiki/2013_Los_Angeles_Galaxy_season",
+   "revid": 1001460309
+  },
+  "2013_Vanderbilt_Commodores_football_team": {
+   "url": "https://en.wikipedia.org/wiki/2013_Vanderbilt_Commodores_football_team",
+   "revid": 1009962256
+  },
+  "A_Film_with_Me_in_It": {
+   "url": "https://en.wikipedia.org/wiki/A_Film_with_Me_in_It",
+   "revid": 1008209444
+  },
+  "Ali_Daei": {
+   "url": "https://en.wikipedia.org/wiki/Ali_Daei",
+   "revid": 1015047416
+  },
+  "Angry_All_the_Time": {
+   "url": "https://en.wikipedia.org/wiki/Angry_All_the_Time",
+   "revid": 996009977
+  },
+  "Bailee_Madison": {
+   "url": "https://en.wikipedia.org/wiki/Bailee_Madison",
+   "revid": 1014830506
+  },
+  "Blue_Smoke_album": {
+   "url": "https://en.wikipedia.org/wiki/Blue_Smoke_(album)",
+   "revid": 1012338141
+  },
+  "Brisbane_Heat": {
+   "url": "https://en.wikipedia.org/wiki/Brisbane_Heat",
+   "revid": 1014113864
+  },
+  "Calgary_Boomers": {
+   "url": "https://en.wikipedia.org/wiki/Calgary_Boomers",
+   "revid": 1000880656
+  },
+  "Carnival_Music": {
+   "url": "https://en.wikipedia.org/wiki/Carnival_Music",
+   "revid": 1001813230
+  },
+  "Christine_Estabrook": {
+   "url": "https://en.wikipedia.org/wiki/Christine_Estabrook",
+   "revid": 1004285550
+  },
+  "Communist_Party_of_India": {
+   "url": "https://en.wikipedia.org/wiki/Communist_Party_of_India",
+   "revid": 1015021145
+  },
+  "David_Beckham": {
+   "url": "https://en.wikipedia.org/wiki/David_Beckham",
+   "revid": 1013920859
+  },
+  "Dylan_Moran": {
+   "url": "https://en.wikipedia.org/wiki/Dylan_Moran",
+   "revid": 1008504014
+  },
+  "Elections_in_Odisha": {
+   "url": "https://en.wikipedia.org/wiki/Elections_in_Odisha",
+   "revid": 1000674862
+  },
+  "Frankie_Ballard": {
+   "url": "https://en.wikipedia.org/wiki/Frankie_Ballard",
+   "revid": 1008989550
+  },
+  "Fraser_Clarke_Heston": {
+   "url": "https://en.wikipedia.org/wiki/Fraser_Clarke_Heston",
+   "revid": 1009520619
+  },
+  "Gillette_Stadium": {
+   "url": "https://en.wikipedia.org/wiki/Gillette_Stadium",
+   "revid": 1015131579
+  },
+  "Gus_1976_film": {
+   "url": "https://en.wikipedia.org/wiki/Gus_(1976_film)",
+   "revid": 1009549040
+  },
+  "Hammond_Indiana": {
+   "url": "https://en.wikipedia.org/wiki/Hammond,_Indiana",
+   "revid": 1009548950
+  },
+  "Harry_Buck": {
+   "url": "https://en.wikipedia.org/wiki/Harry_Buck",
+   "revid": 973936379
+  },
+  "Harry_Potter_and_the_Prisoner_of_Azkaban_film": {
+   "url": "https://en.wikipedia.org/wiki/Harry_Potter_and_the_Prisoner_of_Azkaban_(film)",
+   "revid": 1014848360
+  },
+  "History_of_Walmart": {
+   "url": "https://en.wikipedia.org/wiki/History_of_Walmart",
+   "revid": 1002099749
+  },
+  "In_the_Heights": {
+   "url": "https://en.wikipedia.org/wiki/In_the_Heights",
+   "revid": 1014869720
+  },
+  "Irandhir_Santos": {
+   "url": "https://en.wikipedia.org/wiki/Irandhir_Santos",
+   "revid": 1009873286
+  },
+  "Kevin_James": {
+   "url": "https://en.wikipedia.org/wiki/Kevin_James",
+   "revid": 1010741856
+  },
+  "Kings_Park_Stadium": {
+   "url": "https://en.wikipedia.org/wiki/Kings_Park_Stadium",
+   "revid": 1008474772
+  },
+  "Larry_McCormick_TV": {
+   "url": "https://en.wikipedia.org/wiki/Larry_McCormick_(TV)",
+   "revid": 1012456214
+  },
+  "Let_It_Bleed": {
+   "url": "https://en.wikipedia.org/wiki/Let_It_Bleed",
+   "revid": 1015004253
+  },
+  "List_of_One_Day_International_cricket_records": {
+   "url": "https://en.wikipedia.org/wiki/List_of_One_Day_International_cricket_records",
+   "revid": 1014708285
+  },
+  "Main_Tera_Hero": {
+   "url": "https://en.wikipedia.org/wiki/Main_Tera_Hero",
+   "revid": 1013049236
+  },
+  "Marcy_Harriell": {
+   "url": "https://en.wikipedia.org/wiki/Marcy_Harriell",
+   "revid": 1012498500
+  },
+  "Mark_Needham": {
+   "url": "https://en.wikipedia.org/wiki/Mark_Needham",
+   "revid": 951553609
+  },
+  "Mass_Effect_3": {
+   "url": "https://en.wikipedia.org/wiki/Mass_Effect_3",
+   "revid": 1011017239
+  },
+  "Mehdi_Mahdavikia": {
+   "url": "https://en.wikipedia.org/wiki/Mehdi_Mahdavikia",
+   "revid": 1008426037
+  },
+  "Mike_Einziger": {
+   "url": "https://en.wikipedia.org/wiki/Mike_Einziger",
+   "revid": 997808879
+  },
+  "Pac_Land": {
+   "url": "https://en.wikipedia.org/wiki/Pac-Land",
+   "revid": 1012986391
+  },
+  "PlayStation_Theater": {
+   "url": "https://en.wikipedia.org/wiki/PlayStation_Theater",
+   "revid": 1008530865
+  },
+  "Sai_Dharam_Tej": {
+   "url": "https://en.wikipedia.org/wiki/Sai_Dharam_Tej",
+   "revid": 1011721904
+  },
+  "Sakura_no_Sono": {
+   "url": "https://en.wikipedia.org/wiki/Sakura_no_Sono",
+   "revid": 997362020
+  },
+  "Sandy_Wexler": {
+   "url": "https://en.wikipedia.org/wiki/Sandy_Wexler",
+   "revid": 1006265791
+  },
+  "Secondary_education_in_France": {
+   "url": "https://en.wikipedia.org/wiki/Secondary_education_in_France",
+   "revid": 1009909771
+  },
+  "Shaun_of_the_Dead": {
+   "url": "https://en.wikipedia.org/wiki/Shaun_of_the_Dead",
+   "revid": 1014033910
+  },
+  "Sheila_Allen_English_actress": {
+   "url": "https://en.wikipedia.org/wiki/Sheila_Allen_(English_actress)",
+   "revid": 1008214848
+  },
+  "Shorty_Awards": {
+   "url": "https://en.wikipedia.org/wiki/Shorty_Awards",
+   "revid": 1010860091
+  },
+  "Stampede_Corral": {
+   "url": "https://en.wikipedia.org/wiki/Stampede_Corral",
+   "revid": 1012004101
+  },
+  "Supreme_film": {
+   "url": "https://en.wikipedia.org/wiki/Supreme_(film)",
+   "revid": 1015259012
+  },
+  "Supriya_Shukla": {
+   "url": "https://en.wikipedia.org/wiki/Supriya_Shukla",
+   "revid": 1001969948
+  },
+  "The_Assailant": {
+   "url": "https://en.wikipedia.org/wiki/The_Assailant",
+   "revid": 992373962
+  },
+  "The_Cherry_Orchard": {
+   "url": "https://en.wikipedia.org/wiki/The_Cherry_Orchard",
+   "revid": 996357406
+  },
+  "The_Fosters_2013_TV_series": {
+   "url": "https://en.wikipedia.org/wiki/The_Fosters_(2013_TV_series)",
+   "revid": 1013314605
+  },
+  "The_Sign_of_the_Four": {
+   "url": "https://en.wikipedia.org/wiki/The_Sign_of_the_Four",
+   "revid": 1014107901
+  },
+  "The_Voice_UK_series_6": {
+   "url": "https://en.wikipedia.org/wiki/The_Voice_UK_(series_6)",
+   "revid": 1011608106
+  },
+  "Tim_Meadows": {
+   "url": "https://en.wikipedia.org/wiki/Tim_Meadows",
+   "revid": 1012850026
+  },
+  "Toru_Iwatani": {
+   "url": "https://en.wikipedia.org/wiki/Toru_Iwatani",
+   "revid": 1009902667
+  },
+  "Tricia_Helfer": {
+   "url": "https://en.wikipedia.org/wiki/Tricia_Helfer",
+   "revid": 1014912219
+  },
+  "Troye_Sivan": {
+   "url": "https://en.wikipedia.org/wiki/Troye_Sivan",
+   "revid": 1013990610
+  },
+  "Tween_Fest": {
+   "url": "https://en.wikipedia.org/wiki/Tween_Fest",
+   "revid": 1004289611
+  },
+  "Wake_Me_Up_Avicii_song": {
+   "url": "https://en.wikipedia.org/wiki/Wake_Me_Up_(Avicii_song)",
+   "revid": 1015326451
+  },
+  "We_re_an_American_Band_song": {
+   "url": "https://en.wikipedia.org/wiki/We're_an_American_Band_(song)",
+   "revid": 1004015524
+  },
+  "Whitney_film": {
+   "url": "https://en.wikipedia.org/wiki/Whitney_(film)",
+   "revid": 1004691002
+  },
+  "Young_Crazy": {
+   "url": "https://en.wikipedia.org/wiki/Young_&_Crazy",
+   "revid": 1004041492
+  }
+ }
+}

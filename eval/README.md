@@ -64,6 +64,8 @@ Selection uses exact largest-remainder quotas for single-page, cross-page, unkno
 
 Only selected PDFs and any PDFs inspected during sampling convergence are downloaded. The population profile uses raw annotations plus those inspected PDFs; the validation report explicitly states whether every population PDF has been checked. This is not a claim that all benchmark annotations have been corrected. Pages with missing/invalid labels remain answer-evaluable and are excluded from page recall. Source metadata is preserved; no automatic repairs to page `0` or `1418` are made.
 
+A separate 30-question cross-PDF set has its own [build guide](docs/m3docvqa-30.md).
+
 ## Run the offline smoke demonstration
 
 ```powershell

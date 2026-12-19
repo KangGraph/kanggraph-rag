@@ -1,0 +1,146 @@
+[
+ {
+  "qid": "6fbdb97b4d29571b4667d8c9cd499885",
+  "why": "the picture does not clearly show what is asked"
+ },
+ {
+  "qid": "f8124cf0c11d6e226324415d569343cf",
+  "why": "the poster file no longer exists"
+ },
+ {
+  "qid": "7b5a18fe0ff6b814cc3e7e79d58dd314",
+  "why": "a page could not be built"
+ },
+ {
+  "qid": "1596e3f73a33e24da59a19a2dece6cbb",
+  "why": "the page credits two writers, the gold answer names one"
+ },
+ {
+  "qid": "7e2b401896aeccf738c7397de9e8d7cf",
+  "why": "answer guessable from the question"
+ },
+ {
+  "qid": "886f92bcdd89eb6b7ac0f2e069d3b730",
+  "why": "answer not found on the page it should come from"
+ },
+ {
+  "qid": "c0674458cd26df97b8e5579d871016e5",
+  "why": "the title-screen picture is not on the page"
+ },
+ {
+  "qid": "04cccf56dc39b0e658825693473e534c",
+  "why": "the award picture no longer exists"
+ },
+ {
+  "qid": "8a5b2cc1d6ab9ed4ee76baa7afb293e4",
+  "why": "answer is the obvious default guess"
+ },
+ {
+  "qid": "fdbf0d55e47cb681b0d7b5df4637b6a7",
+  "why": "answer is the obvious default guess"
+ },
+ {
+  "qid": "71baea304ccec1b8c4d450d18189f2a6",
+  "why": "the logo file no longer exists"
+ },
+ {
+  "qid": "d202c1a50d0d553c5593864aa4886a2a",
+  "why": "answer not found on the page it should come from"
+ },
+ {
+  "qid": "02505fbb07fd0948a20352aabcc458f1",
+  "why": "answer not found on the page it should come from"
+ },
+ {
+  "qid": "703dc12d30a4442456aa7d4aa3156bf3",
+  "why": "same chain as another question"
+ },
+ {
+  "qid": "8d8cedffa406e68d85f04701e8e04fb1",
+  "why": "answer guessable from the question"
+ },
+ {
+  "qid": "6b0c1ee8eaaa43d13e176b4833a0ecb3",
+  "why": "a page was a redirect stub at that date"
+ },
+ {
+  "qid": "682370aa53895c2ba3cd49037167518b",
+  "why": "the logo file no longer exists"
+ },
+ {
+  "qid": "3a44bd9b8a3ddab53714443d5e2d1e5c",
+  "why": "a page could not be built"
+ },
+ {
+  "qid": "375ab64096ab9e840266206aff6f461a",
+  "why": "answer not found on the page it should come from"
+ },
+ {
+  "qid": "8f5c74f8c11ba48ac3d82a49c6098fc7",
+  "why": "same picture as another question"
+ },
+ {
+  "qid": "c03a4eff02cfcf14693ab23434683fb9",
+  "why": "same picture as another question"
+ },
+ {
+  "qid": "e8f1c8266d4f47a3d572be07c69e8e55",
+  "why": "gold answer is imprecise"
+ },
+ {
+  "qid": "605686cc76a7b93571b32a9ab9d5c223",
+  "why": "question unclear"
+ },
+ {
+  "qid": "6766830b6ebd63327fad00e0bfa4d6e8",
+  "why": "answer guessable from the question"
+ },
+ {
+  "qid": "f416e5b81ae343671ae75e25f4f38b48",
+  "why": "answer guessable from the question"
+ },
+ {
+  "qid": "21a3594075157dbaaf7da17818192545",
+  "why": "gold answer is a placeholder"
+ },
+ {
+  "qid": "82edc4d2853f5563dbce0001a3944d20",
+  "why": "more than one answer fits"
+ },
+ {
+  "qid": "d275b09a6529489133dae0d8ce678043",
+  "why": "answer not found on the page it should come from"
+ },
+ {
+  "qid": "49ee63cd9334f492856f4f03aff1807e",
+  "why": "answer guessable from the question"
+ },
+ {
+  "qid": "0859afcfe4349c5d81c0f5d49f4461b8",
+  "why": "the logo file no longer exists"
+ },
+ {
+  "qid": "f3939131367dec382200789a0c44d871",
+  "why": "answer is the obvious default guess"
+ },
+ {
+  "qid": "6780758fb1ebc547582c186ca681b84d",
+  "why": "the picture does not clearly show what is asked"
+ },
+ {
+  "qid": "83879ece628e8ff1e5d8f822f4b7880f",
+  "why": "the question has a wrong premise"
+ },
+ {
+  "qid": "22c2cdbcd854e49b33b67db7930d21ef",
+  "why": "answer guessable from the question"
+ },
+ {
+  "qid": "d8a3cc4403fbcb2ea99382815730ddec",
+  "why": "answer guessable from the question"
+ },
+ {
+  "qid": "7ad698710c7ccb4f92bde540a1f189e4",
+  "why": "gold answer is a whole sentence"
+ }
+]
