@@ -1,0 +1,43 @@
+# KAN-41: Configuration C over the 30-question cross-PDF set, with OpenCode Go for the answer,
+# caption and graph-extraction model. Settings follow the Go run of the 200-question subset
+# (c-go-3409320-200-r1); only the dataset differs, and there is no frozen_inventory block: nothing
+# has parsed or captioned these PDFs yet, so the run does both itself and caches the result.
+# Run from the repository root. Set KG_GO_EXTRACTOR_URL to
+# https://opencode.ai/inference/go/openai/v1 and provide OPENCODE_API_KEY in the environment;
+# no credential belongs in this file.
+#
+# Go is a flat-rate subscription. No token prices are configured below: usage.cost is the balance
+# charge ($0 within the plan) and usage.opencode.allowance tracks plan usage.
+workspace: ..
+strategy: config-c
+dataset:
+  factory: kanggraph_rag.eval.loaders.canonical:CanonicalLoader
+  options:
+    source_path: data/m3docvqa-30/dataset.json
+manifest_dir: data/manifests/mmqa-30
+sampling:
+  size: 30
+  seed: 42
+pipeline:
+  factory: kanggraph_rag.eval.pipelines.config_c:ConfigCPipeline
+  options:
+    rag_config_path: configs/config-opencode-go-eval-k6.toml
+    # B and C on the same documents share one preparation folder under this root.
+    artifact_dir: data/config-b-artifacts
+extractor:
+  factory: kanggraph_rag.eval.extraction:OpenAICompatibleExtractor
+  options:
+    provider: opencode-go
+    model: deepseek-v4.1-flash
+    base_url_env: KG_GO_EXTRACTOR_URL
+    api_key_env: OPENCODE_API_KEY
+    request_parameters:
+      temperature: 0
+      max_tokens: 2048
+recall_k: [1, 3, 5, 10]
+run:
+  mode: live
+  output_dir: runs
+  max_questions: 30
+  max_attempts_per_stage: 1
+pricing: {}
