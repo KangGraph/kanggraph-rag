@@ -13,6 +13,7 @@ from kanggraph_rag.eval.pipelines import config_b, config_c
 from kanggraph_rag.eval.pipelines.config_b import ConfigBPipeline
 from kanggraph_rag.eval.pipelines.config_hybrid import ConfigHybridPipeline
 from kanggraph_rag.eval.schemas import Document, PipelineRequest
+from kanggraph_rag.graph import extract as extract_module
 from kanggraph_rag.graph.extract import DocumentExtraction
 from kanggraph_rag.llm import LLMResponse
 from kanggraph_rag.parsing.inventory import _inventory_parser_identity
@@ -292,3 +293,66 @@ def test_hybrid_resume_fails_closed_on_missing_or_invalid_vectors(harness):
     _bind(resumed_graph, workspace, run_id="hybrid-missing-graph")
     with pytest.raises(ValueError, match="document graph missing on resume"):
         resumed_graph.restore([_document()])
+
+
+def test_hybrid_frozen_extraction_cache_reuses_c_results_with_residual_skip(harness, monkeypatch):
+    _state, workspace = harness
+    adapter = ConfigHybridPipeline(
+        {
+            "rag_config_path": "configs/config-c-eval.toml",
+            "artifact_dir": "data/artifacts",
+            "frozen_extraction_cache": True,
+        },
+        workspace,
+    )
+    journal = _bind(adapter, workspace, run_id="hybrid-frozen-extraction")
+    monkeypatch.setattr(config_c, "extract_semantics", extract_module.extract_semantics)
+    monkeypatch.setattr(
+        extract_module,
+        "OpenAICompatibleClient",
+        lambda *args, **kwargs: pytest.fail("frozen extraction constructed a model client"),
+    )
+    inventory = _inventory(_inventory_parser_identity(adapter.config))
+    skip = "asset/asset-0002 page 1: unparseable reply (residual skip)"
+    unit = extract_module.UnitExtraction(
+        unit="page/1",
+        page=1,
+        kind="text",
+        excerpt="Revenue increased through the year.",
+        entities=(extract_module.ExtractedEntity(name="Revenue", confidence=0.9),),
+        model_id="c-extraction-model",
+    )
+    key = extract_module.extraction_key(inventory, adapter.config)
+    cache_dir = Path(adapter.config.paths.cache_dir) / "graph-extraction"
+    extract_module.ExtractionCache(cache_dir).save(
+        key,
+        extract_module.DocumentExtraction(
+            doc_id=inventory.doc_id,
+            units=(unit,),
+            skipped=(skip,),
+            model_ids=("c-extraction-model",),
+        ),
+    )
+    cache_file = cache_dir / f"{key}.json"
+    before = cache_file.read_bytes()
+
+    adapter.prepare([_document()])
+
+    assert cache_file.read_bytes() == before
+    graph = adapter.artifacts.load_graph(adapter.owner_id, DIGEST)
+    assert graph is not None and "Revenue" in graph
+    stages = [
+        event["data"]["pipeline_event"]
+        for event in journal.events
+        if event["event"] == "pipeline_event"
+        and event["data"]["pipeline_event"].get("type") == "stage"
+        and event["data"]["pipeline_event"].get("name") == "graph_extraction"
+    ]
+    assert len(stages) == 1
+    meta = stages[0]["meta"]
+    assert meta["cache_hit"] is True
+    assert meta["unit_count"] == 1
+    assert meta["skipped_count"] == 1
+    assert meta["skipped"] == [skip]
+    assert meta["call_count"] == 0
+    assert meta["model_ids"] == ["c-extraction-model"]

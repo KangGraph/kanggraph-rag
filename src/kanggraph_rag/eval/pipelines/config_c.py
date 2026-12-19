@@ -132,8 +132,13 @@ class ConfigCPipeline:
             "owner_id",
             "reported_cost_policy",
             "frozen_inventory",
+            "frozen_extraction_cache",
         }
         self.frozen_inventory = config_b._frozen_inventory(options)
+        frozen_extraction_cache = options.get("frozen_extraction_cache", False)
+        if not isinstance(frozen_extraction_cache, bool):
+            raise ValueError("frozen_extraction_cache must be a boolean")
+        self.frozen_extraction_cache = frozen_extraction_cache
         if set(options) - allowed:
             raise ValueError("unknown Configuration C adapter option")
         self.root = Path(root)
@@ -205,6 +210,10 @@ class ConfigCPipeline:
             "max_seeds": self.config.graph.max_seeds,
             "fts_limit": self.config.graph.fts_limit,
         }
+        if self.frozen_extraction_cache:
+            differences["extraction_cache"] = (
+                "frozen (recorded units and residual skips reused without model calls)"
+            )
         return {
             "settings": settings,
             "implementation_hash": config_b.digest(config_b._implementation_sources()),
@@ -256,7 +265,14 @@ class ConfigCPipeline:
         worker = _worker_document(document, inventory, self.owner_id)
         # The extraction cache is keyed on content only, so rebuilding the graph costs nothing while
         # the cache is warm and no reply is bought twice; the graph itself is model-free.
-        extraction = extract_semantics(inventory, self._crops(inventory), self.config, self.tracker)
+        if self.frozen_extraction_cache:
+            extraction = extract_semantics(
+                inventory, {}, self.config, self.tracker, frozen_cache=True
+            )
+        else:
+            extraction = extract_semantics(
+                inventory, self._crops(inventory), self.config, self.tracker
+            )
         semantic = semantic_payload(inventory, extraction)
         self.artifacts.save_graph(
             self.owner_id,

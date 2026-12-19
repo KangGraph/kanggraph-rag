@@ -333,3 +333,56 @@ requires the original inventories and validates Hybrid vectors without rebuildin
 them. Missing inputs stop preparation. Source labels are supplied by the operator.
 Keep the original Vector scores as historical results when generation or evaluation
 settings differ. Compare new C and Hybrid runs separately.
+
+### Freezing a graph extraction cache for C then Hybrid
+
+`frozen_inventory` shares prepared inventories and vectors only; it deliberately excludes graph
+extraction caches, and Configuration C still retries missing units when a cache entry has residual
+skips. To freeze exactly C's extraction results for a following Hybrid run, opt in through the
+Configuration C/Hybrid adapter option `pipeline.options.frozen_extraction_cache: true`.
+The option is off by default and is not a TOML/RAG setting, so normal CLI, worker and evaluation
+runs keep retrying skipped units. A frozen read takes the existing cache entry for the same
+extraction key (inventory, parser, prompt, provider, endpoint, model and content settings); it
+reuses recorded valid units and residual skip metadata with zero model calls and never rewrites
+the cache. A missing, invalid, incomplete or mismatched entry fails preparation closed.
+
+Use an isolated cache for both runs by copying the profile TOML and changing only
+`[paths].cache_dir` (prices, timeouts and concurrency already stay out of the extraction key, and
+`cache_dir` is not part of the identity either). Then point both configuration files at that
+profile TOML:
+
+```toml
+# eval/configs/config-c-eval-r3.toml (copied from config-c-eval.toml)
+[paths]
+cache_dir = ".cache-r3"
+```
+
+```yaml
+# eval/configs/mmlongbench-doc-config-c-r3.yaml
+pipeline:
+  factory: kanggraph_rag.eval.pipelines.config_c:ConfigCPipeline
+  options:
+    rag_config_path: configs/config-c-eval-r3.toml
+    artifact_dir: data/config-b-artifacts
+    # omitted / false: C retries units missing from the cache once and updates it
+```
+
+```yaml
+# eval/configs/mmlongbench-doc-hybrid-r3.yaml
+pipeline:
+  factory: kanggraph_rag.eval.pipelines.config_hybrid:ConfigHybridPipeline
+  options:
+    rag_config_path: configs/config-c-eval-r3.toml
+    artifact_dir: data/config-b-artifacts
+    frozen_extraction_cache: true
+```
+
+Copy the existing `eval/.cache/graph-extraction` entries into the isolated
+`<workspace>/.cache-r3/graph-extraction` first, run Configuration C to completion so its retries
+are recorded there, then run Hybrid with `frozen_extraction_cache: true`. Hybrid's preparation
+prints/records `extraction_cache: frozen (...)` in its comparison settings and reuses C's units
+and residual skips without new extraction. Do not enable this option in normal profiles or point
+it at an older pre-run cache; the option trusts the configured isolated cache directory and only
+validates the entry against its content key and the requested inventory. Leave `frozen_inventory`
+and the model/parser/chunking/extraction TOML settings unchanged between the two runs so both use
+the same extraction key.

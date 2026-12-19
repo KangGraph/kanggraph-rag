@@ -5,11 +5,16 @@ Two defects of a cheap reasoning model are handled here rather than by the calle
 output budget went to reasoning arrives empty and truncated, and a reply can be invalid JSON or a
 schema-invalid entity list. Both skip that unit and are counted, so one bad reply degrades a
 document instead of killing it. A provider failure is not skipped: an exhausted outage or a bad
-request means the run itself is wrong, so it propagates.
+request means the run itself is wrong, so it propagates. The prompt asks for concise names and
+aliases, but a longer or denser valid reply is evidence, not malformed data: those fields are not
+rejected, while malformed JSON and invalid entity fields still skip the unit.
 
 Entity identity inside one document is the deterministic normalised name, with no embeddings. The
 result is cached under an identity built only from what can change extracted content, so a rerun
-with a different price, timeout or concurrency buys no calls.
+with a different price, timeout or concurrency buys no calls. Successful units are reused, but a
+cached skip is not a permanent answer: the missing unit is retried on the next run. An explicit
+frozen-cache read for evaluation reuses recorded units and residual skips with no model call and
+never rewrites the cache; it is off by default, so normal runs still retry a skip.
 """
 
 from __future__ import annotations
@@ -34,7 +39,8 @@ from ..tracker import Tracker, compute_cost, parse_usage, reported_cost
 from ..types import DocumentAsset, DocumentInventory
 
 SCHEMA_VERSION = 1
-"""Version of the cached extraction payload; a change invalidates every stored reply."""
+"""Version of the cached extraction payload. Accepting wider valid replies left stored units and
+their meaning unchanged and skips are retried instead of trusted, so existing caches stay safe."""
 
 METHOD = "llm"
 """Recorded on every evidence node: the entities came from a model, not from the parser."""
@@ -43,8 +49,6 @@ MAX_PAGE_CHARS = 6000
 """Page text sent to the model; a longer page is truncated rather than split into a second call."""
 
 MAX_SNIPPET_CHARS = 200
-MAX_ENTITIES_PER_UNIT = 24
-MAX_ALIASES = 6
 
 _TRUNCATED_FINISH = {"length", "max_tokens"}
 _FENCE = re.compile(r"^\s*```(?:json)?\s*|\s*```\s*$", re.IGNORECASE)
@@ -83,8 +87,8 @@ class ExtractedEntity(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    name: str = Field(min_length=1, max_length=120)
-    aliases: list[str] = Field(default_factory=list, max_length=MAX_ALIASES)
+    name: str = Field(min_length=1)
+    aliases: list[str] = Field(default_factory=list)
     confidence: float = Field(ge=0.0, le=1.0)
     # Only the page call sets this: the page's text explains or defines the entity, rather than
     # naming it in passing. It is what separates ``kg:explains`` from ``kg:mentions``.
@@ -101,7 +105,7 @@ class ExtractedEntity(BaseModel):
 class ExtractionReply(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    entities: list[ExtractedEntity] = Field(default_factory=list, max_length=MAX_ENTITIES_PER_UNIT)
+    entities: list[ExtractedEntity] = Field(default_factory=list)
 
 
 def prompt_identity() -> str:
@@ -375,6 +379,56 @@ class _UnitOutcome:
     model_id: str | None = None
 
 
+def _frozen_extraction(
+    inventory: DocumentInventory,
+    jobs: list[tuple[str, int, DocumentAsset | None]],
+    cached: DocumentExtraction | None,
+    key: str,
+) -> DocumentExtraction:
+    """Reuse one complete cache entry read-only, or fail closed on any mismatch."""
+    if cached is None:
+        raise ValueError(
+            f"frozen graph extraction cache is missing or invalid for {inventory.doc_id} ({key})"
+        )
+    if cached.doc_id != inventory.doc_id:
+        raise ValueError(
+            f"frozen graph extraction cache document mismatch: expected {inventory.doc_id}, "
+            f"got {cached.doc_id}"
+        )
+    expected = {unit: (page, "text" if asset is None else "visual") for unit, page, asset in jobs}
+    units: dict[str, UnitExtraction] = {}
+    for unit in cached.units:
+        if unit.unit not in expected or unit.unit in units:
+            raise ValueError(f"frozen graph extraction cache has unexpected unit {unit.unit!r}")
+        page, kind = expected[unit.unit]
+        if unit.page != page or unit.kind != kind:
+            raise ValueError(
+                f"frozen graph extraction cache unit {unit.unit!r} does not match inventory"
+            )
+        units[unit.unit] = unit
+    skipped: dict[str, str] = {}
+    for skip in cached.skipped:
+        name = skip.split(" ", 1)[0]
+        if name not in expected or name in units or name in skipped:
+            raise ValueError(f"frozen graph extraction cache has unexpected skip {skip!r}")
+        skipped[name] = skip
+    missing = [name for name in expected if name not in units and name not in skipped]
+    if missing:
+        raise ValueError(
+            "frozen graph extraction cache is incomplete: missing " + ", ".join(missing)
+        )
+    return DocumentExtraction(
+        doc_id=cached.doc_id,
+        units=tuple(units[name] for name in expected if name in units),
+        skipped=tuple(skipped[name] for name in expected if name in skipped),
+        calls=0,
+        cost_usd=0.0,
+        reported_cost=0.0,
+        model_ids=cached.model_ids,
+        cache_hit=True,
+    )
+
+
 def extract_semantics(
     inventory: DocumentInventory,
     images: Mapping[str, tuple[bytes, str]],
@@ -383,8 +437,15 @@ def extract_semantics(
     *,
     llm: LLMClient | None = None,
     cache: ExtractionCache | None = None,
+    frozen_cache: bool = False,
 ) -> DocumentExtraction:
-    """Extract entities for one document; a warm cache returns the stored units and buys nothing."""
+    """Extract entities for one document.
+
+    A complete cache returns the stored units and buys nothing. A cache with skipped units reuses
+    its successful units and retries only the units that did not answer. ``frozen_cache`` is the
+    opt-in evaluation read: a required cache entry, including residual skips, is returned as-is
+    without a model call or a cache write, and an absent, mismatched or incomplete entry raises.
+    """
     key = extraction_key(inventory, config)
     store = cache if cache is not None else ExtractionCache(default_cache_dir(config))
     client_config = extraction_llm_config(config)
@@ -407,20 +468,6 @@ def extract_semantics(
         reported_cost=None,
         model_ids=[],
     ) as meta:
-        cached = store.load(key)
-        if cached is not None:
-            # Nothing was bought on this run, so its cost is zero rather than an unknown price.
-            cached = replace(cached, calls=0, cost_usd=0.0, reported_cost=0.0)
-            meta.update(
-                cache_hit=True,
-                cost_usd=0.0,
-                unit_count=len(cached.units),
-                skipped_count=len(cached.skipped),
-                skipped=list(cached.skipped),
-                model_ids=list(cached.model_ids),
-            )
-            return cached
-
         jobs: list[tuple[str, int, DocumentAsset | None]] = [
             (f"page/{page.page_number}", page.page_number, None) for page in inventory.pages
         ]
@@ -429,6 +476,41 @@ def extract_semantics(
             for asset in inventory.assets
             if asset.type != "table"
         ]
+        cached = store.load(key)
+        if frozen_cache:
+            extraction = _frozen_extraction(inventory, jobs, cached, key)
+            meta.update(
+                cache_hit=True,
+                cost_usd=0.0,
+                reported_cost=0.0,
+                unit_count=len(extraction.units),
+                skipped_count=len(extraction.skipped),
+                skipped=list(extraction.skipped),
+                call_count=0,
+                model_ids=list(extraction.model_ids),
+            )
+            return extraction
+        cached_units = {unit.unit: unit for unit in cached.units} if cached is not None else {}
+        pending_jobs = [job for job in jobs if job[0] not in cached_units]
+        if cached is not None and not pending_jobs and not cached.skipped:
+            # Nothing was bought on this run, so its cost is zero rather than an unknown price.
+            complete = replace(
+                cached,
+                units=tuple(cached_units[job[0]] for job in jobs),
+                calls=0,
+                cost_usd=0.0,
+                reported_cost=0.0,
+            )
+            meta.update(
+                cache_hit=True,
+                cost_usd=0.0,
+                unit_count=len(complete.units),
+                skipped_count=0,
+                skipped=[],
+                model_ids=list(complete.model_ids),
+            )
+            return complete
+
         client = llm or OpenAICompatibleClient(client_config, tracker)
         pricing = extraction_pricing(config)
 
@@ -476,20 +558,37 @@ def extract_semantics(
         if config.extraction.concurrency > 1:
             # ``map`` yields in input order, so a cache file never depends on call completion order.
             with ThreadPoolExecutor(max_workers=config.extraction.concurrency) as pool:
-                outcomes = list(pool.map(lambda job: extract_unit(*job), jobs))
+                outcomes = list(pool.map(lambda job: extract_unit(*job), pending_jobs))
         else:
-            outcomes = [extract_unit(*job) for job in jobs]
+            outcomes = [extract_unit(*job) for job in pending_jobs]
 
+        new_by_unit = {job[0]: outcome for job, outcome in zip(pending_jobs, outcomes, strict=True)}
+        units: list[UnitExtraction] = []
+        skipped: list[str] = []
+        for unit_name, _, _ in jobs:
+            if unit_name in cached_units:
+                units.append(cached_units[unit_name])
+                continue
+            outcome = new_by_unit[unit_name]
+            if outcome.unit is not None:
+                units.append(outcome.unit)
+            if outcome.skip is not None:
+                skipped.append(outcome.skip)
+        model_ids = set(cached.model_ids if cached is not None else ())
+        model_ids.update(item.model_id for item in outcomes if item.model_id)
+        cache_hit = bool(cached is not None and all(not item.called for item in outcomes))
         extraction = DocumentExtraction(
             doc_id=inventory.doc_id,
-            units=tuple(item.unit for item in outcomes if item.unit is not None),
-            skipped=tuple(item.skip for item in outcomes if item.skip is not None),
+            units=tuple(units),
+            skipped=tuple(skipped),
             calls=sum(1 for item in outcomes if item.called),
             cost_usd=_total([item.cost_usd for item in outcomes]),
             reported_cost=_total([item.reported_cost for item in outcomes]),
-            model_ids=tuple(sorted({item.model_id for item in outcomes if item.model_id})),
+            model_ids=tuple(sorted(model_ids)),
+            cache_hit=cache_hit,
         )
         meta.update(
+            cache_hit=cache_hit,
             unit_count=len(extraction.units),
             skipped_count=len(extraction.skipped),
             skipped=list(extraction.skipped),
