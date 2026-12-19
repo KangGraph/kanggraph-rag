@@ -854,3 +854,77 @@ def test_context_uses_the_pages_best_excerpt_without_replacing_selected_assets(t
         "revenue value",
     )
     assert set(both) == {text_chunk.id, table_chunk.id}
+
+
+def rerank_retriever(tmp_path, texts, *, rerank, top_k=3):
+    """Pages of ``texts`` where an entity named Pipeline is extracted from page 1 only."""
+    inventory = make_inventory(
+        "rerank.pdf",
+        pages=[
+            InventoryPage(page_number=index, markdown=text, blocks=[block("text", text, 100.0)])
+            for index, text in enumerate(texts, start=1)
+        ],
+    )
+
+    def semantic(doc):
+        return semantic_payload(
+            doc,
+            DocumentExtraction(doc_id=doc.doc_id, units=(unit(1, "text", entity("Pipeline")),)),
+        )
+
+    return retriever(
+        tmp_path,
+        graph_store([inventory], semantic=semantic),
+        {inventory.doc_id: canonical(inventory)},
+        top_k=top_k,
+        rerank=rerank,
+        llm=FakeLLM(text='{"entities": ["Pipeline"], "aliases": [], "question_type": "factual"}'),
+    )
+
+
+BM25_PAGES = [
+    "Pipeline notes about alpha",
+    "alpha beta target alpha beta target",
+    "beta target remarks",
+]
+
+
+def test_bm25_rerank_moves_the_rarest_word_page_first_without_choosing_other_pages(tmp_path):
+    question = "Pipeline alpha beta target"
+    plain = rerank_retriever(tmp_path, BM25_PAGES, rerank="none")
+    reranked = rerank_retriever(tmp_path, BM25_PAGES, rerank="bm25")
+
+    # The graph leads with the page that covers the most question words; BM25 weighs the rare
+    # word "pipeline" more, so the page that alone carries it comes first.
+    assert [item.chunk.page for item in plain.retrieve(question)] == [2, 1, 3]
+    assert [item.chunk.page for item in reranked.retrieve(question)] == [1, 2, 3]
+    assert plain.trace["rerank"] == "none"
+    assert reranked.trace["rerank"] == "bm25"
+
+    # A tighter context cap changes what is chosen, never how rerank chooses.
+    capped_plain = rerank_retriever(tmp_path, BM25_PAGES, rerank="none", top_k=2)
+    capped = rerank_retriever(tmp_path, BM25_PAGES, rerank="bm25", top_k=2)
+    assert {item.chunk.page for item in capped.retrieve(question)} == {
+        item.chunk.page for item in capped_plain.retrieve(question)
+    }
+
+
+def test_bm25_rerank_keeps_a_named_page_in_context_but_may_move_it(tmp_path):
+    question = "What does Page 3 show about Pipeline alpha beta target?"
+    pages = [*BM25_PAGES[:2], "closing remarks"]
+    plain = rerank_retriever(tmp_path, pages, rerank="none")
+    reranked = rerank_retriever(tmp_path, pages, rerank="bm25")
+
+    # The graph leads with the page the question names. Page 3 matches no question word, so BM25
+    # puts it last, but it is still in the context.
+    assert [item.chunk.page for item in plain.retrieve(question)] == [3, 1, 2]
+    assert [item.chunk.page for item in reranked.retrieve(question)] == [2, 1, 3]
+    assert reranked.trace["seed_sources"]["anchor"]["seeds"] == 1
+
+
+def test_bm25_rerank_leaves_the_order_when_no_question_word_matches(tmp_path):
+    runner = rerank_retriever(tmp_path, BM25_PAGES, rerank="bm25")
+    chunk_ids = [chunk.id for chunk in runner._chunk_by_id.values()]
+
+    assert runner._rerank_bm25(chunk_ids, "the of and") == chunk_ids
+    assert runner._rerank_bm25(chunk_ids, "zzzunmatched") == chunk_ids

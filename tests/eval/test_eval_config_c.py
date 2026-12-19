@@ -438,6 +438,7 @@ def test_config_c_describe_reports_every_field_b_reports_plus_its_differences(ha
         "max_nodes",
         "max_seeds",
         "fts_limit",
+        "rerank",
     }
     assert set(described_c["comparison_settings"]) == set(shared) | differences
     for key, value in shared.items():
@@ -452,6 +453,7 @@ def test_config_c_describe_reports_every_field_b_reports_plus_its_differences(ha
     assert settings["question_analysis"] == "llm"
     assert settings["hops"] == 2
     assert settings["max_seeds"] == 12
+    assert settings["rerank"] == "none"
     assert settings["extraction"]["max_output_tokens"] == 8192
 
 
