@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import base64
 import csv
+import hashlib
 import io
 import ipaddress
+import json
 import math
 import re
 import threading
@@ -42,6 +44,11 @@ from .docling_parser import (
 )
 
 INVENTORY_FORMAT_VERSION = 1
+CAPTION_PROMPT = (
+    "Describe only what is visible in this document figure. Preserve exact labels, numbers, "
+    "units, legend entries, axes, and relationships; do not infer missing values. If any text "
+    "is unreadable, say so. Keep the caption concise."
+)
 _PAGE_NAME = re.compile(r"(?:^|[_-])(?:page|p)[_-]?(\d+)(?:[_.-]|$)", re.IGNORECASE)
 _IMAGE_TYPES = {"image", "picture", "figure", "chart", "diagram"}
 
@@ -121,8 +128,27 @@ def _bbox_overlap(first: InventoryBBox | None, second: InventoryBBox | None) -> 
     return intersection / smaller if smaller else 0.0
 
 
+def _caption_fingerprint(config: Config) -> str:
+    """Provider and caption settings that decide prepared text; prices and timeouts never do."""
+    client = _caption_client_config(config)
+    settings = {
+        "provider": client.provider,
+        "base_url": client.base_url,
+        "model": client.model,
+        "extra_body": client.extra_body,
+        "max_output_tokens": client.max_output_tokens,
+        "temperature": client.temperature,
+        "prompt_sha256": hashlib.sha256(CAPTION_PROMPT.encode("utf-8")).hexdigest(),
+    }
+    encoded = json.dumps(settings, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
 def _inventory_parser_identity(config: Config) -> str:
-    return f"{parser_signature(config.parser)};inventory={INVENTORY_FORMAT_VERSION}"
+    return (
+        f"{parser_signature(config.parser)};inventory={INVENTORY_FORMAT_VERSION};"
+        f"caption={_caption_fingerprint(config)}"
+    )
 
 
 # PDFium is not thread-safe, even across distinct documents in the same process.
@@ -738,11 +764,7 @@ def _caption_inventory(
     if not targets:
         return assets, 0.0, 0.0, []
     caption_llm = llm or OpenAICompatibleClient(_caption_client_config(config), tracker)
-    prompt = (
-        "Describe only what is visible in this document figure. Preserve exact labels, numbers, "
-        "units, legend entries, axes, and relationships; do not infer missing values. If any text "
-        "is unreadable, say so. Keep the caption concise."
-    )
+    prompt = CAPTION_PROMPT
 
     def caption_one(
         asset: DocumentAsset,

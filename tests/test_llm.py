@@ -295,3 +295,116 @@ def test_stream_requests_usage_and_prefers_verified_reported_cost(tmp_path):
     assert event["cost_basis"] == "provider_usd"
     assert event["reported_cost"] == pytest.approx(0.00005)
     assert event["usage_raw"]["cost"] == pytest.approx(0.00005)
+
+
+def _go_config():
+    return LLMConfig(
+        provider="opencode-go",
+        base_url="https://opencode.ai/inference/go/openai/v1",
+        model="glm-5.3-flash",
+        api_key_env="OPENCODE_API_KEY",
+        extra_body={"reasoning_effort": "low"},
+    )
+
+
+def test_opencode_go_client_identifies_itself_and_uses_a_stable_session(monkeypatch, tracker):
+    captured = {}
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr("kanggraph_rag.llm.OpenAI", FakeOpenAI)
+    monkeypatch.setenv("OPENCODE_API_KEY", "test-key")
+    OpenAICompatibleClient(_go_config(), tracker, session_id="conversation-1")
+
+    headers = captured["default_headers"]
+    assert headers["User-Agent"] == "kanggraph-rag/0.1.0"
+    assert headers["x-opencode-session"] == "conversation-1"
+    assert captured["max_retries"] == 0
+
+
+def test_default_client_keeps_kiyara_headers_unchanged(monkeypatch, tracker, make_sdk):
+    captured = {}
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr("kanggraph_rag.llm.OpenAI", FakeOpenAI)
+    monkeypatch.setenv("AI_API_KEY", "test-key")
+    OpenAICompatibleClient(LLMConfig(), tracker)
+    assert "default_headers" not in captured
+
+    sdk, calls = make_sdk()
+    OpenAICompatibleClient(LLMConfig(), tracker, sdk_client=sdk).complete(MESSAGES, purpose="a")
+    assert "extra_headers" not in calls[0]
+
+
+def test_opencode_go_requests_are_truthful_and_session_stable_per_conversation(tracker, make_sdk):
+    sdk, calls = make_sdk()
+    client = OpenAICompatibleClient(_go_config(), tracker, sdk_client=sdk, session_id="session-1")
+
+    client.complete(MESSAGES, purpose="answer", question_id="q1", attempt=1)
+    client.complete(MESSAGES, purpose="answer", question_id="q1", attempt=2)
+    client.complete(MESSAGES, purpose="answer", question_id="q2", attempt=1)
+    client.complete(MESSAGES, purpose="asset_caption")
+
+    first, retry, other, no_question = (call["extra_headers"] for call in calls)
+    assert first["User-Agent"] == "kanggraph-rag/0.1.0"
+    assert first["x-opencode-session"] != ""
+    assert retry == first
+    assert other["x-opencode-session"] != first["x-opencode-session"]
+    assert other["User-Agent"] == first["User-Agent"]
+    assert no_question["x-opencode-session"] == "session-1"
+
+
+def test_opencode_go_stream_uses_the_same_truthful_headers(tracker):
+    from types import SimpleNamespace
+
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+
+        def chunks():
+            yield _stream_chunk('{"ok": true}', model="glm-5.3-flash")
+            yield _stream_chunk(finish_reason="stop", model="glm-5.3-flash")
+            yield _stream_chunk(usage={"prompt_tokens": 5, "completion_tokens": 2})
+
+        return chunks()
+
+    sdk = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    client = OpenAICompatibleClient(_go_config(), tracker, sdk_client=sdk, session_id="session-1")
+    list(client.stream(MESSAGES, purpose="answer", question_id="q1"))
+
+    headers = calls[0]["extra_headers"]
+    assert headers["User-Agent"] == "kanggraph-rag/0.1.0"
+    assert (
+        headers == client._request_kwargs(MESSAGES, stream=True, question_id="q1")["extra_headers"]
+    )
+    assert calls[0]["stream_options"] == {"include_usage": True}
+
+
+def test_opencode_go_subscription_usage_is_not_misreported_as_cash_cost(tmp_path, make_sdk):
+    usage = {
+        "prompt_tokens": 10,
+        "completion_tokens": 2,
+        "cost": 0,
+        "opencode": {
+            "billing_source": "go",
+            "list_cost": 0.00001,
+            "allowance": 0.00001,
+        },
+    }
+    sdk, _ = make_sdk(usage=usage)
+    with Tracker.create(tmp_path) as tracker:
+        OpenAICompatibleClient(_go_config(), tracker, sdk_client=sdk).complete(
+            MESSAGES, purpose="answer"
+        )
+        (event,) = read_events(tracker.path)
+    assert event["cost_usd"] is None
+    assert event["cost_basis"] is None
+    assert event["reported_cost"] == 0
+    assert event["usage_raw"]["opencode"]["billing_source"] == "go"
+    assert event["usage_raw"]["opencode"]["allowance"] == 0.00001

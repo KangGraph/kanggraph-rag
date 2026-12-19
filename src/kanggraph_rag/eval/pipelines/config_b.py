@@ -247,12 +247,31 @@ def _ensure_vectors(artifacts, owner_id, worker, config, tracker, embedder):
     return embedder
 
 
+def _frozen_inventory(options):
+    frozen = options.get("frozen_inventory")
+    if frozen is not None:
+        if (
+            not isinstance(frozen, dict)
+            or set(frozen) != {"source_run", "parser_identity", "manifest_hash", "caption_model"}
+            or not all(isinstance(v, str) and v.strip() for v in frozen.values())
+        ):
+            raise ValueError("invalid frozen inventory provenance")
+    return frozen
+
+
 class ConfigBPipeline:
     mode = "live"
     supports_retrieval = True
 
     def __init__(self, options: dict, root: Path) -> None:
-        allowed = {"rag_config_path", "artifact_dir", "owner_id", "reported_cost_policy"}
+        allowed = {
+            "rag_config_path",
+            "artifact_dir",
+            "owner_id",
+            "reported_cost_policy",
+            "frozen_inventory",
+        }
+        self.frozen_inventory = _frozen_inventory(options)
         if set(options) - allowed:
             raise ValueError("unknown Configuration B adapter option")
         self.root = Path(root)
@@ -307,6 +326,10 @@ class ConfigBPipeline:
             "context_max_chars": self.config.retrieval.context_max_chars,
             "retrieval_top_k_chunks": self.config.retrieval.top_k,
         }
+        if self.frozen_inventory:
+            common["frozen_inventory"] = self.frozen_inventory
+            common["caption_model"] = self.frozen_inventory["caption_model"]
+            common["caption_settings"] = {"source_run": self.frozen_inventory["source_run"]}
         return {
             "settings": settings,
             "implementation_hash": digest(sources),
@@ -326,6 +349,10 @@ class ConfigBPipeline:
         # provider calls, while any change to what decides prepared content forks a new scope
         # instead of merging two identities. Run output and the journal stay per run ID.
         identity = _preparation_identity(self.config, manifest_hash)
+        if self.frozen_inventory:
+            if manifest_hash != self.frozen_inventory["manifest_hash"]:
+                raise ValueError("frozen inventory manifest mismatch")
+            identity["frozen_inventory"] = self.frozen_inventory
         self._artifacts = LocalArtifactStore(
             self._artifact_root / _preparation_scope(identity), max_vector_bytes=_VECTOR_LIMIT
         )
@@ -341,6 +368,9 @@ class ConfigBPipeline:
     def prepare(self, documents):
         start = len(self.tracker.usage)
         try:
+            if self.frozen_inventory:
+                self.restore(documents)
+                return []
             with self.tracker.scope("preparation"):
                 for document in documents:
                     self.documents[document.document_id] = self._prepare_document(document)
@@ -382,7 +412,11 @@ class ConfigBPipeline:
             if document.sha256 is None or document.page_count is None:
                 raise ValueError("document is not materialized; cannot restore")
             inventory = self.artifacts.load_inventory(
-                self.owner_id, document.sha256, _inventory_parser_identity(self.config)
+                self.owner_id,
+                document.sha256,
+                self.frozen_inventory["parser_identity"]
+                if self.frozen_inventory
+                else _inventory_parser_identity(self.config),
             )
             if inventory is None:
                 raise ValueError(

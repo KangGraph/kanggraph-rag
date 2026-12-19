@@ -126,7 +126,14 @@ class ConfigCPipeline:
     vector_artifact_limit = MAX_WORKER_INDEX_BYTES
 
     def __init__(self, options: dict, root: Path) -> None:
-        allowed = {"rag_config_path", "artifact_dir", "owner_id", "reported_cost_policy"}
+        allowed = {
+            "rag_config_path",
+            "artifact_dir",
+            "owner_id",
+            "reported_cost_policy",
+            "frozen_inventory",
+        }
+        self.frozen_inventory = config_b._frozen_inventory(options)
         if set(options) - allowed:
             raise ValueError("unknown Configuration C adapter option")
         self.root = Path(root)
@@ -177,6 +184,10 @@ class ConfigCPipeline:
             "context_max_chars": self.config.retrieval.context_max_chars,
             "retrieval_top_k_chunks": self.config.retrieval.top_k,
         }
+        if self.frozen_inventory:
+            common["frozen_inventory"] = self.frozen_inventory
+            common["caption_model"] = self.frozen_inventory["caption_model"]
+            common["caption_settings"] = {"source_run": self.frozen_inventory["source_run"]}
         differences = {
             # Everything a reader needs to see C's advantages and its one context deviation.
             "retrieval": "knowledge-graph",
@@ -213,6 +224,10 @@ class ConfigCPipeline:
         # same manifest, parser, chunking, caption settings and worker bound mean the same prepared
         # directory, so C reads the inventories and crops B already paid for.
         identity = config_b._preparation_identity(self.config, manifest_hash)
+        if self.frozen_inventory:
+            if manifest_hash != self.frozen_inventory["manifest_hash"]:
+                raise ValueError("frozen inventory manifest mismatch")
+            identity["frozen_inventory"] = self.frozen_inventory
         scope = config_b._preparation_scope(identity)
         self._artifacts = LocalGraphStore(
             self._artifact_root / scope, max_vector_bytes=self.vector_artifact_limit
@@ -237,18 +252,7 @@ class ConfigCPipeline:
         return self.tracker.usage[start:]
 
     def _prepare_document(self, document) -> WorkerDocument:
-        path = inside(self.root, document.pdf_path)
-        inventory = process_document(
-            path,
-            self.owner_id,
-            self.config,
-            tracker=self.tracker,
-            store=self.artifacts,
-            enforce_worker_limits=False,
-            # Same opt-in as B: a benchmark cannot re-buy a corpus for one caption that spent its
-            # whole budget on reasoning. The worker still fails closed.
-            skip_truncated_captions=True,
-        )
+        inventory = self._inventory(document)
         worker = _worker_document(document, inventory, self.owner_id)
         # The extraction cache is keyed on content only, so rebuilding the graph costs nothing while
         # the cache is warm and no reply is bought twice; the graph itself is model-free.
@@ -260,6 +264,30 @@ class ConfigCPipeline:
             build_turtle(inventory, self.owner_id, semantic),
         )
         return worker
+
+    def _inventory(self, document) -> DocumentInventory:
+        if self.frozen_inventory:
+            # A frozen run can only read the specified original inputs. Never buy replacements.
+            if not document.sha256:
+                raise ValueError("frozen inventory needs a materialized document")
+            inventory = self.artifacts.load_inventory(
+                self.owner_id, document.sha256, self.frozen_inventory["parser_identity"]
+            )
+            if inventory is None:
+                raise ValueError("missing or invalid frozen inventory")
+            return inventory
+        path = inside(self.root, document.pdf_path)
+        return process_document(
+            path,
+            self.owner_id,
+            self.config,
+            tracker=self.tracker,
+            store=self.artifacts,
+            enforce_worker_limits=False,
+            # Same opt-in as B: a benchmark cannot re-buy a corpus for one caption that spent its
+            # whole budget on reasoning. The worker still fails closed.
+            skip_truncated_captions=True,
+        )
 
     def _crops(self, inventory: DocumentInventory) -> dict[str, tuple[bytes, str]]:
         """Each visual asset's original crop, which is already stored for the caption path."""
@@ -283,7 +311,11 @@ class ConfigCPipeline:
             if document.sha256 is None or document.page_count is None:
                 raise ValueError("document is not materialized; cannot restore")
             inventory = self.artifacts.load_inventory(
-                self.owner_id, document.sha256, _inventory_parser_identity(self.config)
+                self.owner_id,
+                document.sha256,
+                self.frozen_inventory["parser_identity"]
+                if self.frozen_inventory
+                else _inventory_parser_identity(self.config),
             )
             if inventory is None:
                 raise ValueError(

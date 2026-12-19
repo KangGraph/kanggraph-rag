@@ -1,5 +1,6 @@
 """Extraction tests: no network, no download, no key. A scripted client stands in for the model."""
 
+import hashlib
 import json
 from dataclasses import replace
 
@@ -324,3 +325,32 @@ def test_extraction_refuses_a_budget_or_pool_it_cannot_honour():
         parse_config({"extraction": {"concurrency": 0}})
     with pytest.raises(ConfigError):
         parse_config({"extraction": {"unknown_key": 1}})
+
+
+def test_extraction_cache_separates_provider_and_endpoint_without_leaking_url(
+    inventory: DocumentInventory,
+):
+    base = extraction_key(inventory, PRICED)
+    go = replace(
+        PRICED,
+        llm=replace(
+            PRICED.llm,
+            provider="opencode-go",
+            base_url="https://opencode.ai/inference/go/openai/v1",
+        ),
+    )
+    assert extraction_key(inventory, go) != base
+    identity = extraction_identity(inventory, go)
+    assert identity["provider"] == "opencode-go"
+    assert (
+        identity["endpoint_sha256"]
+        == hashlib.sha256(b"https://opencode.ai/inference/go/openai/v1").hexdigest()
+    )
+    assert "https://" not in json.dumps(identity)
+
+    credential_url = replace(
+        go, llm=replace(go.llm, base_url="https://user:secret@example.invalid/v1?key=hidden")
+    )
+    assert extraction_key(inventory, credential_url) != extraction_key(inventory, go)
+    assert "secret" not in json.dumps(extraction_identity(inventory, credential_url))
+    assert "hidden" not in json.dumps(extraction_identity(inventory, credential_url))

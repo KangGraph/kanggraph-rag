@@ -457,3 +457,35 @@ def test_config_c_preparation_identity_is_b_s_and_forks_only_with_preparation():
     # A change to what decides prepared text does fork it.
     rechunked = replace(profile_c, chunking=replace(profile_c.chunking, max_chars=800))
     assert config_b._preparation_scope(config_b._preparation_identity(rechunked, "m")) != scope
+
+
+def test_frozen_inventory_is_read_only_and_scoped_to_manifest(harness, monkeypatch):
+    _, workspace = harness
+    original = pipeline(workspace)
+    bind(original, workspace)
+    original.prepare([_document()])
+    frozen = {
+        "parser_identity": _inventory_parser_identity(original.config),
+        "source_run": "vector-baseline",
+        "caption_model": "original-captioner",
+        "manifest_hash": "manifest-hash",
+    }
+    adapter = ConfigCPipeline(
+        {
+            "rag_config_path": "configs/config-c-eval.toml",
+            "artifact_dir": "data/artifacts",
+            "frozen_inventory": frozen,
+        },
+        workspace,
+    )
+    with pytest.raises(ValueError, match="manifest mismatch"):
+        adapter.bind_tracker(None, run_id="wrong", strategy="config-c", manifest_hash="different")
+    bind(adapter, workspace, "frozen")
+    assert adapter.artifacts.root != original.artifacts.root
+    assert adapter.describe()["comparison_settings"]["frozen_inventory"] == frozen
+    monkeypatch.setattr(config_c, "process_document", lambda *a, **k: pytest.fail("recaptioned"))
+    with pytest.raises(ValueError, match="missing or invalid"):
+        adapter._inventory(_document())
+    shutil.copytree(original.artifacts.root, adapter.artifacts.root, dirs_exist_ok=True)
+    adapter.prepare([_document()])
+    adapter.restore([_document()])

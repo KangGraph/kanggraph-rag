@@ -513,6 +513,17 @@ def test_preparation_identity_forks_on_manifest_caption_temperature_or_embedding
     )
     altered = {
         "manifest": config_b._preparation_identity(config, "other-manifest"),
+        "llm provider": config_b._preparation_identity(
+            replace(config, llm=replace(config.llm, provider="opencode-go")),
+            "manifest-hash",
+        ),
+        "llm endpoint": config_b._preparation_identity(
+            replace(
+                config,
+                llm=replace(config.llm, base_url="https://opencode.ai/inference/go/openai/v1"),
+            ),
+            "manifest-hash",
+        ),
         "caption temperature": config_b._preparation_identity(
             replace(config, asset_caption=replace(config.asset_caption, temperature=0.5)),
             "manifest-hash",

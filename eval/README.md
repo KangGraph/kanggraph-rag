@@ -133,6 +133,49 @@ response and recognizing abstention. Calibration is not training or document QA 
 Each run has one journal. The calibration script refuses reuse of a run journal; inspect its
 `result.json` and `tracker.jsonl` before choosing a new run ID that makes new paid calls.
 
+### OpenCode Go (opt-in)
+
+The Go provider is opt-in and leaves the Kiyara profiles above unchanged. Answer, caption and
+graph extraction use `glm-5.3-flash` through Go's OpenAI-compatible endpoint
+(`https://opencode.ai/inference/go/openai/v1`) with `OPENCODE_API_KEY`; the evaluator uses
+`deepseek-v4.1-flash`. The Go profiles keep the same benchmark prompts, temperature, output caps,
+chunking, retrieval, graph settings, manifest/sampling and Cloudflare EmbeddingGemma 2 embedding
+stanza as the Kiyara profiles:
+
+- `configs/config-opencode-go-eval.toml` (matching repository root `kanggraph-rag.opencode-go.toml`)
+- `configs/mmlongbench-doc-config-c-opencode-go.yaml`
+
+Set only the public base URL and let the existing secret stay in the environment; never put keys
+in YAML, TOML or `.env` copies:
+
+```fish
+# OPENCODE_API_KEY is already in the environment.
+set -gx KG_GO_EXTRACTOR_URL https://opencode.ai/inference/go/openai/v1
+uv run python scripts/smoke_opencode_go.py   # 4 synthetic calls, hard cap 6, no benchmark corpus
+# After review and cap approval only:
+# uv run kg-eval run --config eval/configs/mmlongbench-doc-config-c-opencode-go.yaml --run-id opencode-go-NEW
+```
+
+Official Go terms and limits are documented at
+`https://opencode.ai/docs/console/go` and `https://opencode.ai/docs/console/api/inference`. Go is
+designed for OpenCode and similar coding agents; clients must send their own truthful user agent
+and a stable `x-opencode-session` per conversation. This client sends `User-Agent:
+kanggraph-rag/0.1.0` and stable per-conversation sessions (no impersonation or bypass); because
+RAG traffic is not a validated coding harness, confirm suitability before a wider run. Go plans
+share rolling 5-hour, weekly and monthly allowances; the smoke and implementation do not fall back
+to pay-as-you-go balance. The smoke aborts unless the usage meter is `ok` and every response
+reports `opencode.billing_source: "go"`.
+
+Go is a flat-rate subscription: the Go profiles set no token pricing and keep
+`reported_cost_policy` at `unknown`, so Go's `usage.cost` ($0 balance charge within the plan) is
+kept as raw `reported_cost`/`usage_raw.opencode` (including `allowance` and `list_cost`) while
+`cost_usd` stays null rather than being misreported as pay-as-you-go spend or zero cost. Cache and
+provider fingerprints are separated: extraction cache keys include provider + endpoint digest, and
+inventory/caption identities include the caption provider, endpoint, model, prompt and settings.
+The evaluator fingerprints provider/endpoint separately and omits keys. This implementation was
+verified only by local fake tests and a bounded synthetic Go smoke; no full benchmark or private
+corpus was sent through Go here.
+
 ## Extend and integrate
 
 See [the pipeline/loader contract](docs/contracts.md). Add a loader class and point `dataset.factory` at its `module:Class`; the CLI and metric code do not branch on dataset names. The tests demonstrate a second input format and a second adapter through the same command.
@@ -276,3 +319,17 @@ uv run pytest
 ```
 
 Tests are offline. They cover official scorer golden cases, annotation defects, proportional sampling, recall edge cases, tracker locking/recovery, retries, interruption/resume, fingerprint mismatches, and loader-only extension. Golden scorer cases identify the upstream revision and file hash. See [third-party attribution](THIRD_PARTY_NOTICES.md).
+
+### Reusing frozen inputs for B, C and Hybrid
+
+To evaluate a different answer provider on existing documents, set
+`pipeline.options.frozen_inventory` to a mapping with the original `source_run`,
+`manifest_hash`, `parser_identity` and `caption_model`. Use the same mapping in all three
+profiles. After binding the tracker, copy the original `docs/<owner>/<sha256>/parsers`
+directories and `vectors.json` files to the same relative paths under the new
+`pipeline.artifacts.root`. Exclude graphs and extraction caches. Verify the copied
+files against the original run before starting. The adapter checks the manifest,
+requires the original inventories and validates Hybrid vectors without rebuilding
+them. Missing inputs stop preparation. Source labels are supplied by the operator.
+Keep the original Vector scores as historical results when generation or evaluation
+settings differ. Compare new C and Hybrid runs separately.

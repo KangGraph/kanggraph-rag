@@ -12,6 +12,7 @@ from kanggraph_rag.eval.io import digest
 from kanggraph_rag.eval.pipelines.protocol import StageError
 from kanggraph_rag.eval.provider_cost import cost_policy, provider_cost_fields
 from kanggraph_rag.eval.schemas import Extraction, Usage
+from kanggraph_rag.llm import provider_headers
 from kanggraph_rag.retry import run as retry_run
 
 
@@ -310,6 +311,8 @@ class OpenAICompatibleExtractor:
             **self.parameters,
         }
         headers = {"Authorization": f"Bearer {self.key}"}
+        # One extract() is one question/answer conversation; retries keep its session ID.
+        headers.update(provider_headers(self.provider, uuid.uuid4().hex))
         url = self.base_url + "/chat/completions"
         failed: list[Usage] = []
         client = self.client if self.client is not None else httpx.Client(timeout=60)

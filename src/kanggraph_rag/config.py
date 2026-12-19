@@ -40,6 +40,9 @@ class Pricing:
 
 @dataclass(frozen=True)
 class LLMConfig:
+    # "openai-compatible" keeps the existing router behaviour; "opencode-go" adds that client's
+    # required identification and session headers without changing the endpoint or key source.
+    provider: str = "openai-compatible"
     base_url: str = "https://kiyararouter.web.id/v1"
     model: str = "deepseek-ai/deepseek-v4.1-flash"
     api_key_env: str = "AI_API_KEY"  # name of the env var; the key itself never goes in a file

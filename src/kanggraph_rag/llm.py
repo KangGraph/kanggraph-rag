@@ -3,15 +3,37 @@
 from __future__ import annotations
 
 import time
+import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
 
+from . import __version__
 from .config import LLMConfig
 from .retry import RetryableError
 from .tracker import Tracker
+
+OPENCODE_GO_PROVIDER = "opencode-go"
+USER_AGENT = f"kanggraph-rag/{__version__}"
+SESSION_HEADER = "x-opencode-session"
+
+
+def provider_headers(
+    provider: str, session_id: str, question_id: str | None = None
+) -> dict[str, str]:
+    """Identify KangGraph truthfully to OpenCode Go, with one stable session per conversation."""
+    if provider != OPENCODE_GO_PROVIDER:
+        return {}
+    if not isinstance(session_id, str) or not session_id:
+        raise ValueError("opencode-go requires a non-empty session identifier")
+    conversation = (
+        uuid.uuid5(uuid.NAMESPACE_URL, f"{session_id}:{question_id}").hex
+        if question_id is not None
+        else session_id
+    )
+    return {"User-Agent": USER_AGENT, SESSION_HEADER: conversation}
 
 
 class LLMRequestError(RetryableError):
@@ -77,21 +99,38 @@ class LLMClient(Protocol):
 
 class OpenAICompatibleClient:
     def __init__(
-        self, config: LLMConfig, tracker: Tracker, *, sdk_client: Any | None = None
+        self,
+        config: LLMConfig,
+        tracker: Tracker,
+        *,
+        sdk_client: Any | None = None,
+        session_id: str | None = None,
     ) -> None:
         self._config = config
         self._tracker = tracker
-        self._sdk = sdk_client or OpenAI(
-            base_url=config.base_url,
-            api_key=config.api_key(),
-            timeout=config.timeout_s,
-            # One logical call is one HTTP attempt: a stage counts one paid call, so implicit SDK
-            # retries must not multiply spend or hide inside a single latency.
-            max_retries=0,
-        )
+        self.session_id = session_id or uuid.uuid4().hex
+        self._default_headers = provider_headers(config.provider, self.session_id)
+        if sdk_client is not None:
+            self._sdk = sdk_client
+        else:
+            sdk_options: dict[str, Any] = {
+                "base_url": config.base_url,
+                "api_key": config.api_key(),
+                "timeout": config.timeout_s,
+                # One logical call is one HTTP attempt: a stage counts one paid call, so
+                # implicit SDK retries must not multiply spend or hide inside one latency.
+                "max_retries": 0,
+            }
+            if self._default_headers:
+                sdk_options["default_headers"] = self._default_headers
+            self._sdk = OpenAI(**sdk_options)
 
     def _request_kwargs(
-        self, messages: list[dict[str, Any]], *, stream: bool = False
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        stream: bool = False,
+        question_id: str | None = None,
     ) -> dict[str, Any]:
         kwargs: dict[str, Any] = {
             "model": self._config.model,
@@ -104,6 +143,9 @@ class OpenAICompatibleClient:
             kwargs["stream_options"] = {"include_usage": True}
         if self._config.extra_body:
             kwargs["extra_body"] = self._config.extra_body
+        headers = provider_headers(self._config.provider, self.session_id, question_id)
+        if headers:
+            kwargs["extra_headers"] = headers
         return kwargs
 
     def _provider_error(
@@ -152,7 +194,7 @@ class OpenAICompatibleClient:
         question_id: str | None = None,
         attempt: int = 1,
     ) -> LLMResponse:
-        kwargs = self._request_kwargs(messages)
+        kwargs = self._request_kwargs(messages, question_id=question_id)
         start = time.perf_counter()
         try:
             response = self._sdk.chat.completions.create(**kwargs)
@@ -198,7 +240,7 @@ class OpenAICompatibleClient:
         attempt: int = 1,
     ) -> Iterator[LLMStreamDelta | LLMStreamDone]:
         """Yield each provider delta as it arrives, then one final response with metadata."""
-        kwargs = self._request_kwargs(messages, stream=True)
+        kwargs = self._request_kwargs(messages, stream=True, question_id=question_id)
         start = time.perf_counter()
         model_id: str | None = None
         usage_raw: dict[str, Any] | None = None
