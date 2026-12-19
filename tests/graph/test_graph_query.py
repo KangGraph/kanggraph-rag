@@ -1,5 +1,5 @@
 import pytest
-from pyoxigraph import NamedNode, RdfFormat, Store
+from pyoxigraph import Store
 
 from kanggraph_rag.graph import ontology as kg
 from kanggraph_rag.graph.build import build_turtle, document_iri
@@ -14,7 +14,6 @@ from kanggraph_rag.graph.query import (
     ENTITY_NAMES,
     EVIDENCE_FOR,
     MENTIONED_UNITS,
-    PAGE_ENTITIES,
     SECTION_ITEMS,
     SECTION_TRAIL,
     TEMPLATES,
@@ -58,8 +57,7 @@ def probe(name: str, where: str) -> Template:
 def test_only_the_provable_templates_ship():
     # KAN-16 added the four retrieval genuinely lacked: entity to its mentioning units, a
     # document's entity names, a document's declared owner, and its assets with their own captions.
-    # KAN-32 adds canonical graph nodes for vector-seeded retrieval, and KAN-38 adds the reverse
-    # page-to-mentioned-entity lookup used only when derived cross-PDF links exist.
+    # KAN-32 adds canonical graph nodes for vector-seeded retrieval.
     assert sorted(TEMPLATES) == [
         "adjacent_pages",
         "assets_on_page",
@@ -76,7 +74,6 @@ def test_only_the_provable_templates_ship():
         "entity_names",
         "evidence_for",
         "mentioned_units",
-        "page_entities",
         "section_items",
         "section_trail",
         "text_referring_to",
@@ -543,52 +540,6 @@ def test_mentioned_units_returns_the_page_that_mentions_and_the_asset_that_depic
     # A page has no chunk of its own; the asset carries its caption's canonical chunk.
     assert [row["chunkId"] is None for row in rows] == [False, True]
     assert rows[0]["chunkId"].value == f"{inventory.doc_id}-p2-1"
-
-
-def test_page_entities_returns_only_the_pages_own_owner_entities(
-    inventory: DocumentInventory, owner: str
-):
-    base = document_iri(inventory.doc_id)
-    other = document_iri("other-doc")
-    extraction = DocumentExtraction(
-        doc_id=inventory.doc_id,
-        units=(
-            UnitExtraction(
-                unit="page/1",
-                page=1,
-                kind="text",
-                excerpt="page 1 text",
-                entities=(
-                    ExtractedEntity(name="Pipeline", confidence=0.9, explained=True),
-                    ExtractedEntity(name="Router", confidence=0.9),
-                ),
-                model_id="test/model-returned",
-            ),
-        ),
-    )
-    store = Store()
-    load_document_graph(
-        store, base, build_turtle(inventory, owner, semantic_payload(inventory, extraction))
-    )
-    foreign_turtle = (
-        f"@prefix kg: <{kg.KG}> .\n"
-        f"<{base}page/1> kg:mentions <{other}entity/pipeline> .\n"
-        f'<{other}entity/pipeline> a kg:Entity ; kg:ownerId "owner-b" .\n'
-    )
-    store.load(
-        input=foreign_turtle.encode("utf-8"),
-        format=RdfFormat.TURTLE,
-        to_graph=NamedNode(base),
-    )
-
-    rows = run_query(store, PAGE_ENTITIES, {"unit": f"{base}page/1", "owner": owner}, graphs=[base])
-
-    assert [(row["entity"].value, row["relation"].value) for row in rows] == [
-        (f"{base}entity/pipeline", "explains"),
-        (f"{base}entity/pipeline", "mentions"),
-        (f"{base}entity/router", "mentions"),
-    ]
-    assert all(not row["entity"].value.startswith(other) for row in rows)
 
 
 def test_entity_names_lists_only_one_owners_normalised_names_and_aliases(

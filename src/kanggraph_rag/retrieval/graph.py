@@ -16,26 +16,13 @@ Ranking key, best first:
 3. overlap specificity: a longer matched name above a shorter one, so "Europe IPO" beats "Europe";
 4. the seed's source order, so a BM25 keyword hit keeps its ``bm25`` ranking instead of sorting by
    lexicographic chunk id;
-5. cross-document weight: a node reached through a derived cross-PDF ``sameAs`` link carries
-   ``CROSS_DOCUMENT_PENALTY`` (1) and ranks after a same-PDF node with the same earlier criteria;
-   the flag propagates to its descendants, so a cross-PDF neighbour cannot displace a stronger
-   same-PDF match;
-6. relation relevance: ``depicts``/``explains``/``refersTo*`` above ``mentions``/``sameAs`` above
+5. relation relevance: ``depicts``/``explains``/``refersTo*`` above ``mentions``/``sameAs`` above
    ``contains`` and the derived ``coOccursWith``;
-7. evidence availability: an edge with an evidence node above a bare structural edge. A derived
+6. evidence availability: an edge with an evidence node above a bare structural edge. A derived
    ``coOccursWith`` edge has no evidence node by design (see ``graph.semantic``), and neither does
-   a ``contains`` or ``refersTo*`` edge, or KAN-38's query-time derived ``sameAs`` link, so this
-   criterion reads the predicate, not a lookup that could fail;
-8. chunk id, then node IRI, so equal rows still order the same way every run.
-
-KAN-38 derives exact-normalised-name ``sameAs`` links in memory at question time across only the
-selected same-owner document graphs (never persisted and never added to a stored graph). The
-match rule stays KAN-15's: equal stored ``kg:normalizedName`` on entities with the same
-``kg:ownerId`` in the selected documents. This departs from KAN-15's persisted edge in the later
-document with an evidence node: the query-time link is marked ``derived`` in the trace, carries
-no stored evidence node, and is traversed as an identity alias without spending an extra hop.
-Page-to-entity expansion and page seeding are enabled only when such derived links exist, so a
-single-PDF request follows exactly the previous path and evidence.
+   a ``contains`` or ``refersTo*`` edge, so this criterion reads the predicate, not a lookup that
+   could fail;
+7. chunk id, then node IRI, so equal rows still order the same way every run.
 
 A retrieved node becomes the *canonical chunk* named by its ``kg:chunkId`` - the same object
 Configuration B ranks and prints - so several blocks of one page collapse onto that page's text
@@ -79,7 +66,6 @@ from ..graph.query import (
     DOCUMENT_OWNERS,
     ENTITY_NAMES,
     MENTIONED_UNITS,
-    PAGE_ENTITIES,
     SECTION_ITEMS,
     SECTION_TRAIL,
     TEXT_REFERRING_TO,
@@ -105,8 +91,6 @@ VECTOR_SEED = KEYWORD_ONLY + 1  # hybrid-only graph evidence with no independent
 
 SEED_RELATION = -1
 _WEAK_RELATION = 2
-DERIVED_SAME_AS_TEMPLATE = "derived_same_as"
-CROSS_DOCUMENT_PENALTY = 1
 _RELATION_RANK = {
     kg.DEPICTS: 0,
     kg.EXPLAINS: 0,
@@ -145,8 +129,6 @@ class _Node:
     bare_edge: int  # 0 for an edge with an evidence node, 1 for a bare structural or derived edge
     chunk_id: str | None = None
     seed_order: int = 0
-    cross_doc: int = 0
-    derived: bool = False
 
     @property
     def key(self) -> tuple[object, ...]:
@@ -154,7 +136,6 @@ class _Node:
             self.quality,
             self.hop,
             self.seed_order,
-            self.cross_doc * CROSS_DOCUMENT_PENALTY,
             self.relation,
             self.bare_edge,
             self.chunk_id or "",
@@ -236,9 +217,6 @@ class GraphRetriever:
         self._resolved_chunks: dict[str, str] = {}
         self._vector_reached: set[str] = set()
         self._vector_expanded: set[str] = set()
-        self._entity_names_cache: tuple[dict[str, list[str]], dict[str, list[str]]] | None = None
-        self._derived_links: dict[str, tuple[str, tuple[str, ...]]] = {}
-        self._derived_steps: list[dict[str, Any]] = []
 
     def retrieve(
         self,
@@ -251,8 +229,6 @@ class GraphRetriever:
             "graph_retrieve", question_id=question_id, documents=len(self.documents)
         ) as meta:
             self.verify_scope()
-            primary, _aliases = self._entity_names()
-            self._derived_links = self._derive_cross_document_links(primary)
             question_anchors = [f"{kind} {number}" for kind, number in anchors(question)]
             fusion = None
             if vector_seeds is None:
@@ -342,14 +318,9 @@ class GraphRetriever:
                         "hop": node.hop,
                         "chunk_id": node.chunk_id,
                         "evidence_edge": not node.bare_edge,
-                        "derived": node.derived,
-                        "cross_document": bool(node.cross_doc),
-                        "cross_document_weight": node.cross_doc * CROSS_DOCUMENT_PENALTY,
                     }
                     for node in ranked
                 ],
-                "derived_cross_pdf_steps": self._derived_steps,
-                "ranking_weights": {"cross_document": CROSS_DOCUMENT_PENALTY},
                 "context_chunk_ids": selected,
                 # A node that has no chunk of its own still reached the context through this one.
                 "resolved_chunks": self._resolved_chunks,
@@ -472,14 +443,6 @@ class GraphRetriever:
                 continue
             chunk = self._chunk_by_id.get(chunk_id)
             if chunk is None:
-                continue
-            # With derived cross-PDF links, a page-level keyword seed can follow the page's
-            # mentions to an entity that bridges to another selected document. Single-PDF and
-            # link-free requests keep the previous block/asset seed exactly.
-            if self._derived_links and chunk.kind == "text":
-                page_iri = f"{self._doc_iri[chunk.doc_id]}page/{chunk.page}"
-                seen_chunks.add(chunk_id)
-                seed(page_iri, KEYWORD_ONLY, "keyword", chunk_id, seed_order=hit_order)
                 continue
             # Multiple blocks on a page can refer to the same canonical text chunk.
             for iri, node_chunk in self._page_nodes(chunk.doc_id, chunk.page):
@@ -842,8 +805,6 @@ class GraphRetriever:
         self,
     ) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
         """Normalised primary names and aliases to entity IRIs, for this owner and documents."""
-        if self._entity_names_cache is not None:
-            return self._entity_names_cache
         primary: dict[str, set[str]] = {}
         aliases: dict[str, set[str]] = {}
         rows = run_query(
@@ -861,41 +822,10 @@ class GraphRetriever:
             alias = _value(row, "alias")
             if alias and normalise_name(alias):
                 aliases.setdefault(normalise_name(alias), set()).add(iri)
-        self._entity_names_cache = (
+        return (
             {name: sorted(iris) for name, iris in sorted(primary.items())},
             {name: sorted(iris) for name, iris in sorted(aliases.items())},
         )
-        return self._entity_names_cache
-
-    def _derive_cross_document_links(
-        self, primary: Mapping[str, Sequence[str]]
-    ) -> dict[str, tuple[str, tuple[str, ...]]]:
-        """Exact-normalised-name same-owner links across the selected documents only.
-
-        ``primary`` comes from ``ENTITY_NAMES`` filtered by owner and read from the selected named
-        graphs, so unselected and foreign-owner graphs cannot contribute. The links live only in
-        this retriever's memory and are never written to the store or a stored graph.
-        """
-        links: dict[str, tuple[str, tuple[str, ...]]] = {}
-        for name, iris in primary.items():
-            by_doc: dict[str, list[str]] = {}
-            for iri in iris:
-                by_doc.setdefault(self._document_of(iri), []).append(iri)
-            if len(by_doc) < 2:
-                continue
-            for doc_id, sources in by_doc.items():
-                peers = tuple(
-                    sorted(
-                        iri
-                        for other_doc, group in by_doc.items()
-                        if other_doc != doc_id
-                        for iri in group
-                    )
-                )
-                if peers:
-                    for iri in sources:
-                        links[iri] = (name, peers)
-        return links
 
     def _page_nodes(self, doc_id: str, page: int) -> list[tuple[str, str | None]]:
         """Every node contained by one page, in reading order, with its chunk id when it has one."""
@@ -962,11 +892,9 @@ class GraphRetriever:
         """Walk ``hops`` steps from the seeds through the guarded templates, deduplicated by IRI."""
         nodes = {node.iri: node for node in seeds}
         self._nodes, self._children, expansions = nodes, {}, []
-        self._derived_steps = []
         seed_iris = set(vector_seed_iris)
         self._vector_reached = set(seed_iris)
         self._vector_expanded = set()
-        derived_edges: list[tuple[str, str]] = []
         frontier = sorted(seeds, key=lambda node: node.key)
         for hop in range(1, self.settings.hops + 1):
             if not frontier:
@@ -979,9 +907,6 @@ class GraphRetriever:
                 for template, iri, relation, chunk_id in self._neighbours(parent):
                     if not iri:
                         continue
-                    derived = template == DERIVED_SAME_AS_TEMPLATE
-                    if derived:
-                        derived_edges.append((parent.iri, iri))
                     if parent.iri in self._vector_reached:
                         self._vector_reached.add(iri)
                         if iri not in seed_iris:
@@ -1001,13 +926,9 @@ class GraphRetriever:
                         quality=parent.quality,
                         hop=hop,
                         relation=_RELATION_RANK.get(relation, _WEAK_RELATION),
-                        bare_edge=(
-                            1 if derived else (0 if relation in _EVIDENCED_PREDICATES else 1)
-                        ),
+                        bare_edge=0 if relation in _EVIDENCED_PREDICATES else 1,
                         chunk_id=chunk_id,
                         seed_order=parent.seed_order,
-                        cross_doc=1 if (parent.cross_doc or derived) else 0,
-                        derived=derived,
                     )
                     if existing is not None:
                         # A stronger seed reaching a node already seeded weakly (a keyword asset
@@ -1029,121 +950,28 @@ class GraphRetriever:
                     break
                 nodes[node.iri] = node
                 added.append((node, parent, template))
-            # A derived sameAs link is an identity alias across selected documents. Follow its
-            # zero-cost closure in this hop layer after same-document candidates took their slots,
-            # so a cross-PDF peer cannot displace a stronger same-PDF match or exceed max_nodes.
-            closure_frontier = [node for node, _, _ in added] + [nodes[iri] for iri in promotions]
-            while self._derived_links and closure_frontier:
-                closure_candidates: dict[str, tuple[_Node, _Node, str]] = {}
-                for parent in closure_frontier:
-                    link = self._derived_links.get(parent.iri)
-                    if link is None:
-                        continue
-                    _name, peers = link
-                    for iri in peers:
-                        if iri in nodes:
-                            continue
-                        node = _Node(
-                            iri=iri,
-                            doc_id=self._document_of(iri),
-                            source="expansion",
-                            quality=parent.quality,
-                            hop=parent.hop,
-                            relation=_RELATION_RANK.get(kg.SAME_AS, _WEAK_RELATION),
-                            bare_edge=1,
-                            chunk_id=None,
-                            seed_order=parent.seed_order,
-                            cross_doc=1,
-                            derived=True,
-                        )
-                        known = closure_candidates.get(iri)
-                        if known is None or node.key < known[0].key:
-                            closure_candidates[iri] = (
-                                node,
-                                parent,
-                                DERIVED_SAME_AS_TEMPLATE,
-                            )
-                closure_added: list[tuple[_Node, _Node, str]] = []
-                for node, parent, template in sorted(
-                    closure_candidates.values(), key=lambda item: item[0].key
-                ):
-                    if len(nodes) >= self.settings.max_nodes:
-                        break
-                    nodes[node.iri] = node
-                    if parent.iri in self._vector_reached:
-                        self._vector_reached.add(node.iri)
-                        if node.iri not in seed_iris:
-                            self._vector_expanded.add(node.iri)
-                    self._children.setdefault(parent.iri, [])
-                    if node.iri not in self._children[parent.iri]:
-                        self._children[parent.iri].append(node.iri)
-                    derived_edges.append((parent.iri, node.iri))
-                    closure_added.append((node, parent, template))
-                if not closure_added:
-                    break
-                added.extend(closure_added)
-                closure_frontier = [node for node, _, _ in closure_added]
             for parent_iri, iri in pending:
                 if iri not in nodes:
                     continue
-                children = self._children.setdefault(parent_iri, [])
+                children = self._children[parent_iri]
                 if iri not in children:
                     children.append(iri)
             groups: dict[tuple[str, str], list[str]] = {}
             for node, parent, template in added:
                 groups.setdefault((parent.iri, template), []).append(node.iri)
             for (parent_iri, template), added_iris in groups.items():
-                entry: dict[str, Any] = {
-                    "hop": hop,
-                    "from": parent_iri,
-                    "template": template,
-                    "nodes": added_iris,
-                }
-                if template == DERIVED_SAME_AS_TEMPLATE:
-                    entry["derived"] = True
-                    entry["source_document"] = self._document_of(parent_iri)
-                    entry["target_documents"] = sorted({nodes[iri].doc_id for iri in added_iris})
-                expansions.append(entry)
+                expansions.append(
+                    {
+                        "hop": hop,
+                        "from": parent_iri,
+                        "template": template,
+                        "nodes": added_iris,
+                    }
+                )
             frontier = sorted(
                 [node for node, _, _ in added] + [nodes[iri] for iri in promotions],
                 key=lambda node: node.key,
             )
-        steps: list[dict[str, Any]] = []
-        seen_links: set[tuple[str, str]] = set()
-        for source_iri, target_iri in derived_edges:
-            if target_iri not in nodes:
-                continue
-            # One trace step per undirected pair; the first traversal orients source -> target.
-            pair = tuple(sorted((source_iri, target_iri)))
-            if pair in seen_links:
-                continue
-            seen_links.add(pair)
-            source = nodes.get(source_iri)
-            target = nodes[target_iri]
-            name = self._derived_links.get(source_iri, ("", ()))[0]
-            steps.append(
-                {
-                    "entity": target_iri,
-                    "normalized_name": name,
-                    "source_entity": source_iri,
-                    "source_document": (
-                        source.doc_id if source is not None else self._document_of(source_iri)
-                    ),
-                    "target_document": target.doc_id,
-                    "derived": True,
-                    "hop": target.hop,
-                }
-            )
-        steps.sort(
-            key=lambda step: (
-                step["hop"],
-                step["source_document"],
-                step["target_document"],
-                step["entity"],
-                step["source_entity"],
-            )
-        )
-        self._derived_steps = steps
         self._expansions = expansions
         return nodes
 
@@ -1167,11 +995,6 @@ class GraphRetriever:
                 self.store, CO_OCCURRING, {"entity": node.iri}, graphs=[doc_iri], max_rows=limit
             ):
                 yield "co_occurring", _value(row, "other"), kg.CO_OCCURS_WITH, None
-            link = self._derived_links.get(node.iri)
-            if link is not None:
-                _name, peers = link
-                for other in peers:
-                    yield DERIVED_SAME_AS_TEMPLATE, other, kg.SAME_AS, None
         elif kind == "asset":
             for row in run_query(
                 self.store, TEXT_REFERRING_TO, {"asset": node.iri}, graphs=[doc_iri], max_rows=limit
@@ -1215,26 +1038,6 @@ class GraphRetriever:
             if page_number > 0:
                 for child, chunk_id in self._page_nodes(node.doc_id, page_number):
                     yield "assets_on_page", child, kg.CONTAINS, chunk_id
-                # Only when selected documents have derived cross-PDF links can this page bridge
-                # to an entity in its own document; single-PDF retrieval stays unchanged.
-                if self._derived_links:
-                    for row in run_query(
-                        self.store,
-                        PAGE_ENTITIES,
-                        {"unit": node.iri, "owner": self.owner_id},
-                        graphs=[doc_iri],
-                        max_rows=limit,
-                    ):
-                        entity = _value(row, "entity")
-                        if not entity or self._document_of(entity) != node.doc_id:
-                            continue
-                        relation = _value(row, "relation") or ""
-                        yield (
-                            "page_entities",
-                            entity,
-                            _RELATION_IRI.get(relation, kg.MENTIONS),
-                            None,
-                        )
                 # Same weak layout context as an asset, only when the page match is strong or the
                 # page was reached from a vector-seeded hybrid walk.
                 if (
