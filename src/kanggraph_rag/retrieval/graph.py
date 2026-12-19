@@ -28,6 +28,14 @@ Ranking key, best first:
    criterion reads the predicate, not a lookup that could fail;
 8. chunk id, then node IRI, so equal rows still order the same way every run.
 
+Context selection keeps the ranked order but spends the bounded chunk slots on evidence
+diversity: the best resolvable chunk of each direct seed source (name, anchor, keyword) is
+selected first, then remaining slots prefer chunks from pages not already in the context before
+repeating a page. A strong coincidence cannot crowd out every other source or page. Remaining
+unseen pages rank by their graph order shifted by how many question terms the page contains, the
+best-covered selected page leads unless an explicit anchor is first, and a lone page-text excerpt
+may be replaced by a richer excerpt (such as a table or figure) on the same page.
+
 KAN-38 derives exact-normalised-name ``sameAs`` links in memory at question time across only the
 selected same-owner document graphs (never persisted and never added to a stored graph). The
 match rule stays KAN-15's: equal stored ``kg:normalizedName`` on entities with the same
@@ -60,6 +68,7 @@ from __future__ import annotations
 import math
 import re
 import sqlite3
+from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
@@ -121,11 +130,17 @@ _RELATION_RANK = {
 _EVIDENCED_PREDICATES = frozenset(kg.EXTRACTED_PREDICATES - {kg.CO_OCCURS_WITH})
 _DECLARED = re.compile(r"^\s*(fig(?:ure)?|tab(?:le)?)\.?\s*(\d+)\b", re.IGNORECASE)
 _NUMBER = re.compile(r"[0-9]+")
+_NAME_TOKEN = re.compile(r"[^\W_]+")
 _RELATION_IRI = {
     "mentions": kg.MENTIONS,
     "depicts": kg.DEPICTS,
     "explains": kg.EXPLAINS,
 }
+
+
+def _name_tokens(name: str) -> frozenset[str]:
+    """Alphanumeric words of an already normalised entity name, ignoring single characters."""
+    return frozenset(token for token in _NAME_TOKEN.findall(name) if len(token) > 1)
 
 
 class GraphScopeError(ValueError):
@@ -223,12 +238,14 @@ class GraphRetriever:
         self._doc_iri = {doc_id: document_iri(doc_id) for doc_id in sorted(self.documents)}
         self._chunk_by_id: dict[str, Chunk] = {}
         self._page_first_chunk: dict[tuple[str, int], str] = {}
+        self._page_chunks: dict[tuple[str, int], list[str]] = {}
         for doc_id, chunks in self.documents.items():
             for chunk in chunks:
                 if chunk.doc_id != doc_id or chunk.id in self._chunk_by_id:
                     raise GraphScopeError("canonical chunks do not belong to their documents")
                 self._chunk_by_id[chunk.id] = chunk
                 self._page_first_chunk.setdefault((doc_id, chunk.page), chunk.id)
+                self._page_chunks.setdefault((doc_id, chunk.page), []).append(chunk.id)
         self._page_node_cache: dict[tuple[str, int], list[tuple[str, str | None]]] = {}
         self._section_page_cache: dict[str, list[str]] = {}
         self._nodes: dict[str, _Node] = {}
@@ -264,7 +281,7 @@ class GraphRetriever:
                 question_analysis = {"mode": mode, **analysis.model_dump()}
                 nodes = self._expand(seeds)
                 ranked = sorted(nodes.values(), key=lambda node: node.key)
-                selected, unresolved = self._context(ranked)
+                selected, unresolved = self._context(ranked, question)
             else:
                 with self.tracker.stage(
                     "question_analysis", question_id=question_id, mode="deterministic"
@@ -450,12 +467,23 @@ class GraphRetriever:
             and len(name) > 2
             and re.search(rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])", normalised_question)
         ]
+        # A multi-word analysis name can contain or extend a graph name through modifiers
+        # ("gestalt principles" vs "gestalt principles of visual perception"). Match those by
+        # complete token containment, never by a single generic word.
+        candidate_tokens = {tokens for name in candidates if len(tokens := _name_tokens(name)) >= 2}
+        near = [
+            name
+            for name in known_names
+            if name not in exact
+            and len(tokens := _name_tokens(name)) >= 2
+            and any(tokens <= candidate or candidate <= tokens for candidate in candidate_tokens)
+        ]
         for name in candidates:
             for iri in names.get(name, ()):
                 seed(iri, EXACT_NAME, "name", None)
             for iri in aliases.get(name, ()):
                 seed(iri, NAME_OVERLAP, "name", None, seed_order=-len(name.split()))
-        for name in sorted(overlap):
+        for name in sorted(set(overlap) | set(near)):
             specificity = -len(name.split())
             for iri in names.get(name, ()):
                 seed(iri, NAME_OVERLAP, "name", None, seed_order=specificity)
@@ -934,7 +962,11 @@ class GraphRetriever:
         return found
 
     def _keyword_hits(self, terms: Sequence[str]) -> list[str]:
-        """Chunk ids matching the question's content words, best ``bm25`` first, capped."""
+        """Chunk ids matching the question's content words, best ``bm25`` first, capped.
+
+        Hits are one best chunk per page, so a page with several matching blocks or assets does
+        not spend the bounded keyword seed budget more than once.
+        """
         if not terms:
             return []
         connection = sqlite3.connect(":memory:")
@@ -950,11 +982,24 @@ class GraphRetriever:
             rows = connection.execute(
                 "SELECT chunk_id FROM chunk_text WHERE chunk_text MATCH ?"
                 " ORDER BY bm25(chunk_text), chunk_id LIMIT ?",
-                (match, self.settings.fts_limit),
+                (match, self.settings.fts_limit * 10),
             ).fetchall()
         finally:
             connection.close()
-        return [row[0] for row in rows]
+        hits: list[str] = []
+        seen_pages: set[tuple[str, int]] = set()
+        for (chunk_id,) in rows:
+            chunk = self._chunk_by_id.get(chunk_id)
+            if chunk is None:
+                continue
+            page = (chunk.doc_id, chunk.page)
+            if page in seen_pages:
+                continue
+            seen_pages.add(page)
+            hits.append(chunk_id)
+            if len(hits) >= self.settings.fts_limit:
+                break
+        return hits
 
     def _expand(
         self, seeds: Sequence[_Node], *, vector_seed_iris: Sequence[str] = ()
@@ -1261,13 +1306,14 @@ class GraphRetriever:
                 raise GraphScopeError("adjacent page outside the requested document")
             yield "adjacent_pages", target, kg.CONTAINS, None
 
-    def _context(self, ranked: Sequence[_Node]) -> tuple[list[str], list[str]]:
+    def _context(self, ranked: Sequence[_Node], question: str) -> tuple[list[str], list[str]]:
         """Ranked chunks, deduplicated, capped by node count, plus the unresolved nodes."""
         cap = min(self.settings.max_nodes, self.config.retrieval.top_k)
-        selected: list[str] = []
         unresolved: list[str] = []
         self._resolved_chunks = {}
-        for node in ranked:
+        candidates: list[tuple[_Node, str, int]] = []
+        seen_chunks: set[str] = set()
+        for rank, node in enumerate(ranked, start=1):
             chunk_id = self._chunk_for(node)
             if chunk_id is None:
                 unresolved.append(node.iri)
@@ -1276,11 +1322,120 @@ class GraphRetriever:
                 self._resolved_chunks[node.iri] = chunk_id
             if chunk_id not in self._chunk_by_id:
                 raise GraphScopeError("graph named a chunk outside the requested documents")
-            if chunk_id not in selected:
-                selected.append(chunk_id)
-            if len(selected) >= cap:
-                break
-        return selected, unresolved
+            if chunk_id not in seen_chunks:
+                seen_chunks.add(chunk_id)
+                candidates.append((node, chunk_id, rank))
+
+        wanted = set(content_words(question))
+        candidate_pages = {
+            (self._chunk_by_id[chunk_id].doc_id, self._chunk_by_id[chunk_id].page)
+            for _node, chunk_id, _rank in candidates
+        }
+        page_matches = self._page_term_matches(wanted, candidate_pages)
+        selected: list[tuple[str, str]] = []
+        selected_chunks: set[str] = set()
+        selected_pages: set[tuple[str, int]] = set()
+
+        def page_of(chunk_id: str) -> tuple[str, int]:
+            chunk = self._chunk_by_id[chunk_id]
+            return chunk.doc_id, chunk.page
+
+        def matches(chunk_id: str) -> int:
+            return len(page_matches.get(page_of(chunk_id), ()))
+
+        def take(chunk_id: str, source: str) -> None:
+            selected.append((chunk_id, source))
+            selected_chunks.add(chunk_id)
+            selected_pages.add(page_of(chunk_id))
+
+        if cap > 0:
+            # Each direct seed source gets its best distinct-page chunk before rank filling.
+            for source in ("anchor", "name", "keyword"):
+                for node, chunk_id, _rank in candidates:
+                    if node.source != source or chunk_id in selected_chunks:
+                        continue
+                    if page_of(chunk_id) in selected_pages:
+                        continue
+                    take(chunk_id, source)
+                    break
+                if len(selected) >= cap:
+                    break
+            # Fill unseen pages by rank, shifted by how many question terms the page actually
+            # contains, so a slightly lower-ranked page covering more of the question wins a slot.
+            pool = [
+                (node, chunk_id, rank)
+                for node, chunk_id, rank in candidates
+                if chunk_id not in selected_chunks and page_of(chunk_id) not in selected_pages
+            ]
+            pool.sort(key=lambda item: (item[2] - 2 * matches(item[1]), item[2]))
+            for node, chunk_id, _rank in pool:
+                if len(selected) >= cap:
+                    break
+                if chunk_id in selected_chunks or page_of(chunk_id) in selected_pages:
+                    continue
+                take(chunk_id, node.source)
+            # Then any remaining ranked chunks, including repeated pages.
+            for node, chunk_id, _rank in candidates:
+                if len(selected) >= cap:
+                    break
+                if chunk_id in selected_chunks:
+                    continue
+                take(chunk_id, node.source)
+        if len(selected) > 1 and selected[0][1] != "anchor":
+            # An explicit anchor keeps rank 1. Otherwise lead with the excerpt whose page has the
+            # most question terms; ties keep selection order so a strong source still leads.
+            best = max(
+                range(len(selected)),
+                key=lambda index: (matches(selected[index][0]), -index),
+            )
+            if best:
+                selected.insert(0, selected.pop(best))
+
+        def chunk_terms(chunk_id: str) -> int:
+            chunk = self._chunk_by_id[chunk_id]
+            return len(wanted.intersection(_NAME_TOKEN.findall(chunk.text.casefold())))
+
+        def best_page_chunk(chunk_id: str) -> str:
+            """A strictly better excerpt on the same page, or the original chunk on a tie."""
+            current = self._chunk_by_id[chunk_id]
+            best_key = (chunk_terms(chunk_id), -len(current.text))
+            best = chunk_id
+            for other in self._page_chunks.get(page_of(chunk_id), ()):
+                if other == chunk_id:
+                    continue
+                key = (chunk_terms(other), -len(self._chunk_by_id[other].text))
+                if key > best_key:
+                    best, best_key = other, key
+            return best
+
+        page_selected = Counter(page_of(chunk_id) for chunk_id, _source in selected)
+        ordered: list[str] = []
+        for chunk_id, _source in selected:
+            page = page_of(chunk_id)
+            # Explicit asset excerpts and pages contributing several excerpts keep every chunk;
+            # only a lone page-text excerpt may yield to a richer excerpt on the same page.
+            if page_selected[page] == 1 and self._chunk_by_id[chunk_id].kind == "text":
+                chunk_id = best_page_chunk(chunk_id)
+            if chunk_id not in ordered:
+                ordered.append(chunk_id)
+        return ordered, unresolved
+
+    def _page_term_matches(
+        self, terms: Sequence[str], pages: Sequence[tuple[str, int]]
+    ) -> dict[tuple[str, int], set[str]]:
+        """Question terms that occur in any chunk on each candidate page."""
+        wanted = set(terms)
+        found: dict[tuple[str, int], set[str]] = {}
+        if not wanted:
+            return found
+        for page in pages:
+            matched: set[str] = set()
+            for chunk_id in self._page_chunks.get(page, ()):
+                chunk = self._chunk_by_id[chunk_id]
+                matched.update(wanted.intersection(_NAME_TOKEN.findall(chunk.text.casefold())))
+            if matched:
+                found[page] = matched
+        return found
 
     def _chunk_for(self, node: _Node, visited: set[str] | None = None) -> str | None:
         """A node's own chunk, or the first chunk reached by walking its edges in graph order."""

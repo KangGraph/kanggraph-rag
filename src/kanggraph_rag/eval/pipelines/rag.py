@@ -28,19 +28,16 @@ class ContextRetriever:
         self.doc_id, self.page_count = doc_id, page_count
 
     def retrieve(self, question, *, question_id=None):
-        candidates = self.delegate.retrieve(question, question_id=question_id)
-        selected, length = [], 0
-        for item in sorted(candidates, key=lambda item: item.rank)[: self.top_k]:
+        candidates = sorted(
+            self.delegate.retrieve(question, question_id=question_id),
+            key=lambda item: item.rank,
+        )[: self.top_k]
+        for item in candidates:
             if self.doc_id is not None and (
                 item.chunk.doc_id != self.doc_id or not 1 <= item.chunk.page <= self.page_count
             ):
                 raise ValueError("retriever returned a chunk outside the allowed PDF/pages")
-            size = len(prompt.format_excerpt(item)) + (2 if selected else 0)
-            if length + size > self.max_chars:
-                break
-            selected.append(item)
-            length += size
-        return selected
+        return pipeline.within_budget(candidates, self.max_chars)
 
 
 class RagPipeline:

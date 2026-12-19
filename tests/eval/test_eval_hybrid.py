@@ -250,6 +250,23 @@ def test_hybrid_reuses_b_artifacts_and_records_ranked_graph_trace_and_costs(harn
     assert state.answer_messages
 
 
+def test_hybrid_uses_the_same_excerpt_policy_as_the_hybrid_worker(harness, monkeypatch):
+    _, workspace = harness
+    adapter = _pipeline(workspace)
+    _bind(adapter, workspace)
+    adapter.prepare([_document()])
+    queries = []
+    fit = config_c.pipeline.within_budget
+
+    def capture(items, limit, *, query=None):
+        queries.append(query)
+        return fit(items, limit, query=query)
+
+    monkeypatch.setattr(config_c.pipeline, "within_budget", capture)
+    adapter.answer(_request())
+    assert queries == [None]
+
+
 def test_hybrid_resume_fails_closed_on_missing_or_invalid_vectors(harness):
     _state, workspace = harness
     adapter = _pipeline(workspace)

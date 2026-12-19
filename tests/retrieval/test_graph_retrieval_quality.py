@@ -19,6 +19,7 @@ from kanggraph_rag.types import (
     DocumentInventory,
     InventoryPage,
     InventorySection,
+    StructuredTable,
 )
 from kanggraph_rag.worker_storage import WorkerDocument, chunks_from_inventory, evidence_chunks
 
@@ -505,3 +506,351 @@ def test_a_longer_overlap_match_outranks_a_shorter_one(tmp_path):
     retrieved = runner.retrieve("Which was greater, Europe IPO index value or US IPO?")
 
     assert retrieved[0].chunk.page == 2
+
+
+def test_context_reserves_anchor_and_name_sources_in_page_order(tmp_path):
+    inventory = make_inventory(
+        "reserve.pdf",
+        pages=[
+            InventoryPage(
+                page_number=1,
+                markdown="Pipeline alpha",
+                blocks=[block("text", "Pipeline alpha", 100.0)],
+            ),
+            InventoryPage(
+                page_number=2,
+                markdown="Pipeline alpha",
+                blocks=[block("text", "Pipeline alpha", 100.0)],
+            ),
+            InventoryPage(
+                page_number=3,
+                markdown="alpha conclusion",
+                blocks=[block("text", "alpha conclusion", 100.0)],
+            ),
+        ],
+    )
+
+    def semantic(doc):
+        return semantic_payload(
+            doc,
+            DocumentExtraction(
+                doc_id=doc.doc_id,
+                units=(unit(1, "text", entity("Pipeline")),),
+            ),
+        )
+
+    runner = retriever(
+        tmp_path,
+        graph_store([inventory], semantic=semantic),
+        {inventory.doc_id: canonical(inventory)},
+        top_k=3,
+        llm=FakeLLM(text='{"entities": ["Pipeline"], "aliases": [], "question_type": "factual"}'),
+    )
+
+    retrieved = runner.retrieve("What does Page 3 show about alpha Pipeline?")
+
+    assert [item.chunk.page for item in retrieved] == [3, 1, 2]
+    assert runner.trace["seed_sources"]["anchor"]["seeds"] == 1
+
+
+def test_keyword_hits_deduplicate_pages_before_the_seed_cap(tmp_path):
+    strong = "alpha beta target " * 20
+    table = DocumentAsset(
+        asset_id="asset-0001",
+        type="table",
+        page_number=1,
+        bbox=box(200.0, 240.0),
+        source_caption="Table 1: alpha beta target",
+        table=StructuredTable(
+            rows=[["alpha", "beta", "target"]],
+            markdown=strong,
+        ),
+    )
+    inventory = make_inventory(
+        "dedupe.pdf",
+        pages=[
+            InventoryPage(
+                page_number=1,
+                markdown=strong,
+                blocks=[
+                    block("text", strong, 100.0),
+                    block("table", strong, 200.0),
+                ],
+            ),
+            InventoryPage(
+                page_number=2,
+                markdown="alpha beta target",
+                blocks=[block("text", "alpha beta target", 100.0)],
+            ),
+        ],
+        assets=[table],
+    )
+    runner = retriever(
+        tmp_path,
+        graph_store([inventory]),
+        {inventory.doc_id: canonical(inventory)},
+        max_seeds=2,
+        llm=FakeLLM(text='{"entities": [], "aliases": [], "question_type": "factual"}'),
+    )
+
+    retrieved = runner.retrieve("alpha beta target")
+
+    assert {item.chunk.page for item in retrieved} == {1, 2}
+    assert runner.trace["seed_sources"]["keyword"]["seeds"] == 2
+
+
+def test_multiword_analysis_name_matches_graph_name_by_token_containment(tmp_path):
+    inventory = make_inventory(
+        "near.pdf",
+        pages=[
+            InventoryPage(
+                page_number=1,
+                markdown="Gestalt principles of visual perception overview",
+                blocks=[
+                    block(
+                        "text",
+                        "Gestalt principles of visual perception overview",
+                        100.0,
+                    )
+                ],
+            ),
+            InventoryPage(
+                page_number=2,
+                markdown="Unrelated appendix",
+                blocks=[block("text", "Unrelated appendix", 100.0)],
+            ),
+        ],
+    )
+
+    def semantic(doc):
+        return semantic_payload(
+            doc,
+            DocumentExtraction(
+                doc_id=doc.doc_id,
+                units=(
+                    unit(
+                        1,
+                        "text",
+                        entity("Gestalt Principles of Visual Perception"),
+                    ),
+                ),
+            ),
+        )
+
+    runner = retriever(
+        tmp_path,
+        graph_store([inventory], semantic=semantic),
+        {inventory.doc_id: canonical(inventory)},
+        llm=FakeLLM(
+            text=('{"entities": ["Gestalt Principles"], "aliases": [], "question_type": "factual"}')
+        ),
+    )
+
+    retrieved = runner.retrieve("Explain the Gestalt Principles.")
+
+    assert retrieved[0].chunk.page == 1
+    assert any(
+        iri.endswith("/entity/gestalt-principles-of-visual-perception")
+        for iri in runner.trace["seeds"]["name"]
+    )
+
+    single = retriever(
+        tmp_path,
+        graph_store([inventory], semantic=semantic),
+        {inventory.doc_id: canonical(inventory)},
+        llm=FakeLLM(text='{"entities": ["Gestalt"], "aliases": [], "question_type": "factual"}'),
+    )
+
+    single.retrieve("What is Gestalt?")
+
+    assert single.trace["seeds"]["name"] == []
+
+
+def _context_node(iri: str, chunk: Chunk, *, source: str, quality: int, seed_order: int = 0):
+    from kanggraph_rag.retrieval.graph import SEED_RELATION, _Node
+
+    return _Node(
+        iri=iri,
+        doc_id=chunk.doc_id,
+        source=source,
+        quality=quality,
+        hop=0,
+        relation=SEED_RELATION,
+        bare_edge=0,
+        chunk_id=chunk.id,
+        seed_order=seed_order,
+    )
+
+
+def test_context_fill_prefers_a_page_covering_more_question_terms(tmp_path):
+    from kanggraph_rag.retrieval.graph import KEYWORD_ONLY
+
+    inventory = make_inventory(
+        "coverage.pdf",
+        pages=[
+            InventoryPage(
+                page_number=1,
+                markdown="alpha",
+                blocks=[block("text", "alpha", 100.0)],
+            ),
+            InventoryPage(
+                page_number=2,
+                markdown="alpha beta gamma",
+                blocks=[block("text", "alpha beta gamma", 100.0)],
+            ),
+            InventoryPage(
+                page_number=3,
+                markdown="omega",
+                blocks=[block("text", "omega", 100.0)],
+            ),
+        ],
+    )
+    chunks = canonical(inventory)
+    by_page = {chunk.page: chunk for chunk in chunks}
+    runner = retriever(
+        tmp_path,
+        graph_store([inventory]),
+        {inventory.doc_id: chunks},
+        top_k=2,
+    )
+    base = document_iri(inventory.doc_id)
+    ranked = [
+        _context_node(
+            f"{base}page/1", by_page[1], source="keyword", quality=KEYWORD_ONLY, seed_order=0
+        ),
+        _context_node(
+            f"{base}page/2", by_page[2], source="keyword", quality=KEYWORD_ONLY, seed_order=1
+        ),
+        _context_node(
+            f"{base}page/3", by_page[3], source="keyword", quality=KEYWORD_ONLY, seed_order=2
+        ),
+    ]
+
+    selected, _unresolved = runner._context(ranked, "alpha beta gamma")
+
+    assert selected == [by_page[2].id, by_page[1].id]
+
+
+def test_context_keeps_an_explicit_anchor_first_despite_page_coverage(tmp_path):
+    from kanggraph_rag.retrieval.graph import KEYWORD_ONLY, STRUCTURAL_ANCHOR
+
+    inventory = make_inventory(
+        "anchor-order.pdf",
+        pages=[
+            InventoryPage(
+                page_number=1,
+                markdown="alpha",
+                blocks=[block("text", "alpha", 100.0)],
+            ),
+            InventoryPage(
+                page_number=2,
+                markdown="alpha beta gamma",
+                blocks=[block("text", "alpha beta gamma", 100.0)],
+            ),
+        ],
+    )
+    chunks = canonical(inventory)
+    by_page = {chunk.page: chunk for chunk in chunks}
+    runner = retriever(tmp_path, graph_store([inventory]), {inventory.doc_id: chunks}, top_k=2)
+    base = document_iri(inventory.doc_id)
+    ranked = [
+        _context_node(
+            f"{base}page/1",
+            by_page[1],
+            source="anchor",
+            quality=STRUCTURAL_ANCHOR,
+        ),
+        _context_node(
+            f"{base}page/2",
+            by_page[2],
+            source="keyword",
+            quality=KEYWORD_ONLY,
+            seed_order=0,
+        ),
+    ]
+
+    selected, _unresolved = runner._context(ranked, "alpha beta gamma")
+
+    assert selected == [by_page[1].id, by_page[2].id]
+
+
+def test_context_uses_the_pages_best_excerpt_without_replacing_selected_assets(tmp_path):
+    from kanggraph_rag.retrieval.graph import KEYWORD_ONLY
+
+    table_markdown = "| metric | value |\n| --- | --- |\n| revenue | 8 |"
+    inventory = make_inventory(
+        "excerpt.pdf",
+        pages=[
+            InventoryPage(
+                page_number=1,
+                markdown="overview text",
+                blocks=[
+                    block("text", "overview text", 100.0),
+                    block("table", table_markdown, 200.0),
+                ],
+            )
+        ],
+        assets=[
+            DocumentAsset(
+                asset_id="asset-0001",
+                type="table",
+                page_number=1,
+                bbox=box(200.0, 240.0),
+                source_caption="Table 1: revenue",
+                table=StructuredTable(
+                    rows=[["metric", "value"], ["revenue", "8"]],
+                    markdown=table_markdown,
+                ),
+            )
+        ],
+    )
+    chunks = canonical(inventory)
+    text_chunk = next(chunk for chunk in chunks if chunk.kind == "text")
+    table_chunk = next(chunk for chunk in chunks if chunk.kind == "table")
+    runner = retriever(tmp_path, graph_store([inventory]), {inventory.doc_id: chunks}, top_k=2)
+    base = document_iri(inventory.doc_id)
+
+    from_text, _ = runner._context(
+        [
+            _context_node(
+                f"{base}page/1",
+                text_chunk,
+                source="keyword",
+                quality=KEYWORD_ONLY,
+            )
+        ],
+        "revenue value",
+    )
+    assert from_text == [table_chunk.id]
+
+    from_asset, _ = runner._context(
+        [
+            _context_node(
+                f"{base}asset/asset-0001",
+                table_chunk,
+                source="anchor",
+                quality=KEYWORD_ONLY,
+            )
+        ],
+        "revenue value",
+    )
+    assert from_asset == [table_chunk.id]
+
+    both, _ = runner._context(
+        [
+            _context_node(
+                f"{base}page/1",
+                text_chunk,
+                source="keyword",
+                quality=KEYWORD_ONLY,
+            ),
+            _context_node(
+                f"{base}asset/asset-0001",
+                table_chunk,
+                source="keyword",
+                quality=KEYWORD_ONLY,
+            ),
+        ],
+        "revenue value",
+    )
+    assert set(both) == {text_chunk.id, table_chunk.id}

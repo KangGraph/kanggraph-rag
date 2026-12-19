@@ -15,9 +15,10 @@ from kanggraph_rag.pipeline import (
     index_pdf,
     prepare_answer,
     stream_prepared,
+    within_budget,
 )
 from kanggraph_rag.tracker import Tracker
-from kanggraph_rag.types import NOT_ANSWERABLE, RetrievedChunk
+from kanggraph_rag.types import NOT_ANSWERABLE, Chunk, RetrievedChunk
 
 
 @pytest.fixture
@@ -139,6 +140,23 @@ def test_a_budget_below_one_excerpt_skips_the_model_and_abstains(index, config, 
     assert result.retrieved == []
     assert result.answer == NOT_ANSWERABLE
     assert llm.calls == []
+
+
+def test_an_oversized_excerpt_is_shortened_so_later_excerpts_fit():
+    chunks = [
+        RetrievedChunk(Chunk("doc-p1-0", "doc", 1, "text", "x" * 500), 1.0, 1),
+        RetrievedChunk(Chunk("doc-p2-0", "doc", 2, "text", "y" * 100), 0.9, 2),
+        RetrievedChunk(Chunk("doc-p3-0", "doc", 3, "text", "z" * 100), 0.8, 3),
+    ]
+
+    selected = within_budget(chunks, 500)
+
+    assert [item.chunk.page for item in selected] == [1, 2, 3]
+    assert selected[0].chunk.text.endswith("…")
+    assert selected[1].chunk.text == "y" * 100
+    assert selected[2].chunk.text == "z" * 100
+    rendered = "\n\n".join(prompt.format_excerpt(item) for item in selected)
+    assert len(rendered) <= 500
 
 
 class ScriptedAnswerLLM:
@@ -309,3 +327,86 @@ def test_stream_does_not_retry_after_a_token_was_emitted(index, config, tracker,
         next(stream)
     assert llm.attempts == [1]
     assert retry_hooks == []
+
+
+def test_query_aware_excerpt_keeps_the_matching_line_and_header():
+    text = "Page heading\n" + ("filler " * 80) + "revenue target 42\n"
+    item = RetrievedChunk(Chunk("doc-p1-0", "doc", 1, "text", text), 1.0, 1)
+
+    default = within_budget([item], 260)
+    query = within_budget([item], 260, query="What is the revenue target?")
+
+    assert "revenue" not in default[0].chunk.text
+    assert "Page heading" in query[0].chunk.text
+    assert "revenue" in query[0].chunk.text
+    rendered = prompt.format_excerpt(query[0])
+    assert len(rendered) <= 260
+
+
+def test_query_aware_excerpt_keeps_a_table_header_and_matching_row():
+    table = (
+        "| metric | value |\n| --- | --- |\n"
+        + "\n".join(f"| row {i} | {i} |" for i in range(40))
+        + "\n| revenue | 42 |"
+    )
+    item = RetrievedChunk(Chunk("doc-p1-0", "doc", 1, "table", table), 1.0, 1)
+
+    default = within_budget([item], 260)
+    query = within_budget([item], 260, query="What is the revenue figure?")
+
+    assert "revenue" not in default[0].chunk.text
+    assert "| metric | value |" in query[0].chunk.text
+    assert "| --- | --- |" in query[0].chunk.text
+    assert "| revenue | 42 |" in query[0].chunk.text
+    assert len(prompt.format_excerpt(query[0])) <= 260
+
+
+def test_query_aware_budget_redistributes_short_excerpt_room_to_a_long_one():
+    from kanggraph_rag.retrieval.base import PrecomputedRetriever
+
+    long_text = "Heading\n" + ("filler " * 80) + "revenue target 42\n"
+    chunks = [
+        RetrievedChunk(Chunk("doc-p1-0", "doc", 1, "text", long_text), 1.0, 1),
+        RetrievedChunk(Chunk("doc-p2-0", "doc", 2, "text", "Tiny"), 0.9, 2),
+    ]
+
+    default = within_budget(chunks, 400)
+    query = within_budget(chunks, 400, query="What is the revenue target?")
+
+    assert "revenue" not in default[0].chunk.text
+    assert "revenue" in query[0].chunk.text
+    assert [item.chunk.id for item in query] == ["doc-p1-0", "doc-p2-0"]
+    assert len("\n\n".join(prompt.format_excerpt(item) for item in query)) <= 400
+    assert PrecomputedRetriever(chunks).retrieve("question") == chunks
+
+
+def test_prepare_answer_query_excerpt_opt_in_keeps_matching_evidence(config, tracker):
+    from kanggraph_rag.retrieval.base import PrecomputedRetriever
+
+    text = "Heading\n" + ("filler " * 80) + "revenue target 42\n"
+    item = RetrievedChunk(Chunk("doc-p1-0", "doc", 1, "text", text), 1.0, 1)
+    retriever = PrecomputedRetriever([item])
+
+    plain = prepare_answer(
+        None,
+        "What is the revenue target?",
+        config=config,
+        tracker=tracker,
+        retriever=retriever,
+        max_context_chars=260,
+    )
+    windowed = prepare_answer(
+        None,
+        "What is the revenue target?",
+        config=config,
+        tracker=tracker,
+        retriever=retriever,
+        max_context_chars=260,
+        query_excerpt=True,
+    )
+
+    plain_excerpts = plain.messages[-1]["content"].split("\n\nQuestion:", 1)[0]
+    windowed_excerpts = windowed.messages[-1]["content"].split("\n\nQuestion:", 1)[0]
+    assert "revenue" not in plain_excerpts
+    assert "revenue" in windowed_excerpts
+    assert windowed.retrieved[0].chunk.id == "doc-p1-0"

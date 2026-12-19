@@ -361,6 +361,7 @@ class ConfigCPipeline:
                     question_id=request.sample_id,
                     max_context_chars=self.config.retrieval.context_max_chars,
                     images=self._context_images(retrieved, workers),
+                    query_excerpt=self.strategy == STRATEGY,
                 )
                 citations = worker_answer(result, workers).citations
                 pages = config_b._ranked_pages(result, evidence)
