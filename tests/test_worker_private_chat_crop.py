@@ -975,3 +975,215 @@ def test_multi_document_same_page_streaming_citations_and_crops_stay_document_sc
     assert crops[second_digest].content == second_png
     assert cross_document.status_code == 404
     assert cross_document.json()["error"]["code"] == "chunk_not_found"
+
+
+def _cross_pdf_documents(store):
+    """Two stored documents with separate graphs but one same-name entity and no stored link."""
+    from kanggraph_rag.graph.build import build_turtle
+    from kanggraph_rag.graph.semantic import semantic_payload
+    from kanggraph_rag.types import (
+        DocumentAsset,
+        DocumentInventory,
+        InventoryBBox,
+        InventoryPage,
+        InventoryTextBlock,
+    )
+
+    parser_identity = "hosted-parser-cross-pdf"
+    first_source = _pdf_bytes("First cross-pdf manual")
+    second_source = _pdf_bytes("Second cross-pdf report")
+    first_digest = hashlib.sha256(first_source).hexdigest()
+    second_digest = hashlib.sha256(second_source).hexdigest()
+    expires_at = datetime.now(UTC) + timedelta(hours=1)
+    first_inventory = DocumentInventory(
+        doc_id=first_digest[:12],
+        sha256=first_digest,
+        filename="first-manual.pdf",
+        num_pages=1,
+        parser_identity=parser_identity,
+        expires_at=expires_at,
+        pages=[
+            InventoryPage(
+                page_number=1,
+                width_points=612.0,
+                height_points=792.0,
+                markdown="Zephyr manual mentions the launch window in a note.",
+                blocks=[
+                    InventoryTextBlock(
+                        kind="text",
+                        text="Zephyr manual mentions the launch window in a note.",
+                        bbox=InventoryBBox(x0=72.0, y0=50.0, x1=540.0, y1=90.0),
+                    )
+                ],
+            )
+        ],
+    )
+    second_pages = []
+    for number in range(1, 11):
+        text = "Unrelated weather notes." if number != 10 else "Closing weather notes."
+        second_pages.append(
+            InventoryPage(
+                page_number=number,
+                width_points=612.0,
+                height_points=792.0,
+                markdown=text,
+                blocks=[
+                    InventoryTextBlock(
+                        kind="text",
+                        text=text,
+                        bbox=InventoryBBox(x0=72.0, y0=50.0, x1=540.0, y1=90.0),
+                    )
+                ],
+            )
+        )
+    second_inventory = DocumentInventory(
+        doc_id=second_digest[:12],
+        sha256=second_digest,
+        filename="second-report.pdf",
+        num_pages=10,
+        parser_identity=parser_identity,
+        expires_at=expires_at,
+        pages=second_pages,
+        assets=[
+            DocumentAsset(
+                asset_id="asset-0001",
+                type="figure",
+                page_number=10,
+                bbox=InventoryBBox(x0=72.0, y0=200.0, x1=300.0, y1=360.0),
+                caption="Figure 1: launch window chart.",
+            )
+        ],
+    )
+    first_semantic = semantic_payload(
+        first_inventory,
+        DocumentExtraction(
+            doc_id=first_inventory.doc_id,
+            units=(
+                UnitExtraction(
+                    unit="page/1",
+                    page=1,
+                    kind="text",
+                    excerpt="Zephyr manual mentions the launch window in a note.",
+                    entities=(
+                        ExtractedEntity(name="Launch Window", aliases=["LW"], confidence=0.9),
+                    ),
+                    model_id="fake/model",
+                ),
+            ),
+        ),
+    )
+    second_semantic = semantic_payload(
+        second_inventory,
+        DocumentExtraction(
+            doc_id=second_inventory.doc_id,
+            units=(
+                UnitExtraction(
+                    unit="asset/asset-0001",
+                    page=10,
+                    kind="visual",
+                    excerpt="Figure 1: launch window chart.",
+                    entities=(ExtractedEntity(name="launch window", confidence=0.9),),
+                    model_id="fake/model",
+                ),
+            ),
+        ),
+    )
+    first_chunks = chunks_from_inventory(first_inventory)
+    second_chunks = chunks_from_inventory(second_inventory)
+    store.save_document(OWNER, first_digest, first_source, first_inventory, first_chunks)
+    store.save_document(OWNER, second_digest, second_source, second_inventory, second_chunks)
+    store.save_graph(OWNER, first_digest, build_turtle(first_inventory, OWNER, first_semantic))
+    store.save_graph(OWNER, second_digest, build_turtle(second_inventory, OWNER, second_semantic))
+    target = next(chunk for chunk in second_chunks if chunk.asset_id == "asset-0001")
+    return first_digest, second_digest, target
+
+
+def _cross_ask_payload(first_digest, second_digest, strategy, *, stream=True):
+    return {
+        "owner_id": OWNER,
+        "document_ids": [first_digest, second_digest],
+        "strategy": strategy,
+        "question": "What does zephyr describe?",
+        "stream": stream,
+    }
+
+
+def test_worker_kg_ask_cites_second_pdf_through_a_derived_cross_pdf_link(context, monkeypatch):
+    config, store = context
+    config = replace(config, retrieval=RetrievalConfig(top_k=5))
+    service.app.dependency_overrides[service.get_runtime] = lambda: config
+    first_digest, second_digest, target_chunk = _cross_pdf_documents(store)
+    llm = WorkerLLM(
+        [f"The launch window is shown [{target_chunk.id}]."],
+        analysis={"entities": ["LW"], "aliases": [], "question_type": "factual"},
+    )
+    _install_llm(monkeypatch, llm)
+
+    with TestClient(service.app) as client:
+        response = client.post(
+            "/v1/ask",
+            headers=_auth(),
+            json=_cross_ask_payload(first_digest, second_digest, "kg"),
+        )
+
+    assert response.status_code == 200
+    events = _lines(response)
+    sources = events[0]["data"]["sources"]
+    expected = {
+        "document_id": second_digest,
+        "page": target_chunk.page,
+        "chunk_id": target_chunk.id,
+        "asset_id": "asset-0001",
+    }
+    assert expected in sources
+    answer = events[-1]["data"]
+    assert answer["document_ids"] == [first_digest, second_digest]
+    assert answer["citations"] == [expected]
+    stored = store.documents[(OWNER, second_digest)]
+    assert stored.inventory.filename == "second-report.pdf"
+    assert target_chunk.page == expected["page"] == 10
+    assert store.graph_turtle[(OWNER, second_digest)].count("sameAs") == 0
+
+
+def test_worker_hybrid_ask_follows_the_same_derived_cross_pdf_link(context, monkeypatch):
+    config, store = context
+    config = replace(config, retrieval=RetrievalConfig(top_k=5))
+    service.app.dependency_overrides[service.get_runtime] = lambda: config
+    first_digest, second_digest, target_chunk = _cross_pdf_documents(store)
+    embedder = FakeEmbedder()
+    monkeypatch.setattr(service, "load_embedder", lambda _embedding, _tracker: embedder)
+    for digest in (first_digest, second_digest):
+        store.save_vectors(
+            OWNER,
+            digest,
+            build_vector_artifact(store.documents[(OWNER, digest)], config, embedder),
+        )
+    llm = WorkerLLM([f"The launch window is shown [{target_chunk.id}]."])
+    _install_llm(monkeypatch, llm)
+    monkeypatch.setattr(
+        question_module,
+        "OpenAICompatibleClient",
+        lambda *args, **kwargs: pytest.fail("hybrid must not run KG question analysis"),
+    )
+
+    with TestClient(service.app) as client:
+        response = client.post(
+            "/v1/ask",
+            headers=_auth(),
+            json=_cross_ask_payload(first_digest, second_digest, "hybrid"),
+        )
+
+    assert response.status_code == 200
+    events = _lines(response)
+    sources = events[0]["data"]["sources"]
+    expected = {
+        "document_id": second_digest,
+        "page": target_chunk.page,
+        "chunk_id": target_chunk.id,
+        "asset_id": "asset-0001",
+    }
+    assert expected in sources
+    assert events[-1]["data"]["citations"] == [expected]
+    assert events[-1]["data"]["strategy"] == "hybrid"
+    stored = store.documents[(OWNER, second_digest)]
+    assert stored.inventory.filename == "second-report.pdf"
