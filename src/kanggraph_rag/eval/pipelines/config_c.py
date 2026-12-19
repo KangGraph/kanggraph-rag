@@ -351,6 +351,7 @@ class ConfigCPipeline:
                 )
                 if self.llm is None:
                     self.llm = OpenAICompatibleClient(self.config.llm, self.tracker)
+                images = self._context_images(retrieved, workers)
                 result = pipeline.ask(
                     None,
                     request.question,
@@ -360,7 +361,7 @@ class ConfigCPipeline:
                     llm=self.llm,
                     question_id=request.sample_id,
                     max_context_chars=self.config.retrieval.context_max_chars,
-                    images=self._context_images(retrieved, workers),
+                    images=images,
                     query_excerpt=self.strategy == STRATEGY,
                 )
                 citations = worker_answer(result, workers).citations
@@ -375,6 +376,7 @@ class ConfigCPipeline:
                 retrieved_evidence = config_b._retrieved_evidence(result, evidence)
         except Exception as error:
             raise StageError(str(error), usage=self.tracker.usage[usage_start:]) from error
+        context_ids = {item.chunk.id for item in result.retrieved}
         timings = {}
         for event in self.tracker.records[event_start:]:
             name = event.get("name", event["type"])
@@ -393,7 +395,7 @@ class ConfigCPipeline:
                 "retrieved_page_count": len(pages),
                 "top_k_chunks": self.config.retrieval.top_k,
                 "context_max_chars": self.config.retrieval.context_max_chars,
-                "answer_context_images": len(self._context_images(retrieved, workers)),
+                "answer_context_images": sum(1 for image in images if image[0] in context_ids),
                 # The per-question trace: seeds by source, expansion per hop, final context.
                 "kg_trace": retriever.trace,
             },

@@ -323,6 +323,25 @@ def test_config_c_caps_the_images_it_attaches(harness):
     assert isinstance(state.answer_messages[-1][1]["content"], str)
 
 
+def test_config_c_reports_zero_images_when_the_budget_drops_every_excerpt(harness):
+    state, workspace = harness
+    profile = (PLATFORM / "configs/config-c-eval.toml").read_text(encoding="utf-8")
+    (workspace / "configs/tiny.toml").write_text(
+        profile.replace("context_max_chars = 12000", "context_max_chars = 1"),
+        encoding="utf-8",
+    )
+    adapter = pipeline(workspace, config_path="configs/tiny.toml")
+    bind(adapter, workspace)
+
+    adapter.prepare([_document()])
+    result = adapter.answer(_question())
+
+    assert result.retrieved_pages == []
+    assert result.response_text == "Not answerable"
+    assert result.metadata["answer_context_images"] == 0
+    assert state.answer_messages == []
+
+
 def test_config_c_resume_reopens_the_inventory_and_graph_without_extracting(harness):
     state, workspace = harness
     adapter = pipeline(workspace)
