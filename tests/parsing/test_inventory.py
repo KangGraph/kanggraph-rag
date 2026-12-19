@@ -4,6 +4,7 @@ import json
 import sys
 import threading
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
@@ -30,7 +31,7 @@ from kanggraph_rag.config import (
 )
 from kanggraph_rag.llm import LLMRequestError, LLMResponse, OpenAICompatibleClient
 from kanggraph_rag.parsing import inventory as inventory_module
-from kanggraph_rag.parsing.inventory import process_document
+from kanggraph_rag.parsing.inventory import _inventory_parser_identity, process_document
 from kanggraph_rag.tracker import Tracker
 from kanggraph_rag.types import DocumentAsset, InventoryBBox, StructuredTable
 
@@ -1203,3 +1204,35 @@ def test_truncated_empty_caption_is_skipped_inside_the_caption_pool_too(tmp_path
     normal = (100 * 0.5 + 20 * 2.0) / 1_000_000
     truncated = (1195 * 0.5 + 8191 * 2.0) / 1_000_000
     assert cost == pytest.approx(2 * normal + truncated)
+
+
+def test_inventory_cache_identity_separates_caption_provider_and_settings():
+    config = Config()
+    base = _inventory_parser_identity(config)
+    changes = (
+        replace(config, llm=replace(config.llm, provider="opencode-go")),
+        replace(
+            config, llm=replace(config.llm, base_url="https://opencode.ai/inference/go/openai/v1")
+        ),
+        replace(config, llm=replace(config.llm, model="glm-5.3-flash")),
+        replace(config, asset_caption=replace(config.asset_caption, max_output_tokens=4096)),
+        replace(config, asset_caption=replace(config.asset_caption, temperature=0.5)),
+        replace(config, asset_caption=replace(config.asset_caption, extra_body={"x": 1})),
+        replace(config, llm=replace(config.llm, temperature=0.7)),
+    )
+    for changed in changes:
+        assert _inventory_parser_identity(changed) != base
+    assert "https://" not in base
+
+    non_content = replace(
+        config,
+        llm=replace(
+            config.llm,
+            pricing=Pricing(input=1.0, output=2.0),
+            timeout_s=5.0,
+            api_key_env="OTHER_KEY",
+            reported_cost_policy="usd_assumed",
+        ),
+        asset_caption=replace(config.asset_caption, timeout_s=3.0),
+    )
+    assert _inventory_parser_identity(non_content) == base

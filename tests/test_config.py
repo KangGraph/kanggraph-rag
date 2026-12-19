@@ -14,10 +14,16 @@ from kanggraph_rag.config import (
 
 EXAMPLE = Path(__file__).parents[1] / "kanggraph-rag.example.toml"
 WORKER_PROFILE = Path(__file__).parents[1] / "kanggraph-rag.worker-glm-5.3-flash.toml"
+GO_PROFILE = Path(__file__).parents[1] / "kanggraph-rag.opencode-go.toml"
+GO_EVAL_PROFILE = Path(__file__).parents[1] / "eval" / "configs" / "config-opencode-go-eval.toml"
+GO_YAML = (
+    Path(__file__).parents[1] / "eval" / "configs" / "mmlongbench-doc-config-c-opencode-go.yaml"
+)
 
 
 def test_default_config_switches_thinking_off_for_the_default_router():
     assert Config().llm.extra_body == {"thinking": {"type": "disabled"}}
+    assert Config().llm.provider == "openai-compatible"
 
 
 def test_worker_profile_uses_verified_glm_route_without_changing_eval_defaults():
@@ -50,6 +56,73 @@ def test_worker_profile_uses_verified_glm_route_without_changing_eval_defaults()
     assert Config().embedding.model == "BAAI/bge-m3"
     assert worker.retrieval.backend == "llamaindex"
     assert Config().llm.model == "deepseek-ai/deepseek-v4.1-flash"
+
+
+def test_opencode_go_profile_is_opt_in_and_preserves_kiyara_defaults_and_benchmark_settings():
+    default = Config()
+    go = load_config(GO_PROFILE)
+    go_eval = load_config(GO_EVAL_PROFILE)
+    benchmark_b = load_config(Path(__file__).parents[1] / "eval/configs/config-b-eval.toml")
+    benchmark_c = load_config(Path(__file__).parents[1] / "eval/configs/config-c-eval.toml")
+
+    # Kiyara defaults are untouched unless the opt-in provider is selected.
+    assert default.llm.provider == "openai-compatible"
+    assert default.llm.base_url == "https://kiyararouter.web.id/v1"
+    assert default.llm.model == "deepseek-ai/deepseek-v4.1-flash"
+    assert default.llm.api_key_env == "AI_API_KEY"
+    assert default.llm.pricing == Pricing()
+    assert default.llm.reported_cost_policy == "unknown"
+
+    assert go == go_eval
+    assert go.llm.provider == "opencode-go"
+    assert go.llm.base_url == "https://opencode.ai/inference/go/openai/v1"
+    assert go.llm.model == "glm-5.3-flash"
+    assert go.llm.api_key_env == "OPENCODE_API_KEY"
+    # Subscription usage must not be priced as pay-as-you-go cash.
+    assert go.llm.pricing == Pricing()
+    assert go.llm.reported_cost_policy == "unknown"
+    assert go.extraction.pricing == Pricing()
+    # Captions and extraction inherit the Go route and model without new overrides.
+    assert go.asset_caption == benchmark_c.asset_caption
+    assert go.extraction == benchmark_c.extraction
+    assert go.graph == benchmark_c.graph
+    assert go.chunking == benchmark_c.chunking
+    assert go.retrieval == benchmark_c.retrieval
+    assert go.parser == benchmark_c.parser
+    assert go.worker == benchmark_c.worker
+    assert go.llm.temperature == benchmark_c.llm.temperature
+    assert go.llm.max_output_tokens == benchmark_c.llm.max_output_tokens
+    assert go.llm.timeout_s == benchmark_c.llm.timeout_s
+    # Cloudflare embeddings and their documented pricing stay unchanged.
+    assert go.vector_embedding == benchmark_b.vector_embedding
+    assert go.vector_embedding == benchmark_c.vector_embedding
+    assert go.vector_embedding.provider == "cloudflare"
+    assert go.vector_embedding.model == "@cf/google/embeddinggemma-2"
+    assert go.vector_embedding.api_key_env == "CLOUDFLARE_API_TOKEN"
+    assert go.vector_embedding.pricing.input == 0.0017
+    assert go.embedding == benchmark_c.embedding
+
+
+def test_opencode_go_evaluation_profile_uses_deepseek_v41_flash_for_the_evaluator():
+    from kanggraph_rag.eval.config import load_config as load_eval_config
+
+    config, _root = load_eval_config(GO_YAML)
+    assert config.strategy == "config-c"
+    assert config.pipeline is not None
+    assert config.pipeline.options["rag_config_path"] == "configs/config-opencode-go-eval.toml"
+    assert config.extractor is not None
+    assert config.extractor.options["provider"] == "opencode-go"
+    assert config.extractor.options["model"] == "deepseek-v4.1-flash"
+    assert config.extractor.options["api_key_env"] == "OPENCODE_API_KEY"
+    assert config.extractor.options["base_url_env"] == "KG_GO_EXTRACTOR_URL"
+    assert config.extractor.options["request_parameters"] == {
+        "temperature": 0,
+        "max_tokens": 2048,
+    }
+    assert "reported_cost_policy" not in config.extractor.options
+    assert config.pricing == {}
+    assert config.run.max_questions == 20
+    assert config.recall_k == [1, 3, 5, 10]
 
 
 def test_no_file_gives_defaults(tmp_path, monkeypatch):
@@ -161,8 +234,10 @@ def test_every_shipped_toml_still_parses_unaffected_by_the_extraction_section(pa
     with path.open("rb") as handle:
         config = parse_config(tomllib.load(handle))
 
-    if path.name == "config-c-eval.toml":
-        # Configuration C is the profile that owns those two sections; see its own test below.
+    if path.name in {"config-c-eval.toml", "config-opencode-go-eval.toml"} or path in {
+        GO_PROFILE,
+    }:
+        # Configuration C and the opt-in Go profile own those two sections.
         assert config.graph.question_analysis == "llm"
         assert config.extraction.temperature == 0.0
         return

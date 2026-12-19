@@ -1,0 +1,49 @@
+# Configuration C over the frozen KAN-11 subset using OpenCode Go for the answer, caption
+# and graph-extraction model while preserving the Kiyara benchmark prompts and settings.
+# Run from the repository root. Set KG_GO_EXTRACTOR_URL to
+# https://opencode.ai/inference/go/openai/v1 and provide OPENCODE_API_KEY in the environment;
+# no credential belongs in this file.
+#
+# Go is a flat-rate subscription. No token prices are configured below: usage.cost is the
+# balance charge ($0 within the plan) and usage.opencode.allowance tracks plan usage. Keep
+# the extractor policy at its "unknown" default rather than reporting subscription usage as
+# pay-as-you-go USD.
+workspace: ..
+strategy: config-c
+dataset:
+  factory: kanggraph_rag.eval.loaders.mmlongbench_doc:MMLongBenchDocLoader
+  options:
+    revision: d73f0dc0be7e0a2ff6a403d5fe65fcd96461f384
+    cache_dir: data/cache/mmlongbench-doc
+# Same frozen snapshot as the KAN-11 baseline; its identity is verified first.
+manifest_dir: data/manifests/mmlongbench-doc-200
+sampling:
+  size: 200
+  seed: 42
+  tolerance_fraction: 0.02
+pipeline:
+  factory: kanggraph_rag.eval.pipelines.config_c:ConfigCPipeline
+  options:
+    rag_config_path: configs/config-opencode-go-eval.toml
+    # The shared artifact root is kept; the Go provider/model forks a distinct preparation
+    # scope rather than reusing Kiyara-captioned inventories.
+    artifact_dir: data/config-b-artifacts
+extractor:
+  factory: kanggraph_rag.eval.extraction:OpenAICompatibleExtractor
+  options:
+    provider: opencode-go
+    # DeepSeek V4.1 Flash 1214 via Go's OpenAI-compatible inference endpoint.
+    model: deepseek-v4.1-flash
+    base_url_env: KG_GO_EXTRACTOR_URL
+    api_key_env: OPENCODE_API_KEY
+    request_parameters:
+      temperature: 0
+      max_tokens: 2048
+recall_k: [1, 3, 5, 10]
+run:
+  mode: live
+  output_dir: runs
+  # The 20-question gate: the first 20 questions of the frozen seed-42 subset.
+  max_questions: 20
+  max_attempts_per_stage: 1
+pricing: {}

@@ -557,4 +557,108 @@ def test_usage_without_token_counts_stays_unknown_including_the_cost_basis(monke
         None,
         None,
     )
-    assert usage.cost_basis is None
+    assert usage.status == "unknown"
+
+
+def test_opencode_go_extractor_sends_truthful_stable_session_headers(
+    monkeypatch, tmp_path, retry_hooks
+):
+    monkeypatch.setenv("TEST_EXTRACTOR_URL", "https://opencode.ai/inference/go/openai/v1")
+    monkeypatch.setenv("OPENCODE_API_KEY", "synthetic-key")
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(503)
+        return httpx.Response(200, json=SUCCESS_BODY)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        extractor = OpenAICompatibleExtractor(
+            {
+                "model": "deepseek-v4.1-flash",
+                "provider": "opencode-go",
+                "base_url_env": "TEST_EXTRACTOR_URL",
+                "api_key_env": "OPENCODE_API_KEY",
+                "request_parameters": {"temperature": 0, "max_tokens": 2048},
+            },
+            tmp_path,
+            client=client,
+        )
+        first = extractor.extract("Which value?", "The value is 8.")
+        assert len(requests) == 2
+        first_headers = requests[0].headers
+        retry_headers = requests[1].headers
+        assert first_headers["user-agent"] == "kanggraph-rag/0.1.0"
+        session = first_headers["x-opencode-session"]
+        assert session and retry_headers["x-opencode-session"] == session
+        assert first.answer == "8"
+
+        extractor.extract("Another question?", "The value is 9.")
+        assert requests[2].headers["x-opencode-session"] != session
+        assert requests[2].headers["user-agent"] == "kanggraph-rag/0.1.0"
+
+
+def test_non_go_extractor_keeps_kiyara_headers_unchanged(monkeypatch, tmp_path):
+    monkeypatch.setenv("TEST_EXTRACTOR_URL", "https://fixture.invalid/v1")
+    monkeypatch.setenv("TEST_EXTRACTOR_KEY", "synthetic-key")
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json=SUCCESS_BODY)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        extractor = OpenAICompatibleExtractor(
+            {
+                "model": "configured-cheap-model",
+                "provider": "evaluation-extractor",
+                "base_url_env": "TEST_EXTRACTOR_URL",
+                "api_key_env": "TEST_EXTRACTOR_KEY",
+            },
+            tmp_path,
+            client=client,
+        )
+        extractor.extract("q", "8")
+    assert "x-opencode-session" not in requests[0].headers
+    assert not requests[0].headers["user-agent"].startswith("kanggraph-rag/")
+
+
+def test_opencode_go_extractor_does_not_report_subscription_allowance_as_cash(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("TEST_EXTRACTOR_URL", "https://opencode.ai/inference/go/openai/v1")
+    monkeypatch.setenv("OPENCODE_API_KEY", "synthetic-key")
+    body = {
+        **SUCCESS_BODY,
+        "model": "deepseek-v4.1-flash",
+        "usage": {
+            "prompt_tokens": 10,
+            "completion_tokens": 2,
+            "cost": 0,
+            "opencode": {
+                "billing_source": "go",
+                "list_cost": 0.00001,
+                "allowance": 0.00001,
+            },
+        },
+    }
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=body))
+    ) as client:
+        extractor = OpenAICompatibleExtractor(
+            {
+                "model": "deepseek-v4.1-flash",
+                "provider": "opencode-go",
+                "base_url_env": "TEST_EXTRACTOR_URL",
+                "api_key_env": "OPENCODE_API_KEY",
+                "request_parameters": {"temperature": 0, "max_tokens": 2048},
+            },
+            tmp_path,
+            client=client,
+        )
+        parsed = extractor.extract("q", "8")
+    usage = parsed.usage[0]
+    assert usage.cost_usd is None
+    assert usage.reported_cost == 0
+    assert usage.status == "unknown"

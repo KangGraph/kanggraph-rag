@@ -88,6 +88,56 @@ Copy `kanggraph-rag.example.toml` to `kanggraph-rag.toml`. Provider, model, embe
 
 The default config switches model thinking off for the default router. That setting is provider-specific, so set `llm.extra_body` again when you change the provider or model, and check `reasoning_tokens` in the run log.
 
+## OpenCode Go (opt-in)
+
+OpenCode Go is an opt-in OpenAI-compatible route; Kiyara stays the built-in default and the existing
+Kiyara profiles are unchanged. The Go profiles add `[llm].provider = "opencode-go"`, use
+`https://opencode.ai/inference/go/openai/v1`, request `glm-5.3-flash` for the answer, caption and graph
+extraction paths, and read the key named by `api_key_env = "OPENCODE_API_KEY"`. The evaluator profile
+uses `deepseek-v4.1-flash` on the same Go route. Do not put a key in a config file.
+
+- `kanggraph-rag.opencode-go.toml` (and the matching
+  `eval/configs/config-opencode-go-eval.toml`) carries the Go answer/caption/extraction route with
+the same benchmark temp/caps, prompts, chunking, retrieval and unchanged Cloudflare
+`[vector_embedding]` stanza. `eval/configs/mmlongbench-doc-config-c-opencode-go.yaml` runs the
+Configuration C adapter with the Go evaluator and keeps the same dataset, manifest, sampling and
+recall settings as the Kiyara profile.
+- Official Go requirements: the service is designed for OpenCode and other coding agents producing
+similar traffic, and its docs ask clients to identify themselves with their own user agent and a
+stable `x-opencode-session` per conversation (`https://opencode.ai/docs/console/go`). The Go
+clients here send the truthful `User-Agent: kanggraph-rag/0.1.0` and a stable session header
+(one per `extract()` conversation or per pipeline question/request); they never impersonate a
+coding agent or bypass traffic rules. Confirm this RAG workload is acceptable under your Go
+subscription before broader use: traffic is monitored, and the validated list covers coding
+clients, not this application.
+- Plan usage is shared across paid Go models with rolling 5-hour, weekly and monthly limits. Do
+not enable or rely on pay-as-you-go balance fallback. The synthetic smoke aborts if the usage
+meter is not `ok` or the response `opencode.billing_source` is not `go`.
+- Subscription cost is not pay-as-you-go USD. The Go profiles deliberately set no prices and keep
+`reported_cost_policy = "unknown"`: Go reports `usage.cost` as the balance charge ($0 within the
+plan) and `usage.opencode.allowance`/`list_cost` as subscription usage. `Tracker` therefore leaves
+`cost_usd` null (incomplete, never zero) while preserving the raw `opencode` fields in
+`usage_raw`; do not add token list prices as if they were cash spend.
+- Provider/cache separation: the extraction cache identity includes provider and endpoint digest;
+the shared inventory/caption identity includes caption provider, endpoint, model, prompt and
+content-affecting caption settings. Switching between Kiyara and Go forks these caches/fingerprints
+instead of reusing another provider's replies or captions; prices, timeouts and keys do not fork
+content identities.
+
+Use environment variables only (Fish or another shell); never write the key to a file:
+
+```fish
+# OPENCODE_API_KEY is already provided by the environment.
+set -gx KG_GO_EXTRACTOR_URL https://opencode.ai/inference/go/openai/v1
+uv run python scripts/smoke_opencode_go.py   # bounded synthetic: 4 calls, hard cap 6
+# Only after the smoke passes and usage/caps are approved:
+# uv run kg-eval run --config eval/configs/mmlongbench-doc-config-c-opencode-go.yaml --run-id opencode-go-NEW
+```
+
+The smoke covers synthetic text JSON, a synthetic orange-circle image caption, graph extraction
+JSON and the evaluator; it uses no private corpus and no benchmark run. See the evaluation guide
+for the profile command and caveats.
+
 ## Cloudflare Workers AI embeddings (opt-in)
 
 `provider = "cloudflare"` embeds text with EmbeddingGemma 2 on Cloudflare's native route, [`POST /accounts/{account_id}/ai/run/@cf/google/embeddinggemma-2`](https://developers.cloudflare.com/api/resources/ai/methods/run/), instead of the local bge-m3 model. Nothing is enabled by default; keep the profile in an untracked config:
@@ -178,6 +228,6 @@ uv run --env-file .env kanggraph-rag assets paper.pdf --user-id <opaque-user-id>
 
 The command prints the inventory as JSON, including captions and object keys, and writes its run-log path to stderr. Configure only environment-variable names in TOML; set `RAG_ASSET_S3_ENDPOINT_URL`, `RAG_ASSET_S3_BUCKET`, `RAG_ASSET_S3_ACCESS_KEY_ID`, `RAG_ASSET_S3_SECRET_ACCESS_KEY`, and `RAG_ASSET_S3_REGION` in the environment. Use a private S3-compatible bucket; local HTTP endpoints are accepted only for loopback storage tests. Presigned parser image URLs are downloaded in memory and never included in the inventory or object keys.
 
-Objects live below `docs/{userId}/{sha256}/parsers/{parser-identity-hash}/`. Cache reuse is isolated by owner, the PDF's computed SHA-256, and parser identity/version. A complete manifest is written last, and cache reads validate every image object's digest and size, so incomplete writes are misses. Completed inventory cache entries expire logically after 24 hours, and expired entries are never reused. This CLI and Neon lifecycle rules do not provide physical object deletion; integrate S3 deletion with the document owner's retention path before enabling this storage path for production user uploads.
+Objects live below `docs/{userId}/{sha256}/parsers/{parser-identity-hash}/`. Cache reuse is isolated by owner, the PDF's computed SHA-256, and parser/caption identity: the identity includes the parser/version, inventory format, and the caption provider, endpoint, model, prompt and content-affecting settings, while prices, timeouts and credential names stay out. A complete manifest is written last, and cache reads validate every image object's digest and size, so incomplete writes are misses. Completed inventory cache entries expire logically after 24 hours, and expired entries are never reused. This CLI and Neon lifecycle rules do not provide physical object deletion; integrate S3 deletion with the document owner's retention path before enabling this storage path for production user uploads.
 
 The `asset_inventory` tracker stage records document processing time, cache status, parser-reported cost when provided, and caption cost from configured prices/provider usage. Missing prices or provider-reported values remain `null`; no cost is estimated. The private index/ask endpoints reuse this inventory, and Configuration B stores its vectors below the same document prefix; the private KG route runs the stored graph retrieval and fails closed without a graph. Streaming answer calls log one `llm_call` with provider-reported model/usage when present and never log token text or provider error bodies.

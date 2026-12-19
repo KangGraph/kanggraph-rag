@@ -1,0 +1,77 @@
+# Opt-in OpenCode Go profile: GLM-5.3-Flash answer, vision caption and graph extraction,
+# using the Go subscription's OpenAI-compatible endpoint. Kiyara defaults are unchanged.
+# The helper key comes from OPENCODE_API_KEY in the environment; never put a key in a file.
+#
+# Go is a flat-rate subscription. Do not add [llm.pricing] or [extraction.pricing] here, and
+# keep reported_cost_policy at its "unknown" default: Go reports usage.cost as the balance
+# charge ($0 within the plan) and usage.opencode.allowance as consumed subscription allowance.
+# Token list prices would overstate cash spend; the tracker records raw usage and leaves
+# cost_usd null rather than misreporting subscription usage as pay-as-you-go cost.
+
+[llm]
+provider = "opencode-go"
+base_url = "https://opencode.ai/inference/go/openai/v1"
+model = "glm-5.3-flash"
+api_key_env = "OPENCODE_API_KEY"
+temperature = 0.0
+max_output_tokens = 2048
+timeout_s = 120.0
+# Go exposes GLM-5.3-Flash reasoning effort (low/high/max); the Kiyara thinking switch does not
+# apply. Low preserves room for the answer within the same 2,048-token cap.
+extra_body = { reasoning_effort = "low" }
+
+# Inherited from Configuration B/C, so the Go route keeps Cloudflare EmbeddingGemma 2 unchanged.
+[vector_embedding]
+provider = "cloudflare"
+model = "@cf/google/embeddinggemma-2"
+api_key_env = "CLOUDFLARE_API_TOKEN"
+batch_size = 8
+
+[vector_embedding.pricing]
+input = 0.0017
+
+[retrieval]
+backend = "numpy"
+top_k = 5
+context_max_chars = 12000
+
+[chunking]
+max_chars = 1200
+
+[parser]
+# Local Docling extractor: PDFs do not leave the machine. Figure crops still go to the caption
+# and extraction models, so that model must support image input.
+provider = "docling"
+ocr = false
+
+# Identical caption settings, prompt and budget to the Kiyara benchmark profiles.
+[asset_caption]
+extra_body = { reasoning_effort = "low" }
+max_output_tokens = 8192
+concurrency = 4
+temperature = 0.0
+timeout_s = 180.0
+
+# Identical graph extraction settings, prompt and budget to Configuration C.
+[extraction]
+extra_body = { reasoning_effort = "low" }
+max_output_tokens = 8192
+temperature = 0.0
+concurrency = 4
+timeout_s = 180.0
+
+[graph]
+hops = 2
+max_seeds = 12
+max_nodes = 40
+max_image_assets = 3
+question_analysis = "llm"
+fts_limit = 20
+
+[paths]
+cache_dir = ".cache"
+runs_dir = "runs"
+
+[worker]
+max_pdf_bytes = 134217728
+max_pages = 500

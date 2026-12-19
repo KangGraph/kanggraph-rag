@@ -46,6 +46,11 @@ class ConfigHybridPipeline(ConfigCPipeline):
 
     def _prepare_document(self, document):
         worker = super()._prepare_document(document)
+        if self.frozen_inventory:
+            load_document_vectors(
+                self.artifacts, [worker], self.config, self.tracker, config_b._VECTOR_LIMIT
+            )
+            return worker
         # B's artifact builder and identity are shared; no second vector format or model path.
         self.embedder = config_b._ensure_vectors(
             self.artifacts,
