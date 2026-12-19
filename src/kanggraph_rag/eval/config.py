@@ -2,7 +2,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from kanggraph_rag.eval.io import inside, native_path
 from kanggraph_rag.eval.schemas import Record
@@ -22,9 +22,18 @@ class SamplingConfig(Record):
 class RunConfig(Record):
     output_dir: str = "runs"
     max_questions: int = Field(default=8, gt=0)
+    # Run exactly these samples of the frozen manifest, in manifest order, instead of the first
+    # ``max_questions``. The manifest, and so the preparation, stays the one already frozen.
+    question_ids: list[str] | None = Field(default=None, min_length=1)
     max_attempts_per_stage: int = Field(default=3, ge=1, le=10)
     retry_delay_seconds: float = Field(default=0.1, ge=0, le=60)
     mode: Literal["fixture", "live"] = "fixture"
+
+    @model_validator(mode="after")
+    def _question_ids_are_distinct(self):
+        if self.question_ids is not None and len(set(self.question_ids)) != len(self.question_ids):
+            raise ValueError("run.question_ids must not repeat an id")
+        return self
 
 
 class Config(Record):
