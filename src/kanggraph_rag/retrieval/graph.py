@@ -59,8 +59,10 @@ every graph-native match tier, and vector seed nodes themselves are not counted 
 hits. Equal fused ranks keep vector order, except an explicit anchor or heading seed wins its
 rank tie. When vector hits fill the fused cap and graph-only chunks displace them, the last slot
 is reserved for the highest-ranked resolved cross-page neighbour reached from a vector seed; a
-vector seed merged with a keyword seed keeps that reach. Pure Configuration C never takes this
-path or reads vectors.
+vector seed merged with a keyword seed keeps that reach. When the question selects several
+documents, a document that the graph's own context reaches but the fused context misses takes the
+lowest slot whose document keeps another chunk, so the vector hits cannot crowd it out; a question
+over one document never changes. Pure Configuration C never takes this path or reads vectors.
 """
 
 from __future__ import annotations
@@ -306,7 +308,14 @@ class GraphRetriever:
                 fused = self._fuse_chunks(vector_chunks, graph_chunks, graph_nodes)
                 cap = min(self.settings.max_nodes, self.config.retrieval.top_k)
                 fused = self._reserve_vector_neighbour(fused, ranked, vector_chunks, cap)
-                selected = [entry.chunk_id for entry in fused[:cap]]
+                fused_context = [entry.chunk_id for entry in fused[:cap]]
+                # The context pure Configuration C would read, from graph-native nodes only. It
+                # decides which documents the graph has evidence in, not what the answer reads.
+                graph_context, _ = self._context(
+                    [node for node in ranked if node.source != "vector"], question
+                )
+                self._resolved_chunks = resolved
+                selected = self._reserve_documents(fused_context, graph_context, cap)
                 vector_scores = {
                     hit["chunk_id"]: hit["score"] for hit in vector_report["vector"]["seed_chunks"]
                 }
@@ -328,6 +337,12 @@ class GraphRetriever:
                         }
                         for rank, chunk_id in enumerate(dict.fromkeys(graph_chunks), start=1)
                     ],
+                    "document_reserve": {
+                        "graph_context": graph_context,
+                        "added": [
+                            chunk_id for chunk_id in selected if chunk_id not in fused_context
+                        ],
+                    },
                     "ranked": [
                         {
                             "chunk_id": entry.chunk_id,
@@ -748,6 +763,30 @@ class GraphRetriever:
             reserved.insert(cap - 1, entry)
             return reserved
         return list(fused)
+
+    def _reserve_documents(
+        self, selected: Sequence[str], graph_context: Sequence[str], cap: int
+    ) -> list[str]:
+        """Give every document the graph reached a place in the fused context.
+
+        ``graph_context`` is the context pure Configuration C reads for the question. A document it
+        reaches that the fused context misses takes a free slot, or else the lowest slot whose
+        document keeps another chunk, so no covered document is dropped to make room. A question
+        over one document never changes.
+        """
+        result = list(selected)
+        for chunk_id in graph_context:
+            documents = Counter(self._chunk_by_id[item].doc_id for item in result)
+            if self._chunk_by_id[chunk_id].doc_id in documents:
+                continue
+            if len(result) < cap:
+                result.append(chunk_id)
+                continue
+            for index in range(len(result) - 1, -1, -1):
+                if documents[self._chunk_by_id[result[index]].doc_id] > 1:
+                    result[index] = chunk_id
+                    break
+        return result
 
     def _empty_reason(self, report: Mapping[str, Any]) -> str:
         reasons: list[str] = []
