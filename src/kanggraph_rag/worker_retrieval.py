@@ -97,6 +97,7 @@ class KnowledgeGraphStrategy:
             retriever=PrecomputedRetriever(retrieved),
             max_context_chars=self.config.retrieval.context_max_chars,
             images=self._context_images(retrieved, documents),
+            query_excerpt=True,
         )
 
     def answer(self, question: str, documents: Sequence[WorkerDocument]) -> WorkerAnswer:

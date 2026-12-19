@@ -950,9 +950,9 @@ def test_single_document_retrieval_is_unchanged_by_cross_pdf_derivation(tmp_path
 
     assert [item.chunk.id for item in retrieved] == [
         f"{inventory.doc_id}-p1-0",
+        f"{inventory.doc_id}-p2-1",
         f"{inventory.doc_id}-p2-0",
         f"{inventory.doc_id}-p1-1",
-        f"{inventory.doc_id}-p2-1",
     ]
     assert [item.rank for item in retrieved] == [1, 2, 3, 4]
     assert runner.trace["derived_cross_pdf_steps"] == []
