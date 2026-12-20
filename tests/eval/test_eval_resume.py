@@ -239,3 +239,54 @@ def test_tracker_rejects_second_writer(tmp_path):
         with pytest.raises(RuntimeError, match="locked"):
             with Tracker(path):
                 pass
+
+
+def test_a_run_can_name_the_questions_it_answers(config, workspace, monkeypatch):
+    answered = []
+    original = FixturePipeline.answer
+
+    def spy(self, request):
+        answered.append(request.sample_id)
+        return original(self, request)
+
+    monkeypatch.setattr(FixturePipeline, "answer", spy)
+    config.run.question_ids = ["demo-5", "demo-2"]
+    directory, metrics = run(config, workspace, run_id="named")
+
+    # The manifest is unchanged, the named questions run in manifest order, nothing else does.
+    assert answered == ["demo-2", "demo-5"]
+    assert metrics["overall"]["completed"] == 2
+    assert metrics["overall"]["planned"] == 8
+    assert metrics["status"] == "partial"
+    records = [json.loads(line) for line in (directory / "results.jsonl").read_text().splitlines()]
+    assert [record["sample_id"] for record in records] == ["demo-2", "demo-5"]
+
+
+def test_naming_questions_changes_the_comparison_only_for_that_run(config, workspace):
+    config.run.max_questions = 2
+    plain, _ = run(config, workspace, run_id="first-two")
+    config.run.question_ids = ["demo-0", "demo-1"]
+    named, _ = run(config, workspace, run_id="same-two-named")
+
+    def comparison(directory):
+        header = json.loads((directory / "tracker.jsonl").read_text().splitlines()[0])
+        return header["data"]["comparison_hash"]
+
+    # The same two questions, but one run says which, so the two are not silently comparable.
+    assert comparison(plain) != comparison(named)
+
+
+def test_an_unknown_question_id_is_refused_before_anything_is_written(config, workspace):
+    config.run.question_ids = ["demo-1", "no-such-question"]
+    with pytest.raises(ValueError, match="not in the frozen manifest"):
+        run(config, workspace, run_id="unknown")
+    assert not (workspace / "runs" / "unknown").exists()
+
+
+def test_question_ids_must_not_repeat():
+    from kanggraph_rag.eval.config import RunConfig
+
+    with pytest.raises(ValueError, match="must not repeat"):
+        RunConfig(question_ids=["demo-1", "demo-1"])
+    with pytest.raises(ValueError):
+        RunConfig(question_ids=[])
