@@ -255,6 +255,7 @@ def test_graph_section_defaults_and_its_bounds_are_enforced():
     assert graph.max_image_assets == 3
     assert graph.question_analysis == "llm"
     assert graph.fts_limit == 20
+    assert graph.rerank == "none"
 
     parsed = parse_config(
         {
@@ -265,12 +266,14 @@ def test_graph_section_defaults_and_its_bounds_are_enforced():
                 "max_image_assets": 0,
                 "question_analysis": "deterministic",
                 "fts_limit": 5,
+                "rerank": "bm25",
             }
         }
     ).graph
     assert parsed.hops == 1
     assert parsed.max_image_assets == 0
     assert parsed.question_analysis == "deterministic"
+    assert parsed.rerank == "bm25"
     for section, message in (
         ({"hops": -1}, "hops must be an integer"),
         ({"max_seeds": 0}, "max_seeds must be an integer"),
@@ -278,6 +281,7 @@ def test_graph_section_defaults_and_its_bounds_are_enforced():
         ({"max_image_assets": -1}, "max_image_assets must be an integer"),
         ({"fts_limit": 0}, "fts_limit must be an integer"),
         ({"question_analysis": "fuzzy"}, "question_analysis"),
+        ({"rerank": "tfidf"}, "rerank"),
         ({"unknown": 1}, "Unknown key"),
     ):
         with pytest.raises(ConfigError, match=message):

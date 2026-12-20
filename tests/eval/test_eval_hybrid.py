@@ -228,10 +228,12 @@ def test_hybrid_reuses_b_artifacts_and_records_ranked_graph_trace_and_costs(harn
     assert adapter.describe()["comparison_settings"]["fusion"] == (
         "deduplicated best-rank chunk ranking across vector and graph streams"
     )
+    assert adapter.describe()["comparison_settings"]["rerank"] == "none"
     assert result.metadata["cited_asset_ids"] == ["asset-0002"]
     assert result.metadata["answer_context_images"] == 1
 
     trace = result.metadata["kg_trace"]
+    assert trace["rerank"] == "none"
     assert trace["question_analysis"]["mode"] == "deterministic"
     assert trace["fusion"]["method"] == "deduplicated_best_rank"
     assert any(

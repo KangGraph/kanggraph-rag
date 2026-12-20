@@ -51,6 +51,12 @@ chunk and each asset keeps its own. A node with no chunk of its own (an entity, 
 best-ranked chunk of the nodes it expands to, and a node that resolves to no chunk contributes no
 citable evidence and is counted as unresolved.
 
+``[graph].rerank = "bm25"`` is an opt-in final step on pure Configuration C. It reorders the chunks
+the context already chose by their BM25 match to the question, so the page whose words fit the
+question best is read and cited first. It never changes which chunks are chosen, so a page the
+question names explicitly stays in the context and only its position can move, and the default
+``"none"`` leaves the graph's own order untouched. Hybrid retrieval keeps its fused order.
+
 Hybrid retrieval (Configuration B's vector hits plus this graph) runs the deterministic question
 analysis without a model call, keeps the vector ranking as its own stream, merges graph-native
 seeds with vector seed nodes into one bounded expansion, and fuses the deduplicated chunk lists
@@ -386,6 +392,8 @@ class GraphRetriever:
                 # A node that has no chunk of its own still reached the context through this one.
                 "resolved_chunks": self._resolved_chunks,
                 "context_chunk_cap": min(self.settings.max_nodes, self.config.retrieval.top_k),
+                # Hybrid keeps its fused order, so the setting only applies on the pure graph path.
+                "rerank": self.settings.rerank if vector_seeds is None else "none",
                 "unresolved_nodes": unresolved,
                 "empty_reason": None if seeds else self._empty_reason(report),
             }
@@ -1000,12 +1008,8 @@ class GraphRetriever:
                 found.append((asset, _value(row, "chunkId")))
         return found
 
-    def _keyword_hits(self, terms: Sequence[str]) -> list[str]:
-        """Chunk ids matching the question's content words, best ``bm25`` first, capped.
-
-        Hits are one best chunk per page, so a page with several matching blocks or assets does
-        not spend the bounded keyword seed budget more than once.
-        """
+    def _fts_order(self, terms: Sequence[str], limit: int | None = None) -> list[str]:
+        """Chunk ids matching any of ``terms``, best ``bm25`` first, over every chunk in scope."""
         if not terms:
             return []
         connection = sqlite3.connect(":memory:")
@@ -1018,16 +1022,27 @@ class GraphRetriever:
                 [(chunk.id, chunk.text) for chunk in self._chunk_by_id.values()],
             )
             match = " OR ".join(f'"{term}"' for term in terms)
-            rows = connection.execute(
+            query = (
                 "SELECT chunk_id FROM chunk_text WHERE chunk_text MATCH ?"
-                " ORDER BY bm25(chunk_text), chunk_id LIMIT ?",
-                (match, self.settings.fts_limit * 10),
-            ).fetchall()
+                " ORDER BY bm25(chunk_text), chunk_id"
+            )
+            if limit is None:
+                rows = connection.execute(query, (match,)).fetchall()
+            else:
+                rows = connection.execute(query + " LIMIT ?", (match, limit)).fetchall()
         finally:
             connection.close()
+        return [row[0] for row in rows]
+
+    def _keyword_hits(self, terms: Sequence[str]) -> list[str]:
+        """Chunk ids matching the question's content words, best ``bm25`` first, capped.
+
+        Hits are one best chunk per page, so a page with several matching blocks or assets does
+        not spend the bounded keyword seed budget more than once.
+        """
         hits: list[str] = []
         seen_pages: set[tuple[str, int]] = set()
-        for (chunk_id,) in rows:
+        for chunk_id in self._fts_order(terms, self.settings.fts_limit * 10):
             chunk = self._chunk_by_id.get(chunk_id)
             if chunk is None:
                 continue
@@ -1039,6 +1054,21 @@ class GraphRetriever:
             if len(hits) >= self.settings.fts_limit:
                 break
         return hits
+
+    def _rerank_bm25(self, chunk_ids: Sequence[str], question: str) -> list[str]:
+        """Reorder already selected chunks by BM25 match to the question, never choosing others.
+
+        A chunk no question word matches goes last, and equal ranks keep their selected order.
+        """
+        order = {
+            chunk_id: rank for rank, chunk_id in enumerate(self._fts_order(content_words(question)))
+        }
+        if not order:
+            return list(chunk_ids)
+        position = {chunk_id: index for index, chunk_id in enumerate(chunk_ids)}
+        return sorted(
+            chunk_ids, key=lambda chunk_id: (order.get(chunk_id, len(order)), position[chunk_id])
+        )
 
     def _expand(
         self, seeds: Sequence[_Node], *, vector_seed_iris: Sequence[str] = ()
@@ -1457,6 +1487,8 @@ class GraphRetriever:
                 chunk_id = best_page_chunk(chunk_id)
             if chunk_id not in ordered:
                 ordered.append(chunk_id)
+        if self.settings.rerank == "bm25" and len(ordered) > 1:
+            ordered = self._rerank_bm25(ordered, question)
         return ordered, unresolved
 
     def _page_term_matches(

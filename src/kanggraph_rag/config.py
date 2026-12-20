@@ -180,7 +180,9 @@ class GraphConfig:
     sources, ``max_nodes`` bounds both the expanded node set and the context chunk count,
     ``max_image_assets`` caps how many original crops ride along with the text, ``fts_limit`` caps
     the keyword search's raw hits before they are resolved to nodes, and ``question_analysis``
-    chooses between the paid analysis call and the deterministic ablation.
+    chooses between the paid analysis call and the deterministic ablation. ``rerank`` is ``"none"``
+    (the graph's own order, the default) or ``"bm25"``, which reorders the chunks the context
+    already selected by their BM25 match to the question without changing which chunks are chosen.
     """
 
     hops: int = 2
@@ -189,6 +191,7 @@ class GraphConfig:
     max_image_assets: int = 3
     question_analysis: str = "llm"
     fts_limit: int = 20
+    rerank: str = "none"
 
     def __post_init__(self) -> None:
         for name, value, minimum in (
@@ -202,6 +205,8 @@ class GraphConfig:
                 raise ConfigError(f"[graph].{name} must be an integer of at least {minimum}")
         if self.question_analysis not in {"llm", "deterministic"}:
             raise ConfigError('[graph].question_analysis must be "llm" or "deterministic"')
+        if self.rerank not in {"none", "bm25"}:
+            raise ConfigError('[graph].rerank must be "none" or "bm25"')
 
 
 @dataclass(frozen=True)
