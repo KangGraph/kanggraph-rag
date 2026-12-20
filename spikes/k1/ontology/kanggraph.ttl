@@ -1,0 +1,175 @@
+@prefix kg:   <https://kanggraph.example/ns#> .
+@prefix owl:  <http://www.w3.org/2002/07/owl#> .
+@prefix rdf:  <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+
+# Draft ontology for the KangGraph knowledge graph (K1 spike).
+# kanggraph.example is a reserved placeholder domain. The team picks the real namespace.
+# Domains and ranges document intent only. No store runs a reasoner, so the graph
+# builder asserts every triple a query needs (most specific class, both directions
+# of kg:coOccursWith).
+
+<https://kanggraph.example/ns>
+    a owl:Ontology ;
+    rdfs:label "KangGraph ontology (draft)" ;
+    owl:versionInfo "0.2.0-spike" .
+
+# Classes
+
+kg:Document a owl:Class ;
+    rdfs:label "Document" ;
+    rdfs:comment "One parsed PDF, built from a DocumentInventory. Its triples live in the named graph <https://kanggraph.example/id/graph/{doc_id}>, stored as docs/{userId}/{sha256}/graph.ttl." .
+
+kg:Section a owl:Class ;
+    rdfs:label "Section" ;
+    rdfs:comment "A chapter or subsection, started by a heading block. Nested sections use kg:contains. Sections and pages cut across each other, so a section contains assets, not pages." .
+
+kg:Page a owl:Class ;
+    rdfs:label "Page" ;
+    rdfs:comment "A physical page. kg:pageNumber is 1-based, the number a PDF viewer shows." .
+
+kg:Asset a owl:Class ;
+    rdfs:label "Asset" ;
+    rdfs:comment "One citable unit on a page: a text block from the inventory pages or a DocumentAsset. Carries page and bbox for citations." .
+
+kg:TextBlock a owl:Class ;
+    rdfs:subClassOf kg:Asset ;
+    rdfs:label "Text block" ;
+    rdfs:comment "kg:blockKind keeps the parser's block type, for example heading or text." .
+
+kg:Table a owl:Class ;
+    rdfs:subClassOf kg:Asset ;
+    rdfs:label "Table" .
+
+kg:Figure a owl:Class ;
+    rdfs:subClassOf kg:Asset ;
+    rdfs:label "Figure" ;
+    rdfs:comment "Any visual asset. Use a subclass when the figure type is known." .
+
+kg:Image a owl:Class ;
+    rdfs:subClassOf kg:Figure ;
+    rdfs:label "Image" .
+
+kg:Diagram a owl:Class ;
+    rdfs:subClassOf kg:Figure ;
+    rdfs:label "Diagram" .
+
+kg:Chart a owl:Class ;
+    rdfs:subClassOf kg:Figure ;
+    rdfs:label "Chart" .
+
+kg:Entity a owl:Class ;
+    rdfs:label "Entity or concept" ;
+    rdfs:comment "Created per document: <https://kanggraph.example/id/doc/{doc_id}/entity/{slug}>. The same name in two documents gives two entities, linked by kg:sameAs when the evidence supports it." .
+
+kg:Evidence a owl:Class ;
+    rdfs:label "Evidence" ;
+    rdfs:comment "Provenance of one extracted edge. rdf:subject, rdf:predicate and rdf:object name the edge, which is also asserted directly so property paths can follow it. Portable to every RDF 1.1 store, unlike RDF-star." .
+
+# Edges from the brief
+
+kg:contains a owl:ObjectProperty ;
+    rdfs:label "CONTAINS" ;
+    rdfs:comment "Document to Page, Document to Section, Section to Section, Section to Asset, Page to Asset. Two trees share the leaves: a physical one through pages and a logical one through sections." .
+
+kg:depicts a owl:ObjectProperty ;
+    rdfs:label "DEPICTS" ;
+    rdfs:domain kg:Figure ;
+    rdfs:range kg:Entity ;
+    rdfs:comment "A visual asset shows an entity." .
+
+kg:explains a owl:ObjectProperty ;
+    rdfs:label "EXPLAINS" ;
+    rdfs:domain kg:TextBlock ;
+    rdfs:comment "Text explains an asset (a figure or table) or an entity." .
+
+kg:refersToFigure a owl:ObjectProperty ;
+    rdfs:label "REFERS_TO_FIGURE" ;
+    rdfs:domain kg:TextBlock ;
+    rdfs:range kg:Figure ;
+    rdfs:comment "Text mentions a figure by its label, for example 'see Figure 3'." .
+
+kg:refersToTable a owl:ObjectProperty ;
+    rdfs:label "REFERS_TO_TABLE" ;
+    rdfs:domain kg:TextBlock ;
+    rdfs:range kg:Table .
+
+kg:coOccursWith a owl:ObjectProperty , owl:SymmetricProperty ;
+    rdfs:label "CO_OCCURS_WITH" ;
+    rdfs:domain kg:Entity ;
+    rdfs:range kg:Entity ;
+    rdfs:comment "Two entities of the same document appear in the same asset. Stored in both directions." .
+
+kg:sameAs a owl:ObjectProperty , owl:SymmetricProperty ;
+    rdfs:label "SAME_AS" ;
+    rdfs:domain kg:Entity ;
+    rdfs:range kg:Entity ;
+    rdfs:comment "Two entities from different documents of the same user name the same thing. Stored once, in the graph of the document added later, with a kg:Evidence node carrying kg:confidence. Not owl:sameAs, which states certain identity and makes a reasoner merge both nodes." .
+
+# Edges added by this draft
+
+kg:mentions a owl:ObjectProperty ;
+    rdfs:label "MENTIONS" ;
+    rdfs:domain kg:Asset ;
+    rdfs:range kg:Entity ;
+    rdfs:comment "Not in the brief. Weaker than kg:explains: the entity name appears in the asset text or caption. It is the evidence behind kg:coOccursWith and the entry point for cross-document paths." .
+
+kg:inDocument a owl:ObjectProperty ;
+    rdfs:range kg:Document ;
+    rdfs:comment "The document an entity or an evidence node belongs to." .
+
+kg:onPage a owl:ObjectProperty ;
+    rdfs:domain kg:Evidence ;
+    rdfs:range kg:Page .
+
+kg:source a owl:ObjectProperty ;
+    rdfs:domain kg:Evidence ;
+    rdfs:range kg:Asset ;
+    rdfs:comment "The asset the extraction read." .
+
+# Metadata
+
+kg:docId a owl:DatatypeProperty ; rdfs:domain kg:Document ; rdfs:range xsd:string ;
+    rdfs:comment "First 12 hex characters of the PDF sha256." .
+kg:sha256 a owl:DatatypeProperty ; rdfs:domain kg:Document ; rdfs:range xsd:string .
+kg:filename a owl:DatatypeProperty ; rdfs:domain kg:Document ; rdfs:range xsd:string .
+kg:numPages a owl:DatatypeProperty ; rdfs:domain kg:Document ; rdfs:range xsd:integer .
+kg:parser a owl:DatatypeProperty ; rdfs:domain kg:Document ; rdfs:range xsd:string .
+
+kg:pageNumber a owl:DatatypeProperty ; rdfs:domain kg:Page ; rdfs:range xsd:integer .
+kg:pageWidth a owl:DatatypeProperty ; rdfs:domain kg:Page ; rdfs:range xsd:decimal ;
+    rdfs:comment "PDF points." .
+kg:pageHeight a owl:DatatypeProperty ; rdfs:domain kg:Page ; rdfs:range xsd:decimal .
+
+kg:title a owl:DatatypeProperty ; rdfs:domain kg:Section ; rdfs:range xsd:string .
+kg:level a owl:DatatypeProperty ; rdfs:domain kg:Section ; rdfs:range xsd:integer ;
+    rdfs:comment "1 for a chapter, 2 for a subsection and so on." .
+
+kg:blockId a owl:DatatypeProperty ; rdfs:domain kg:TextBlock ; rdfs:range xsd:string ;
+    rdfs:comment "p<page>-<index>, the block's position in the inventory page." .
+kg:blockKind a owl:DatatypeProperty ; rdfs:domain kg:TextBlock ; rdfs:range xsd:string .
+kg:assetId a owl:DatatypeProperty ; rdfs:range xsd:string ;
+    rdfs:comment "The DocumentAsset ID, for example asset-0003." .
+kg:readingOrder a owl:DatatypeProperty ; rdfs:domain kg:Asset ; rdfs:range xsd:integer ;
+    rdfs:comment "0-based position within the page." .
+kg:text a owl:DatatypeProperty ; rdfs:domain kg:Asset ; rdfs:range xsd:string ;
+    rdfs:comment "Text of a text block, markdown of a table, generated caption of a figure." .
+kg:sourceCaption a owl:DatatypeProperty ; rdfs:domain kg:Asset ; rdfs:range xsd:string ;
+    rdfs:comment "The caption printed in the PDF, for example 'Figure 3: ...'." .
+kg:label a owl:DatatypeProperty ; rdfs:range xsd:string ;
+    rdfs:comment "Label of a figure or table as printed, for example 'Figure 3'." .
+kg:bboxX0 a owl:DatatypeProperty ; rdfs:domain kg:Asset ; rdfs:range xsd:decimal ;
+    rdfs:comment "BBox in PDF points with a top-left origin, as in kanggraph_rag.types.InventoryBBox. Rounded to 0.01 point." .
+kg:bboxY0 a owl:DatatypeProperty ; rdfs:domain kg:Asset ; rdfs:range xsd:decimal .
+kg:bboxX1 a owl:DatatypeProperty ; rdfs:domain kg:Asset ; rdfs:range xsd:decimal .
+kg:bboxY1 a owl:DatatypeProperty ; rdfs:domain kg:Asset ; rdfs:range xsd:decimal .
+
+kg:snippet a owl:DatatypeProperty ; rdfs:domain kg:Evidence ; rdfs:range xsd:string ;
+    rdfs:comment "The text that supports the edge." .
+kg:method a owl:DatatypeProperty ; rdfs:domain kg:Evidence ; rdfs:range xsd:string ;
+    rdfs:comment "How the edge was made, for example caption-regex, llm-extraction or name-embedding-match." .
+kg:modelId a owl:DatatypeProperty ; rdfs:domain kg:Evidence ; rdfs:range xsd:string ;
+    rdfs:comment "Model ID exactly as the provider reported it. Absent when no model was used." .
+kg:confidence a owl:DatatypeProperty ; rdfs:domain kg:Evidence ; rdfs:range xsd:decimal ;
+    rdfs:comment "0 to 1. Absent when the method gives none." .

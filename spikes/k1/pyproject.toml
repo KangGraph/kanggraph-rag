@@ -1,0 +1,32 @@
+[project]
+name = "k1-spike"
+version = "0.0.0"
+description = "K1 spike: RDF ontology for KangGraph and in-process Oxigraph against rdflib."
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "kanggraph-rag",
+    "pyoxigraph",
+    "rdflib",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+kanggraph-rag = { path = "../..", editable = true }
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.ruff]
+extend = "../../pyproject.toml"
+
+[tool.ruff.lint.isort]
+known-first-party = ["kanggraph_rag", "k1"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
