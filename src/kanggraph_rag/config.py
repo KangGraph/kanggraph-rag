@@ -110,10 +110,20 @@ class ParserConfig:
     # Local tesseract OCR for raster-dominated pages whose text and assets are missing or
     # fragmentary. False keeps the full-page visual fallback but never runs local OCR.
     selective_ocr: bool = True
+    # Per-document cap on Docling full-page fallback assets (and therefore paid captions and OCR
+    # attempts). 0 explicitly disables the whole visual fallback for Docling.
+    visual_fallback_max_pages: int = 25
     tier: str = "agentic"
     version: str = "latest"
     api_key_env: str = "LLAMA_CLOUD_API_KEY"
     timeout_s: float = MAX_WORKER_PARSE_TIMEOUT_S
+
+    def __post_init__(self) -> None:
+        if type(self.visual_fallback_max_pages) is not int or self.visual_fallback_max_pages < 0:
+            raise ConfigError(
+                "[parser] visual_fallback_max_pages must be an integer of at least 0, got "
+                f"{self.visual_fallback_max_pages}"
+            )
 
     def api_key(self) -> str:
         key = os.environ.get(self.api_key_env)

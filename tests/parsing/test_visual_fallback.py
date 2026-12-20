@@ -1,6 +1,6 @@
 import hashlib
 import json
-import subprocess
+import threading
 from datetime import UTC, datetime
 
 import pytest
@@ -9,11 +9,16 @@ from fakes import FakeConverter, item, make_pdf
 from kanggraph_rag.config import Config, ParserConfig
 from kanggraph_rag.llm import LLMResponse, LLMStreamDone
 from kanggraph_rag.parsing import inventory as inventory_module
+from kanggraph_rag.parsing.docling_parser import parser_signature
 from kanggraph_rag.parsing.inventory import (
-    INVENTORY_FORMAT_VERSION,
+    DOCLING_INVENTORY_FORMAT_VERSION,
+    VISUAL_FALLBACK_MAX_IMAGE_BYTES,
+    VISUAL_FALLBACK_OCR_MAX_CHARS,
     _apply_visual_fallback,
+    _caption_fingerprint,
     _inventory_parser_identity,
     _ocr_page_image,
+    _run_bounded_process,
     _select_visual_fallback_pages,
     process_document,
 )
@@ -325,6 +330,7 @@ def test_missing_tesseract_degrades_gracefully_with_visual_fallback(tmp_path, mo
     assert inventory.pages[0].blocks == []
     assert meta["visual_fallback_pages"] == [1]
     assert meta["skipped_ocr"] == ["page 1: OCR unavailable"]
+    assert meta["skipped_ocr_count"] == 1
     assert "ocr_pages" not in meta
 
 
@@ -340,39 +346,49 @@ def test_local_ocr_handles_success_empty_and_tool_failure(monkeypatch, completed
     monkeypatch.setattr(inventory_module.shutil, "which", lambda name: "/usr/bin/tesseract")
     output, returncode = completed
 
-    def run(*args, **kwargs):
-        return subprocess.CompletedProcess(args[0], returncode, stdout=output.encode())
+    def run(command, input_bytes, *, timeout_s, max_output_bytes):
+        return returncode, output.encode(), None
 
-    monkeypatch.setattr(inventory_module.subprocess, "run", run)
+    monkeypatch.setattr(inventory_module, "_run_bounded_process", run)
 
     assert _ocr_page_image(b"page-png") == expected
 
 
 def test_local_ocr_timeout_is_graceful(monkeypatch):
     monkeypatch.setattr(inventory_module.shutil, "which", lambda name: "/usr/bin/tesseract")
-
-    def timeout(*args, **kwargs):
-        raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
-
-    monkeypatch.setattr(inventory_module.subprocess, "run", timeout)
+    monkeypatch.setattr(
+        inventory_module,
+        "_run_bounded_process",
+        lambda *args, **kwargs: (None, b"", "timeout"),
+    )
 
     assert _ocr_page_image(b"page-png") == (None, "timeout")
+
+
+def test_local_ocr_oversized_output_is_rejected(monkeypatch):
+    monkeypatch.setattr(inventory_module.shutil, "which", lambda name: "/usr/bin/tesseract")
+    monkeypatch.setattr(
+        inventory_module,
+        "_run_bounded_process",
+        lambda *args, **kwargs: (0, b"x" * (VISUAL_FALLBACK_OCR_MAX_CHARS + 1), None),
+    )
+
+    assert _ocr_page_image(b"page-png") == (None, "oversized")
 
 
 def test_low_quality_ocr_text_is_not_added(monkeypatch):
     monkeypatch.setattr(inventory_module.shutil, "which", lambda name: "/usr/bin/tesseract")
     noisy = "e P\n=\ns 4\n.;E\nLo\n=]\nall y\nj =\n"
     monkeypatch.setattr(
-        inventory_module.subprocess,
-        "run",
-        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0, stdout=noisy.encode()),
+        inventory_module,
+        "_run_bounded_process",
+        lambda *args, **kwargs: (0, noisy.encode(), None),
     )
 
     assert _ocr_page_image(b"page-png") == (None, "low_quality")
 
 
 def test_inventory_identity_invalidates_changed_fallback_and_preserves_caption_identity():
-    assert INVENTORY_FORMAT_VERSION >= 2
     base = Config(parser=ParserConfig(provider="docling"))
     enabled = _inventory_parser_identity(base)
     disabled = _inventory_parser_identity(
@@ -382,8 +398,10 @@ def test_inventory_identity_invalidates_changed_fallback_and_preserves_caption_i
         Config(parser=ParserConfig(provider="docling", ocr=True))
     )
 
-    assert f"inventory={INVENTORY_FORMAT_VERSION}" in enabled
-    assert "fallback=visual-only" in disabled
+    assert f"inventory={DOCLING_INVENTORY_FORMAT_VERSION}" in enabled
+    assert "inventory=2;" not in enabled  # never reuses the historical unbounded R4 identity
+    assert ";limits=" in enabled
+    assert "fallback=visual-only;" in disabled
     assert enabled != disabled
     assert enabled != docling_ocr
     assert disabled != docling_ocr
@@ -398,6 +416,43 @@ def test_inventory_identity_invalidates_changed_fallback_and_preserves_caption_i
     )
 
 
+def test_non_docling_identity_is_exact_origin_main_and_ignores_docling_settings():
+    config = Config(parser=ParserConfig(provider="llamaparse"))
+    expected = (
+        f"{parser_signature(config.parser)};inventory=1;caption={_caption_fingerprint(config)}"
+    )
+
+    assert _inventory_parser_identity(config) == expected
+    changed = Config(
+        parser=ParserConfig(
+            provider="llamaparse",
+            selective_ocr=False,
+            visual_fallback_max_pages=0,
+        )
+    )
+    assert _inventory_parser_identity(changed) == expected
+    assert "fallback=" not in expected
+
+
+def test_docling_identity_includes_tesseract_scope_and_fallback_limits(monkeypatch):
+    monkeypatch.setattr(inventory_module.shutil, "which", lambda name: "/usr/bin/tesseract")
+    monkeypatch.setattr(inventory_module, "_tesseract_version", lambda binary: "5.5.5")
+    base = Config(parser=ParserConfig(provider="docling"))
+    identity = _inventory_parser_identity(base)
+
+    assert "fallback=visual+local-ocr:tesseract-5.5.5;lang=eng;" in identity
+    assert "max_pages=25" in identity
+    capped = Config(parser=ParserConfig(provider="docling", visual_fallback_max_pages=5))
+    assert _inventory_parser_identity(capped) != identity
+    disabled = Config(parser=ParserConfig(provider="docling", visual_fallback_max_pages=0))
+    disabled_identity = _inventory_parser_identity(disabled)
+    assert "fallback=disabled;" in disabled_identity
+    monkeypatch.setattr(inventory_module.shutil, "which", lambda name: None)
+    unavailable = _inventory_parser_identity(base)
+    assert "fallback=visual+local-ocr:tesseract-unavailable;" in unavailable
+    assert unavailable != identity
+
+
 def test_full_page_fallback_asset_is_saved_with_future_expiry(tmp_path, monkeypatch):
     inventory, _, _, _, _ = process_raster_page(
         tmp_path, monkeypatch, ocr=("Slide OCR text\nSecond line", None)
@@ -406,3 +461,260 @@ def test_full_page_fallback_asset_is_saved_with_future_expiry(tmp_path, monkeypa
     assert inventory.expires_at > datetime.now(UTC)
     assert inventory.assets[0].image_size_bytes == len(PAGE_PNG)
     assert inventory.assets[0].content_type == "image/png"
+
+
+def test_visual_fallback_page_cap_bounds_renders_ocr_and_assets(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        inventory_module,
+        "_probe_raster_pages",
+        lambda *args: {1: probe(), 2: probe(), 3: probe()},
+    )
+    rendered = []
+    ocr_inputs = []
+
+    def render(path, page_number, box):
+        rendered.append(page_number)
+        return PAGE_PNG
+
+    monkeypatch.setattr(inventory_module, "_docling_image", render)
+    monkeypatch.setattr(
+        inventory_module,
+        "_ocr_page_image",
+        lambda content: (ocr_inputs.append(content) or "OCR text for page", None),
+    )
+    pages = [page(1), page(2), page(3)]
+    updated_pages, new_assets, images, meta = _apply_visual_fallback(
+        tmp_path / "paper.pdf",
+        Config(parser=ParserConfig(provider="docling", visual_fallback_max_pages=1)),
+        [(612.0, 792.0)] * 3,
+        pages,
+        [],
+        {},
+    )
+
+    assert rendered == [1]
+    assert ocr_inputs == [PAGE_PNG]
+    assert [asset.page_number for asset in new_assets] == [1]
+    assert set(images) == {"asset-0001"}
+    assert meta["visual_fallback_pages"] == [1]
+    assert meta["ocr_pages"] == [1]
+    assert meta["skipped_visual_fallback_count"] == 2
+    assert meta["skipped_visual_fallbacks"] == [
+        "page 2: visual fallback page cap reached (1)",
+        "page 3: visual fallback page cap reached (1)",
+    ]
+    assert [updated.markdown for updated in updated_pages] == [
+        "OCR text for page",
+        "",
+        "",
+    ]
+
+
+def test_explicit_zero_page_cap_disables_visual_fallback_and_captions(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        inventory_module,
+        "_probe_raster_pages",
+        lambda *args: pytest.fail("disabled fallback must not probe or render"),
+    )
+    monkeypatch.setattr(
+        inventory_module, "_docling_image", lambda *args: pytest.fail("render must not run")
+    )
+    monkeypatch.setattr(
+        inventory_module, "_ocr_page_image", lambda *args: pytest.fail("OCR must not run")
+    )
+    inventory, meta, rendered, ocr_inputs, captioner = process_raster_page(
+        tmp_path,
+        monkeypatch,
+        config=Config(parser=ParserConfig(provider="docling", visual_fallback_max_pages=0)),
+    )
+
+    assert rendered == []
+    assert ocr_inputs == []
+    assert captioner.calls == []
+    assert inventory.assets == []
+    assert inventory.pages[0].blocks == []
+    assert "visual_fallback_pages" not in meta
+    assert "skipped_visual_fallbacks" not in meta
+
+
+@pytest.mark.parametrize("dimensions", [(float("inf"), 792.0), (1e9, 792.0), (0.0, 792.0)])
+def test_pathological_fallback_dimensions_are_skipped_before_render(
+    tmp_path, monkeypatch, dimensions
+):
+    monkeypatch.setattr(inventory_module, "_probe_raster_pages", lambda *args: {1: probe()})
+    monkeypatch.setattr(
+        inventory_module,
+        "_docling_image",
+        lambda *args: pytest.fail("pathological page must not be rendered"),
+    )
+    pages = [page(1)]
+    _, new_assets, images, meta = _apply_visual_fallback(
+        tmp_path / "paper.pdf",
+        Config(parser=ParserConfig(provider="docling")),
+        [dimensions],
+        pages,
+        [],
+        {},
+    )
+
+    assert new_assets == []
+    assert images == {}
+    assert meta["skipped_visual_fallback_count"] == 1
+    assert meta["skipped_visual_fallbacks"][0].startswith("page 1: visual fallback page ")
+
+
+def test_oversized_fallback_image_is_skipped_and_counted(tmp_path, monkeypatch):
+    monkeypatch.setattr(inventory_module, "_probe_raster_pages", lambda *args: {1: probe()})
+    monkeypatch.setattr(
+        inventory_module,
+        "_docling_image",
+        lambda *args: b"x" * (VISUAL_FALLBACK_MAX_IMAGE_BYTES + 1),
+    )
+    monkeypatch.setattr(
+        inventory_module, "_ocr_page_image", lambda *args: pytest.fail("OCR must not run")
+    )
+    _, new_assets, images, meta = _apply_visual_fallback(
+        tmp_path / "paper.pdf",
+        Config(parser=ParserConfig(provider="docling")),
+        [(612.0, 792.0)],
+        [page(1)],
+        [],
+        {},
+    )
+
+    assert new_assets == []
+    assert images == {}
+    assert meta["skipped_visual_fallback_count"] == 1
+    assert "encoded limit" in meta["skipped_visual_fallbacks"][0]
+    assert "ocr_pages" not in meta
+
+
+def test_skipped_reasons_are_sanitized_and_counted(tmp_path, monkeypatch):
+    monkeypatch.setattr(inventory_module, "_probe_raster_pages", lambda *args: {1: probe()})
+    secret = "/tmp/secret/provider-token.pdf"
+
+    def fail_render(*args):
+        raise OSError(secret)
+
+    monkeypatch.setattr(inventory_module, "_docling_image", fail_render)
+    _, new_assets, images, meta = _apply_visual_fallback(
+        tmp_path / "paper.pdf",
+        Config(parser=ParserConfig(provider="docling")),
+        [(612.0, 792.0)],
+        [page(1)],
+        [],
+        {},
+    )
+
+    assert new_assets == []
+    assert images == {}
+    assert meta["skipped_visual_fallback_count"] == 1
+    assert meta["skipped_visual_fallbacks"] == ["page 1: OSError"]
+    assert secret not in json.dumps(meta)
+
+
+class FakePipe:
+    def __init__(self, chunks=(), *, block=False):
+        self.chunks = list(chunks)
+        self.reads = 0
+        self.closed = False
+        self.block = block
+        self.released = threading.Event()
+
+    def read1(self, size):
+        self.reads += 1
+        if self.block and not self.released.is_set():
+            self.released.wait(5)
+            return b""
+        return self.chunks.pop(0) if self.chunks else b""
+
+    def close(self):
+        self.closed = True
+        self.released.set()
+
+
+class FakeStdin:
+    def __init__(self):
+        self.data = b""
+        self.closed = False
+
+    def write(self, data):
+        self.data += data
+        return len(data)
+
+    def close(self):
+        self.closed = True
+
+
+class FakeProcess:
+    def __init__(self, stdout, *, returncode=0):
+        self.stdout = stdout
+        self.stdin = FakeStdin()
+        self.returncode = returncode
+        self.killed = False
+        self.wait_timeouts = []
+
+    def wait(self, timeout=None):
+        self.wait_timeouts.append(timeout)
+        return self.returncode
+
+    def kill(self):
+        self.killed = True
+        self.stdout.released.set()
+
+
+def test_bounded_process_caps_captured_output_and_kills_child(monkeypatch):
+    chunks = [b"a" * 1000] * 100
+    stdout = FakePipe(chunks)
+    process = FakeProcess(stdout)
+    monkeypatch.setattr(
+        inventory_module.subprocess,
+        "Popen",
+        lambda *args, **kwargs: process,
+    )
+
+    returncode, output, reason = _run_bounded_process(
+        ["fake"], b"input", timeout_s=5, max_output_bytes=1500
+    )
+
+    assert (returncode, output, reason) == (None, b"", "oversized")
+    assert process.killed is True
+    assert stdout.closed is True
+    assert stdout.reads == 2  # stopped reading at the first chunk past the cap
+    assert process.stdin.closed is True
+
+
+def test_bounded_process_returns_output_up_to_the_cap(monkeypatch):
+    stdout = FakePipe([b"hello ", b"world"])
+    process = FakeProcess(stdout, returncode=0)
+    monkeypatch.setattr(
+        inventory_module.subprocess,
+        "Popen",
+        lambda *args, **kwargs: process,
+    )
+
+    returncode, output, reason = _run_bounded_process(
+        ["fake"], b"input", timeout_s=5, max_output_bytes=11
+    )
+
+    assert (returncode, output, reason) == (0, b"hello world", None)
+    assert process.killed is False
+    assert stdout.closed is True
+
+
+def test_bounded_process_timeout_kills_child(monkeypatch):
+    stdout = FakePipe(block=True)
+    process = FakeProcess(stdout)
+    monkeypatch.setattr(
+        inventory_module.subprocess,
+        "Popen",
+        lambda *args, **kwargs: process,
+    )
+
+    returncode, output, reason = _run_bounded_process(
+        ["fake"], b"input", timeout_s=0.01, max_output_bytes=100
+    )
+
+    assert (returncode, output, reason) == (None, b"", "timeout")
+    assert process.killed is True
+    assert stdout.released.is_set()

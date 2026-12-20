@@ -182,6 +182,21 @@ def test_api_key_comes_from_the_named_env_var(monkeypatch):
     assert llm.api_key() == "secret"
 
 
+def test_parser_visual_fallback_max_pages_accepts_zero_and_rejects_negative_values():
+    assert Config().parser.visual_fallback_max_pages == 25
+    assert (
+        parse_config({"parser": {"visual_fallback_max_pages": 0}}).parser.visual_fallback_max_pages
+        == 0
+    )
+    assert (
+        parse_config({"parser": {"visual_fallback_max_pages": 5}}).parser.visual_fallback_max_pages
+        == 5
+    )
+    for value in (-1, -10, True, 1.5, "5", None):
+        with pytest.raises(ConfigError, match="visual_fallback_max_pages"):
+            parse_config({"parser": {"visual_fallback_max_pages": value}})
+
+
 def test_caption_concurrency_defaults_to_serial_and_rejects_a_pool_below_one():
     assert Config().asset_caption.concurrency == 1
     assert parse_config({"asset_caption": {"concurrency": 4}}).asset_caption.concurrency == 4

@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+import math
 import sys
 import threading
 import time
@@ -31,9 +32,23 @@ from kanggraph_rag.config import (
 )
 from kanggraph_rag.llm import LLMRequestError, LLMResponse, OpenAICompatibleClient
 from kanggraph_rag.parsing import inventory as inventory_module
-from kanggraph_rag.parsing.inventory import _inventory_parser_identity, process_document
+from kanggraph_rag.parsing.docling_parser import parser_signature
+from kanggraph_rag.parsing.inventory import (
+    VISUAL_FALLBACK_MAX_EDGE_PX,
+    VISUAL_FALLBACK_MAX_IMAGE_BYTES,
+    VISUAL_FALLBACK_MAX_PIXELS,
+    _caption_fingerprint,
+    _inventory_parser_identity,
+    process_document,
+)
 from kanggraph_rag.tracker import Tracker
-from kanggraph_rag.types import DocumentAsset, InventoryBBox, StructuredTable
+from kanggraph_rag.types import (
+    DocumentAsset,
+    DocumentInventory,
+    InventoryBBox,
+    InventoryPage,
+    StructuredTable,
+)
 
 
 class MemoryInventoryStore:
@@ -414,22 +429,26 @@ CROP_BYTES = b"\x89PNG-synthetic-crop"
 
 
 class FakeCropPage:
-    """A pypdfium2 page standing in for a real crop: records the insets it is asked to render."""
+    """A pypdfium2 page standing in for a real crop: records the insets and scale it is asked."""
 
-    def __init__(self, failure=None):
-        self.failure, self.crops, self.closed = failure, [], False
+    def __init__(self, failure=None, *, width=612.0, height=792.0, content=CROP_BYTES):
+        self.failure = failure
+        self.width, self.height, self.content = width, height, content
+        self.crops, self.scales, self.closed = [], [], False
 
     def get_width(self):
-        return 612.0
+        return self.width
 
     def get_height(self):
-        return 792.0
+        return self.height
 
     def render(self, *, scale, crop):
         if self.failure is not None:
             raise self.failure
+        self.scales.append(scale)
         self.crops.append(crop)
-        painter = lambda buffer, format: buffer.write(CROP_BYTES)  # noqa: E731
+        content = self.content
+        painter = lambda buffer, format: buffer.write(content)  # noqa: E731
         return SimpleNamespace(to_pil=lambda: SimpleNamespace(save=painter))
 
     def close(self):
@@ -534,6 +553,88 @@ def test_docling_box_error_keeps_its_specific_message(tmp_path, monkeypatch):
     assert "612.0x792.0" in message
     assert "could not be created" not in message
     assert page.crops == []
+
+
+@pytest.mark.parametrize(
+    ("width", "height"),
+    [
+        (1e9, 792.0),
+        (612.0, 1e9),
+        (float("inf"), 792.0),
+        (float("nan"), 792.0),
+        (0.0, 792.0),
+        (612.0, -792.0),
+    ],
+)
+def test_docling_image_rejects_pathological_dimensions_before_render(
+    tmp_path, monkeypatch, width, height
+):
+    page = FakeCropPage(width=width, height=height)
+    fake_pdfium(monkeypatch, page)
+
+    with pytest.raises(inventory_module.DoclingCropError) as raised:
+        inventory_module._docling_image(
+            tmp_path / "paper.pdf", 1, InventoryBBox(x0=0.0, y0=0.0, x1=612.0, y1=792.0)
+        )
+
+    assert "dimensions" in str(raised.value)
+    assert page.scales == []
+    assert page.crops == []
+
+
+def test_docling_image_bounds_pixels_before_render(tmp_path, monkeypatch):
+    page = FakeCropPage(width=4000.0, height=6000.0)
+    fake_pdfium(monkeypatch, page)
+
+    content = inventory_module._docling_image(
+        tmp_path / "paper.pdf", 1, InventoryBBox(x0=0.0, y0=0.0, x1=4000.0, y1=6000.0)
+    )
+
+    assert content == CROP_BYTES
+    assert len(page.scales) == 1
+    scale = page.scales[0]
+    pixel_width = math.ceil(4000.0 * scale)
+    pixel_height = math.ceil(6000.0 * scale)
+    assert scale <= 2.0
+    assert pixel_width <= VISUAL_FALLBACK_MAX_EDGE_PX
+    assert pixel_height <= VISUAL_FALLBACK_MAX_EDGE_PX
+    assert pixel_width * pixel_height <= VISUAL_FALLBACK_MAX_PIXELS
+
+
+def test_docling_image_enforces_encoded_byte_limit(tmp_path, monkeypatch):
+    page = FakeCropPage(content=b"x" * (VISUAL_FALLBACK_MAX_IMAGE_BYTES + 1))
+    fake_pdfium(monkeypatch, page)
+
+    with pytest.raises(inventory_module.DoclingCropError) as raised:
+        inventory_module._docling_image(
+            tmp_path / "paper.pdf", 1, InventoryBBox(x0=0.0, y0=0.0, x1=612.0, y1=792.0)
+        )
+
+    assert "encoded limit" in str(raised.value)
+
+
+def test_visual_fallback_enforces_encoded_byte_limit(tmp_path, monkeypatch):
+    page = FakeCropPage(content=b"x" * (VISUAL_FALLBACK_MAX_IMAGE_BYTES + 1))
+    fake_pdfium(monkeypatch, page)
+    monkeypatch.setattr(
+        inventory_module,
+        "_probe_raster_pages",
+        lambda *args: {1: inventory_module._PageRasterProbe(coverage=1.0, text_chars=0)},
+    )
+
+    _, assets, images, meta = inventory_module._apply_visual_fallback(
+        tmp_path / "paper.pdf",
+        Config(parser=ParserConfig(provider="docling", selective_ocr=False)),
+        [(612.0, 792.0)],
+        [InventoryPage(page_number=1, width_points=612.0, height_points=792.0)],
+        [],
+        {},
+    )
+
+    assert assets == []
+    assert images == {}
+    assert meta["skipped_visual_fallback_count"] == 1
+    assert "encoded limit" in meta["skipped_visual_fallbacks"][0]
 
 
 def test_docling_document_with_one_bad_figure_keeps_the_rest_of_the_inventory(
@@ -1236,3 +1337,51 @@ def test_inventory_cache_identity_separates_caption_provider_and_settings():
         asset_caption=replace(config.asset_caption, timeout_s=3.0),
     )
     assert _inventory_parser_identity(non_content) == base
+
+
+def test_llamaparse_inventory_identity_matches_origin_main_and_reuses_its_cache(
+    tmp_path, monkeypatch
+):
+    pdf = make_pdf(tmp_path)
+    config = Config(parser=ParserConfig(provider="llamaparse"))
+    expected_identity = (
+        f"{parser_signature(config.parser)};inventory=1;caption={_caption_fingerprint(config)}"
+    )
+    assert _inventory_parser_identity(config) == expected_identity
+    changed = Config(
+        parser=ParserConfig(
+            provider="llamaparse",
+            selective_ocr=False,
+            visual_fallback_max_pages=0,
+        )
+    )
+    assert _inventory_parser_identity(changed) == expected_identity
+
+    sha256 = hashlib.sha256(pdf.read_bytes()).hexdigest()
+    cached = DocumentInventory(
+        doc_id=sha256[:12],
+        sha256=sha256,
+        filename=pdf.name,
+        num_pages=1,
+        parser_identity=expected_identity,
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
+        pages=[InventoryPage(page_number=1, markdown="cached page")],
+    )
+    store = MemoryInventoryStore()
+    store.entries[("user-a", sha256, expected_identity)] = cached
+    monkeypatch.setattr(inventory_module, "_pdf_dimensions", lambda *args: [(612.0, 792.0)])
+    result, _ = make_llama_result()
+    client = FakeLlamaClient(result)
+    with Tracker.create(tmp_path / "runs") as tracker:
+        inventory = process_document(
+            pdf,
+            "user-a",
+            config,
+            tracker=tracker,
+            store=store,
+            llm=TrackingCaptioner(tracker, b"unused"),
+            llamaparse_client=client,
+        )
+
+    assert inventory == cached
+    assert client.uploads == 0

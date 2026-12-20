@@ -346,7 +346,13 @@ files against the original run before starting. The adapter checks the manifest,
 requires the original inventories and validates Hybrid vectors without rebuilding
 them. Missing inputs stop preparation. Source labels are supplied by the operator.
 Keep the original Vector scores as historical results when generation or evaluation
-settings differ. Compare new C and Hybrid runs separately.
+settings differ. Compare new C and Hybrid runs separately. The `parser_identity` value must
+name the frozen scope explicitly and is checked verbatim; do not edit or relabel an old
+identity to bypass a miss. The bounded Docling parser uses a newer identity than historical
+R4 (`inventory=2`, unbounded fallback), so R4 frozen inventories remain historical inputs and
+need an explicit new preparation scope/run (with approved caps) before reuse; no preparation
+runs automatically and no live rebuild is triggered by deploying or documenting this code.
+LlamaParse's legacy cache identity is unchanged, so its stored inventories remain usable.
 
 ### Freezing a graph extraction cache for C then Hybrid
 

@@ -13,6 +13,11 @@ advanced to `efbcf8d` with #45 opt-in BM25 graph rerank, #46 hybrid per-document
 and #48/#49 evaluation additions. They do not benchmark the merged tree; the merged tree combines
 R4 tracing/fallback/extraction changes with those later upstream changes and needs a separate
 run with new run IDs and approved caps to measure. The R4 freeze remains the `ca70690` snapshot.
+Later bounded-fallback code deliberately has a different Docling parser identity (it adds
+per-document page/caption caps, render pixel/byte limits and OCR output bounds) and must not
+reuse or relabel this historical R4 identity or its frozen artifacts; no live rebuild is
+triggered, and any re-preparation needs an explicit new scope/run with approved caps. The
+LlamaParse identity is unchanged from `origin/main`.
 
 ## Provenance and reproducibility
 

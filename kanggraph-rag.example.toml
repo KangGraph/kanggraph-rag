@@ -33,6 +33,12 @@ max_chars = 1200   # consecutive same-page text items are merged up to this size
 
 [parser]
 ocr = false
+# Docling-only selective local OCR/full-page fallback for raster-dominated pages. Local OCR
+# needs the optional tesseract binary (`-l eng`); without it the full-page asset still works.
+# 0 explicitly disables the whole visual fallback; default 25 caps fallback assets/paid captions
+# per document. Changing this or tesseract availability/version changes the Docling cache identity.
+selective_ocr = true
+visual_fallback_max_pages = 25
 
 [paths]
 cache_dir = ".cache"
