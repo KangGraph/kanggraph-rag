@@ -6,10 +6,11 @@ The CLI, the eval harness and a later HTTP wrapper call only these.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -132,6 +133,103 @@ class AnswerComplete:
     result: AskResult
 
 
+_DELIVERY_TRACE_LIMIT = 64
+
+
+def context_delivery_trace(
+    pre_budget: Sequence[RetrievedChunk],
+    post_budget: Sequence[RetrievedChunk],
+    *,
+    max_context_chars: int | None = None,
+    query_excerpt: bool = False,
+    image_ids: Sequence[str] = (),
+    attached_image_ids: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Bounded, text-free summary of what retrieval offered and the prompt received."""
+    post_items = list(post_budget)
+    used: set[int] = set()
+    matches: list[RetrievedChunk | None] = []
+    for pre in pre_budget:
+        match = None
+        for index, post in enumerate(post_items):
+            if index in used or post.chunk.id != pre.chunk.id:
+                continue
+            match = post
+            used.add(index)
+            break
+        matches.append(match)
+
+    limit = _DELIVERY_TRACE_LIMIT
+    chunks: list[dict[str, Any]] = []
+    for pre, post in zip(pre_budget, matches, strict=True):
+        if len(chunks) >= limit:
+            break
+        original_chars = len(pre.chunk.text)
+        if post is None:
+            retained_chars = 0
+            status = "dropped"
+        else:
+            retained_chars = len(post.chunk.text)
+            status = (
+                "kept"
+                if retained_chars == original_chars and post.chunk.text == pre.chunk.text
+                else "shortened"
+            )
+        entry: dict[str, Any] = {
+            "chunk_id": pre.chunk.id,
+            "page": pre.chunk.page,
+            "kind": pre.chunk.kind,
+            "pre_rank": pre.rank,
+            "post_rank": None if post is None else post.rank,
+            "original_chars": original_chars,
+            "retained_chars": retained_chars,
+            "status": status,
+        }
+        if status == "dropped":
+            entry["reason"] = "context_budget"
+        chunks.append(entry)
+
+    provided_ids = list(image_ids)
+    attached_ids = list(attached_image_ids)
+    remaining = Counter(attached_ids)
+    image_items: list[dict[str, Any]] = []
+    dropped_ids: list[str] = []
+    for chunk_id in provided_ids:
+        if remaining[chunk_id] > 0:
+            remaining[chunk_id] -= 1
+            attached = True
+            reason = None
+        else:
+            attached = False
+            reason = "not_in_context"
+            dropped_ids.append(chunk_id)
+        if len(image_items) < limit:
+            image_items.append({"chunk_id": chunk_id, "attached": attached, "reason": reason})
+    images = {
+        "provided_count": len(provided_ids),
+        "attached_count": len(attached_ids),
+        "provided_chunk_ids": provided_ids[:limit],
+        "attached_chunk_ids": attached_ids[:limit],
+        "dropped_chunk_ids": dropped_ids[:limit],
+        "items": image_items,
+        "truncated": len(provided_ids) > limit or len(attached_ids) > limit,
+    }
+    return {
+        "budget": {
+            "max_context_chars": max_context_chars,
+            "query_excerpt": query_excerpt,
+            "applied": max_context_chars is not None,
+        },
+        "pre_budget_count": len(pre_budget),
+        "post_budget_count": len(post_budget),
+        "pre_budget_chunk_ids": [item.chunk.id for item in pre_budget[:limit]],
+        "post_budget_chunk_ids": [item.chunk.id for item in post_budget[:limit]],
+        "chunks": chunks,
+        "truncated": len(chunks) < len(pre_budget),
+        "images": images,
+    }
+
+
 def prepare_answer(
     index: DocIndex | None,
     question: str,
@@ -168,7 +266,8 @@ def prepare_answer(
             )
         else:
             raise ConfigError(f"Unsupported retrieval backend: {config.retrieval.backend}")
-    retrieved = retriever.retrieve(question, question_id=question_id)
+    pre_budget = retriever.retrieve(question, question_id=question_id)
+    retrieved = pre_budget
     # None keeps the legacy callers unbounded; Configuration B passes its configured budget.
     if max_context_chars is not None:
         retrieved = within_budget(
@@ -178,7 +277,25 @@ def prepare_answer(
         )
     # A crop whose excerpt the budget dropped is not part of the context either.
     context_chunks = {item.chunk.id for item in retrieved}
-    context_images = [image for image in images or () if image[0] in context_chunks]
+    provided_images = list(images or ())
+    context_images = [image for image in provided_images if image[0] in context_chunks]
+    delivery = context_delivery_trace(
+        pre_budget,
+        retrieved,
+        max_context_chars=max_context_chars,
+        query_excerpt=query_excerpt,
+        image_ids=[image[0] for image in provided_images],
+        attached_image_ids=[image[0] for image in context_images],
+    )
+    inherited = getattr(retriever, "delivery", None)
+    if max_context_chars is None and isinstance(inherited, dict) and inherited:
+        # An adapter that budgets inside its retriever (RagPipeline) keeps the real pre-budget
+        # excerpt list there; only the crop filtering belongs to this step.
+        merged = dict(inherited)
+        merged["images"] = delivery["images"]
+        delivery = merged
+    with tracker.stage("context_delivery", question_id=question_id) as meta:
+        meta.update(delivery)
     if not retrieved:
         return PreparedAnswer(question=question, retrieved=[], images=context_images, messages=None)
     messages = build_messages(question, retrieved, images=context_images)
@@ -283,6 +400,7 @@ def stream_prepared(
             yield AnswerDelta(response.text)
         yield AnswerComplete(_finish_ask(prepared, response, tracker, question_id))
         return
+    stream = cast(Callable[..., Iterator[Any]], stream_method)
     attempt = 1
     while True:
         emitted = False
@@ -290,7 +408,7 @@ def stream_prepared(
         plain_parts: list[str] = []
         saw_plain = False
         try:
-            for event in stream_method(
+            for event in stream(
                 messages, purpose="answer", question_id=question_id, attempt=attempt
             ):
                 if isinstance(event, LLMStreamDelta):
@@ -376,7 +494,9 @@ def within_budget(
     exceed the budget, it receives its fair share of the remaining budget (less room for the
     remaining excerpts' headers) instead of dropping every later excerpt and its crop. With
     ``query``, an overflowing excerpt keeps a bounded query-aware window of its page instead of
-    only its prefix, and unused budget is redistributed across the shortened excerpts.
+    only its prefix, and unused budget is redistributed across the shortened excerpts. Table
+    content repeated in a same-page text chunk is dropped only when the dedicated table excerpt
+    actually delivers those lines, and any remaining budget is redistributed.
     """
     ordered = sorted(retrieved, key=lambda item: item.rank)
     if query is None:
@@ -384,17 +504,81 @@ def within_budget(
     return _within_budget_query(ordered, max_chars, query)
 
 
+def _materialize(
+    ordered: Sequence[RetrievedChunk], allocation: Sequence[tuple[int, str]]
+) -> list[RetrievedChunk]:
+    selected: list[RetrievedChunk] = []
+    for index, text in allocation:
+        item = ordered[index]
+        if text == item.chunk.text:
+            selected.append(item)
+        else:
+            selected.append(replace(item, chunk=replace(item.chunk, text=text)))
+    return selected
+
+
 def _within_budget_ranked(
     ordered: Sequence[RetrievedChunk], max_chars: int
 ) -> list[RetrievedChunk]:
-    selected: list[RetrievedChunk] = []
+    if not _duplicate_table_plan(ordered):
+        return _materialize(ordered, _allocate_ranked(ordered, max_chars))
+    baseline = dict(_allocate_ranked(ordered, max_chars))
+    allocation = _table_dedup_allocation(
+        ordered, lambda items: _allocate_ranked_floored(items, max_chars, baseline)
+    )
+    return _materialize(ordered, allocation)
+
+
+def _allocate_ranked_floored(
+    ordered: Sequence[RetrievedChunk],
+    max_chars: int,
+    baseline: dict[int, str],
+) -> list[tuple[int, str]]:
+    considered = [
+        (index, item) for index, item in enumerate(ordered) if index in baseline and item.chunk.text
+    ]
+    if not considered:
+        return []
+    headers = [
+        len(format_excerpt(replace(item, chunk=replace(item.chunk, text=""))))
+        for _, item in considered
+    ]
+    separators = 2 * (len(considered) - 1)
+    floors = [min(len(baseline[index]), len(item.chunk.text)) for index, item in considered]
+    bodies = floors[:]
+    remaining = max_chars - sum(headers) - separators - sum(bodies)
+    for pos, (_, item) in enumerate(considered):
+        if remaining <= 0:
+            break
+        room = len(item.chunk.text) - bodies[pos]
+        if room <= 0:
+            continue
+        take = min(room, remaining)
+        bodies[pos] += take
+        remaining -= take
+    selected: list[tuple[int, str]] = []
+    for (index, item), body in zip(considered, bodies, strict=True):
+        if body >= len(item.chunk.text):
+            text = item.chunk.text
+        else:
+            if body <= _MIN_TRUNCATED_CHARS:
+                continue
+            text = item.chunk.text[: body - 1].rstrip() + "…"
+        selected.append((index, text))
+    return selected
+
+
+def _allocate_ranked(ordered: Sequence[RetrievedChunk], max_chars: int) -> list[tuple[int, str]]:
+    selected: list[tuple[int, str]] = []
     length = 0
     for index, item in enumerate(ordered):
+        if not item.chunk.text:
+            continue
         separator = 2 if selected else 0
         remaining = max_chars - length
         full_size = len(format_excerpt(item)) + separator
         if full_size <= remaining:
-            selected.append(item)
+            selected.append((index, item.chunk.text))
             length += full_size
             continue
         slots = len(ordered) - index
@@ -405,9 +589,47 @@ def _within_budget_ranked(
             continue
         text = item.chunk.text[: body_chars - 1].rstrip() + "…"
         truncated = replace(item, chunk=replace(item.chunk, text=text))
-        selected.append(truncated)
+        selected.append((index, text))
         length += len(format_excerpt(truncated)) + separator
     return selected
+
+
+def _distribute_bodies(
+    ordered: Sequence[RetrievedChunk], max_chars: int
+) -> tuple[list[tuple[int, RetrievedChunk]], list[int], list[int] | None]:
+    considered = [(index, item) for index, item in enumerate(ordered) if item.chunk.text]
+    if not considered:
+        return [], [], []
+    headers = [
+        len(format_excerpt(replace(item, chunk=replace(item.chunk, text=""))))
+        for _, item in considered
+    ]
+    separators = 2 * (len(considered) - 1)
+    remaining = max_chars - sum(headers) - separators
+    if remaining <= 0:
+        return considered, headers, None
+    bodies = [0] * len(considered)
+    active = list(range(len(considered)))
+    while active and remaining > 0:
+        share = remaining // len(active)
+        capped = [i for i in active if len(considered[i][1].chunk.text) <= share]
+        if not capped:
+            for i in active:
+                bodies[i] = share
+            leftover = remaining - share * len(active)
+            for i in active:
+                if leftover <= 0:
+                    break
+                room = len(considered[i][1].chunk.text) - bodies[i]
+                take = min(room, leftover)
+                bodies[i] += take
+                leftover -= take
+            break
+        for i in capped:
+            bodies[i] = len(considered[i][1].chunk.text)
+            remaining -= bodies[i]
+            active.remove(i)
+    return considered, headers, bodies
 
 
 def _query_window_terms(query: str) -> set[str]:
@@ -419,39 +641,23 @@ def _query_window_terms(query: str) -> set[str]:
 def _within_budget_query(
     ordered: Sequence[RetrievedChunk], max_chars: int, query: str
 ) -> list[RetrievedChunk]:
-    if not ordered:
+    allocation = _table_dedup_allocation(
+        ordered, lambda items: _allocate_query(items, max_chars, query)
+    )
+    return _materialize(ordered, allocation)
+
+
+def _allocate_query(
+    ordered: Sequence[RetrievedChunk], max_chars: int, query: str
+) -> list[tuple[int, str]]:
+    considered, headers, bodies = _distribute_bodies(ordered, max_chars)
+    if not considered:
         return []
+    if bodies is None:
+        return _allocate_ranked(ordered, max_chars)
     terms = _query_window_terms(query)
-    headers = [
-        len(format_excerpt(replace(item, chunk=replace(item.chunk, text="")))) for item in ordered
-    ]
-    separators = 2 * (len(ordered) - 1)
-    remaining = max_chars - sum(headers) - separators
-    if remaining <= 0:
-        return _within_budget_ranked(ordered, max_chars)
-    bodies = [0] * len(ordered)
-    active = list(range(len(ordered)))
-    while active and remaining > 0:
-        share = remaining // len(active)
-        capped = [i for i in active if len(ordered[i].chunk.text) <= share]
-        if not capped:
-            for i in active:
-                bodies[i] = share
-            leftover = remaining - share * len(active)
-            for i in active:
-                if leftover <= 0:
-                    break
-                room = len(ordered[i].chunk.text) - bodies[i]
-                take = min(room, leftover)
-                bodies[i] += take
-                leftover -= take
-            break
-        for i in capped:
-            bodies[i] = len(ordered[i].chunk.text)
-            remaining -= bodies[i]
-            active.remove(i)
-    selected: list[RetrievedChunk] = []
-    for item, body in zip(ordered, bodies, strict=True):
+    selected: list[tuple[int, str, int]] = []
+    for position, ((index, item), body) in enumerate(zip(considered, bodies, strict=True)):
         if body <= 0:
             continue
         if body >= len(item.chunk.text):
@@ -460,18 +666,124 @@ def _within_budget_query(
             if body <= _MIN_TRUNCATED_CHARS:
                 continue
             text = _query_excerpt(item.chunk.text, body, terms)
-        selected.append(replace(item, chunk=replace(item.chunk, text=text)))
+        selected.append((index, text, headers[position]))
     # Keep the rendered total within the caller's bound even if a window returned fewer chars.
-    clipped: list[RetrievedChunk] = []
+    clipped: list[tuple[int, str]] = []
     used = 0
-    for item in selected:
+    for index, text, header in selected:
         separator = 2 if clipped else 0
-        size = len(format_excerpt(item)) + separator
+        size = header + len(text) + separator
         if used + size > max_chars:
             continue
-        clipped.append(item)
+        clipped.append((index, text))
         used += size
     return clipped
+
+
+def _markdown_table_blocks(text: str) -> list[list[str]]:
+    blocks: list[list[str]] = []
+    current: list[str] = []
+    for line in text.splitlines():
+        if line.strip().startswith("|"):
+            current.append(line)
+        else:
+            if len(current) >= 2:
+                blocks.append(current)
+            current = []
+    if len(current) >= 2:
+        blocks.append(current)
+    return blocks
+
+
+def _find_block(lines: Sequence[str], block: Sequence[str], taken: set[int]) -> int | None:
+    size = len(block)
+    for start in range(0, len(lines) - size + 1):
+        if any(index in taken for index in range(start, start + size)):
+            continue
+        if all(lines[start + offset].strip() == block[offset] for offset in range(size)):
+            return start
+    return None
+
+
+def _duplicate_table_plan(ordered: Sequence[RetrievedChunk]) -> list[tuple]:
+    tables: dict[tuple[str, int], list[tuple[int, list[list[str]]]]] = {}
+    texts: dict[tuple[str, int], list[int]] = {}
+    for index, item in enumerate(ordered):
+        key = (item.chunk.doc_id, item.chunk.page)
+        if item.chunk.kind == "table":
+            blocks = _markdown_table_blocks(item.chunk.text)
+            if blocks:
+                tables.setdefault(key, []).append((index, blocks))
+        elif item.chunk.kind == "text":
+            texts.setdefault(key, []).append(index)
+    plan: list[tuple] = []
+    for key, entries in tables.items():
+        for text_index in texts.get(key, ()):
+            lines = ordered[text_index].chunk.text.splitlines()
+            taken: set[int] = set()
+            for table_index, blocks in entries:
+                for raw_block in blocks:
+                    block = tuple(line.strip() for line in raw_block)
+                    if len(block) < 2:
+                        continue
+                    start = _find_block(lines, block, taken)
+                    if start is None:
+                        continue
+                    indices = tuple(range(start, start + len(block)))
+                    taken.update(indices)
+                    plan.append((text_index, table_index, indices, block))
+    return plan
+
+
+def _without_lines(text: str, line_indices: set[int]) -> str:
+    lines = text.splitlines()
+    return "\n".join(line for index, line in enumerate(lines) if index not in line_indices).strip()
+
+
+def _table_dedup_allocation(
+    ordered: Sequence[RetrievedChunk],
+    allocate: Callable[[Sequence[RetrievedChunk]], list[tuple[int, str]]],
+) -> list[tuple[int, str]]:
+    plan = _duplicate_table_plan(ordered)
+    if not plan:
+        return allocate(ordered)
+    original_texts = [item.chunk.text for item in ordered]
+    stripped = [set(pair[2]) for pair in plan]
+    limit = 2 + sum(len(pair[2]) for pair in plan)
+    for _ in range(limit):
+        by_text: dict[int, set[int]] = {}
+        for pair, removed_lines in zip(plan, stripped, strict=True):
+            if removed_lines:
+                by_text.setdefault(pair[0], set()).update(removed_lines)
+        trial = list(ordered)
+        for text_index, line_indices in by_text.items():
+            item = ordered[text_index]
+            trial[text_index] = replace(
+                item,
+                chunk=replace(
+                    item.chunk, text=_without_lines(original_texts[text_index], line_indices)
+                ),
+            )
+        allocation = allocate(trial)
+        delivered = dict(allocation)
+        updated: list[set[int]] = []
+        for pair, current in zip(plan, stripped, strict=True):
+            _text_index, table_index, line_indices, block = pair
+            counts: dict[str, int] = {}
+            for line in delivered.get(table_index, "").splitlines():
+                key = line.strip()
+                if key:
+                    counts[key] = counts.get(key, 0) + 1
+            chosen: set[int] = set()
+            for line_index, needle in zip(line_indices, block, strict=True):
+                if line_index in current and counts.get(needle, 0) > 0:
+                    chosen.add(line_index)
+                    counts[needle] -= 1
+            updated.append(chosen)
+        if updated == stripped:
+            return allocation
+        stripped = updated
+    return allocate(ordered)
 
 
 def _query_excerpt(text: str, budget: int, terms: set[str]) -> str:
@@ -483,6 +795,12 @@ def _query_excerpt(text: str, budget: int, terms: set[str]) -> str:
     lines = text.splitlines()
     if not lines:
         return text[: max(0, budget - 1)].rstrip() + "…"
+    layout = _table_header_layout(lines)
+    if layout is not None:
+        caption_idx, header_idx = layout
+        required_len = len("\n".join(lines[i] for i in header_idx))
+        if required_len <= budget:
+            return _query_table_excerpt(lines, budget, terms, caption_idx, header_idx)
     header_idx, table = _excerpt_header(lines, budget)
     header_cap = min(budget // 2, budget - 40) if table else min(budget // 3, min(budget - 20, 160))
     header = _render_header(lines, header_idx, max(0, header_cap)) if header_idx else ""
@@ -498,6 +816,84 @@ def _query_excerpt(text: str, budget: int, terms: set[str]) -> str:
     if table:
         return _table_excerpt(body_lines, head, room, terms, budget)
     return _sliding_excerpt(body_lines, head, room, terms, budget)
+
+
+def _table_header_layout(lines: list[str]) -> tuple[list[int], list[int]] | None:
+    first = next((i for i, line in enumerate(lines) if line.strip()), None)
+    if first is None:
+        return None
+    for i in range(first, min(len(lines), first + 5)):
+        if (
+            lines[i].strip().startswith("|")
+            and i + 1 < len(lines)
+            and _TABLE_SEPARATOR.match(lines[i + 1])
+        ):
+            caption = [first] if i != first else []
+            return caption, [i, i + 1]
+    return None
+
+
+def _query_table_excerpt(
+    lines: list[str], budget: int, terms: set[str], caption_idx: list[int], header_idx: list[int]
+) -> str:
+    caption_idx = [i for i in caption_idx if i not in header_idx and lines[i].strip()]
+    header_row, separator = header_idx
+    separator_len = len(lines[separator])
+    candidates = []
+    for include_caption, include_separator in (
+        (True, True),
+        (True, False),
+        (False, True),
+        (False, False),
+    ):
+        priority = len(candidates)
+        chosen_indices = list(caption_idx) if include_caption else []
+        chosen_indices.append(header_row)
+        if include_separator:
+            chosen_indices.append(separator)
+        chosen_header = "\n".join(lines[i] for i in chosen_indices)
+        head = chosen_header + "\n…\n"
+        room = budget - len(head)
+        if room <= 0:
+            continue
+        excluded = {header_row, separator}
+        if include_caption:
+            excluded.update(caption_idx)
+        body_lines = [line for i, line in enumerate(lines) if i not in excluded]
+        chosen, _ = _table_choice(body_lines, room, terms)
+        relevant = sum(1 for i in chosen if _tokens(body_lines[i]) & terms)
+        small_separator = include_separator and separator_len <= max(40, budget // 4)
+        candidates.append(
+            (
+                int(relevant > 0),
+                int(bool(chosen)),
+                int(small_separator),
+                relevant,
+                len(chosen),
+                priority,
+                int(include_separator),
+                body_lines,
+                head,
+                room,
+            )
+        )
+    if not candidates:
+        return "\n".join(lines[i] for i in header_idx)[:budget]
+
+    def rank(candidate: tuple) -> tuple:
+        has_relevant, has_rows, small_separator, relevant, rows, priority = candidate[:6]
+        if small_separator:
+            return (has_relevant, has_rows, 1, -priority, relevant, rows)
+        return (has_relevant, has_rows, 0, relevant, rows, -priority)
+
+    best = max(candidates, key=rank)
+    if not best[6]:
+        separator_candidates = [candidate for candidate in candidates if candidate[6]]
+        if separator_candidates:
+            best_separator = max(separator_candidates, key=rank)
+            if best_separator[1] and best_separator[3] >= best[3]:
+                best = best_separator
+    return _table_excerpt(best[7], best[8], best[9], terms, budget)
 
 
 def _excerpt_header(lines: list[str], budget: int) -> tuple[list[int], bool]:
@@ -555,7 +951,9 @@ def _render_header(lines: list[str], indices: Sequence[int], cap: int) -> str:
     return "\n".join(parts)
 
 
-def _table_excerpt(lines: list[str], head: str, room: int, terms: set[str], budget: int) -> str:
+def _table_choice(
+    lines: list[str], room: int, terms: set[str]
+) -> tuple[list[int], list[tuple[int, int]]]:
     scores = [(len(_tokens(line) & terms), i) for i, line in enumerate(lines) if line]
     scored = sorted(
         (item for item in scores if item[0]),
@@ -578,6 +976,11 @@ def _table_excerpt(lines: list[str], head: str, room: int, terms: set[str], budg
         if used + cost <= room:
             chosen.append(i)
             used += cost
+    return chosen, scored
+
+
+def _table_excerpt(lines: list[str], head: str, room: int, terms: set[str], budget: int) -> str:
+    chosen, scored = _table_choice(lines, room, terms)
     if not chosen:
         source = lines[scored[0][1]] if scored else lines[0]
         piece = source[: max(1, room - 1)].rstrip() + "…"

@@ -184,7 +184,12 @@ class HybridKnowledgeGraphStrategy(KnowledgeGraphStrategy):
             self.config.retrieval.top_k,
         )
         vector_seeds = vector_retriever.retrieve(question, question_id=question_id)
-        retrieved = retriever.retrieve(question, question_id=question_id, vector_seeds=vector_seeds)
+        retrieved = retriever.retrieve(
+            question,
+            question_id=question_id,
+            vector_seeds=vector_seeds,
+            vector_trace=getattr(vector_retriever, "trace", None),
+        )
         return retrieved, retriever
 
     def prepare(self, question: str, documents: Sequence[WorkerDocument]) -> PreparedAnswer:

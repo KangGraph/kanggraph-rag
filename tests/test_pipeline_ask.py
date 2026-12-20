@@ -410,3 +410,129 @@ def test_prepare_answer_query_excerpt_opt_in_keeps_matching_evidence(config, tra
     assert "revenue" not in plain_excerpts
     assert "revenue" in windowed_excerpts
     assert windowed.retrieved[0].chunk.id == "doc-p1-0"
+
+
+def _table_chunks(budget_queries=None):
+    table = "| Metric | Value |\n| --- | --- |\n| alpha | 1 |\n| beta | 2 |\n| gamma | 3 |"
+    other = "| Metric | Value |\n| --- | --- |\n| delta | 4 |"
+    page_text = f"Intro prose before the table.\n\n{table}\n\n{other}\n\nAfter prose."
+    return [
+        RetrievedChunk(Chunk("doc-p3-0", "doc", 3, "text", page_text), 1.0, 1),
+        RetrievedChunk(Chunk("doc-p3-1", "doc", 3, "table", table), 0.9, 2),
+    ]
+
+
+def test_table_dedup_suppresses_only_the_duplicate_same_page_table():
+    chunks = _table_chunks()
+
+    selected = within_budget(chunks, 10_000)
+
+    assert [item.chunk.id for item in selected] == ["doc-p3-0", "doc-p3-1"]
+    assert [(item.rank, item.score) for item in selected] == [(1, 1.0), (2, 0.9)]
+    by_id = {item.chunk.id: item.chunk.text for item in selected}
+    assert "Intro prose before the table." in by_id["doc-p3-0"]
+    assert "After prose." in by_id["doc-p3-0"]
+    assert "| alpha | 1 |" not in by_id["doc-p3-0"]
+    assert "| delta | 4 |" in by_id["doc-p3-0"]
+    assert "| alpha | 1 |" in by_id["doc-p3-1"]
+    assert len("\n\n".join(prompt.format_excerpt(item) for item in selected)) <= 10_000
+
+
+def test_table_dedup_runs_for_query_and_ranked_policies():
+    for query in (None, "What is beta?"):
+        selected = within_budget(_table_chunks(), 10_000, query=query)
+        by_id = {item.chunk.id: item.chunk.text for item in selected}
+        assert "| alpha | 1 |" not in by_id["doc-p3-0"]
+        assert "| alpha | 1 |" in by_id["doc-p3-1"]
+        assert "| delta | 4 |" in by_id["doc-p3-0"]
+
+
+def test_standalone_or_other_page_table_is_not_deduplicated():
+    table = "| Metric | Value |\n| --- | --- |\n| alpha | 1 |\n| beta | 2 |"
+    text = RetrievedChunk(
+        Chunk("doc-p3-0", "doc", 3, "text", f"Lead prose.\n\n{table}\n\nTail prose."), 1.0, 1
+    )
+    other_page = RetrievedChunk(Chunk("doc-p4-1", "doc", 4, "table", table), 0.9, 2)
+    standalone = within_budget([text], 10_000, query="What is alpha?")
+    different_page = within_budget([text, other_page], 10_000, query="What is alpha?")
+
+    assert "| alpha | 1 |" in standalone[0].chunk.text
+    assert "| alpha | 1 |" in different_page[0].chunk.text
+    assert "| beta | 2 |" in different_page[0].chunk.text
+
+
+def test_table_dedup_keeps_rows_when_dedicated_table_is_not_delivered():
+    table = "| Metric | Value |\n| --- | --- |\n| alpha | 1 |\n| beta | 2 |"
+    text = RetrievedChunk(
+        Chunk("doc-p3-0", "doc", 3, "text", f"Lead prose.\n\n{table}\n\nTail prose."), 1.0, 1
+    )
+    table_chunk = RetrievedChunk(Chunk("doc-p3-1", "doc", 3, "table", table), 0.9, 2)
+    budget = len(prompt.format_excerpt(text))
+
+    selected = within_budget([text, table_chunk], budget)
+
+    assert [item.chunk.id for item in selected] == ["doc-p3-0"]
+    assert "| alpha | 1 |" in selected[0].chunk.text
+    assert "| beta | 2 |" in selected[0].chunk.text
+    assert len(prompt.format_excerpt(selected[0])) <= budget
+
+
+def test_table_dedup_keeps_undelivered_rows_under_tight_budget():
+    rows = "\n".join(f"| row {i} | value {i} |" for i in range(1, 13))
+    table = f"| Item | Value |\n| --- | --- |\n{rows}"
+    text = RetrievedChunk(
+        Chunk("doc-p3-0", "doc", 3, "text", f"Lead prose.\n\n{table}\n\nTail prose."), 1.0, 1
+    )
+    table_chunk = RetrievedChunk(Chunk("doc-p3-1", "doc", 3, "table", table), 0.9, 2)
+    budget = len(prompt.format_excerpt(text)) + 120
+
+    selected = within_budget([text, table_chunk], budget)
+    delivered = [item.chunk.text for item in selected]
+    joined = "\n".join(delivered)
+
+    assert len("\n\n".join(prompt.format_excerpt(item) for item in selected)) <= budget
+    for line in table.splitlines():
+        assert line in joined
+    assert not ("| row 1 | value 1 |" in delivered[0] and "| row 1 | value 1 |" in delivered[-1])
+
+
+def test_query_table_excerpt_prefers_intact_header_and_matching_row():
+    header = "| " + " | ".join(f"column {i} label" for i in range(1, 9)) + " |"
+    separator = "|" + "-" * (len(header) - 2) + "|"
+    answer_row = "| revenue | " + " | ".join(["42"] * 8) + " |"
+    table = f"{header}\n{separator}\n" + "\n".join(
+        f"| item {i} | " + " | ".join([str(i)] * 8) + " |" for i in range(20)
+    )
+    table += f"\n{answer_row}"
+    item = RetrievedChunk(Chunk("doc-p1-0", "doc", 1, "table", table), 1.0, 1)
+    overhead = len(prompt.format_excerpt(RetrievedChunk(item.chunk, 1.0, 1)))
+    budget = overhead + len(header) + len(separator) + len(answer_row) + 30
+    assert len(header) + len(separator) > (budget - overhead) // 2
+
+    selected = within_budget([item], budget, query="What is the revenue figure?")
+    text = selected[0].chunk.text
+
+    assert header in text
+    assert separator in text
+    assert answer_row in text
+    assert len(prompt.format_excerpt(selected[0])) <= budget
+
+
+def test_query_table_excerpt_keeps_header_and_row_over_huge_separator():
+    header = "| " + " | ".join(f"column {i} label" for i in range(1, 9)) + " |"
+    separator = "|" + "-" * (len(header) - 2) + "|"
+    answer_row = "| revenue | " + " | ".join(["42"] * 8) + " |"
+    table = f"{header}\n{separator}\n{answer_row}\n" + "\n".join(
+        f"| item {i} | " + " | ".join([str(i)] * 8) + " |" for i in range(20)
+    )
+    item = RetrievedChunk(Chunk("doc-p1-0", "doc", 1, "table", table), 1.0, 1)
+    overhead = len(prompt.format_excerpt(RetrievedChunk(item.chunk, 1.0, 1)))
+    budget = overhead + len(header) + len(answer_row) + 15
+    assert len(header) + len(separator) > budget - overhead
+
+    selected = within_budget([item], budget, query="What is the revenue figure?")
+    text = selected[0].chunk.text
+
+    assert header in text
+    assert answer_row in text
+    assert len(prompt.format_excerpt(selected[0])) <= budget
