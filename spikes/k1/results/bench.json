@@ -1,0 +1,328 @@
+{
+  "machine": "Darwin arm64",
+  "python": "3.12.15",
+  "rdflib": "7.6.0",
+  "pyoxigraph": "0.5.13",
+  "repeats": 5,
+  "pages": 28,
+  "single": [
+    {
+      "mentions": 2,
+      "triples": 9657,
+      "turtle_kib": 558,
+      "stores": {
+        "rdflib": {
+          "store": "rdflib",
+          "triples": 9657,
+          "load_s": 0.17957212502369657,
+          "rss_before_load_mib": 41.34375,
+          "rss_after_load_mib": 53.28125,
+          "rss_peak_mib": 56.953125,
+          "queries": {
+            "assets_on_page": {
+              "median_ms": 7.8237089910544455,
+              "rows": 9
+            },
+            "text_referring_to": {
+              "median_ms": 11.767457996029407,
+              "rows": 1
+            },
+            "section_items": {
+              "median_ms": 9.316333977039903,
+              "rows": 64
+            },
+            "section_items (native binding)": {
+              "median_ms": 7.646000012755394,
+              "rows": 64
+            },
+            "section_trail": {
+              "median_ms": 5.354124994482845,
+              "rows": 1
+            },
+            "evidence_for": {
+              "median_ms": 18.728042021393776,
+              "rows": 2
+            },
+            "depicts_or_explains": {
+              "median_ms": 43.524625012651086,
+              "rows": 1
+            },
+            "co_occurring": {
+              "median_ms": 15.515625011175871,
+              "rows": 3
+            }
+          }
+        },
+        "oxigraph": {
+          "store": "oxigraph",
+          "triples": 9657,
+          "load_s": 0.01725366699974984,
+          "rss_before_load_mib": 41.359375,
+          "rss_after_load_mib": 46.15625,
+          "rss_peak_mib": 47.703125,
+          "queries": {
+            "assets_on_page": {
+              "median_ms": 0.2776249893940985,
+              "rows": 9
+            },
+            "text_referring_to": {
+              "median_ms": 0.5798749625682831,
+              "rows": 1
+            },
+            "section_items": {
+              "median_ms": 0.5819579819217324,
+              "rows": 64
+            },
+            "section_items (native binding)": {
+              "median_ms": 29.979332990478724,
+              "rows": 64
+            },
+            "section_trail": {
+              "median_ms": 0.09604200022295117,
+              "rows": 1
+            },
+            "evidence_for": {
+              "median_ms": 0.24625001242384315,
+              "rows": 2
+            },
+            "depicts_or_explains": {
+              "median_ms": 0.7373749976977706,
+              "rows": 1
+            },
+            "co_occurring": {
+              "median_ms": 0.17233402468264103,
+              "rows": 3
+            }
+          }
+        }
+      }
+    },
+    {
+      "mentions": 8,
+      "triples": 66171,
+      "turtle_kib": 4123,
+      "stores": {
+        "rdflib": {
+          "store": "rdflib",
+          "triples": 66171,
+          "load_s": 1.1838045840268023,
+          "rss_before_load_mib": 41.390625,
+          "rss_after_load_mib": 115.015625,
+          "rss_peak_mib": 125.109375,
+          "queries": {
+            "assets_on_page": {
+              "median_ms": 7.206292008049786,
+              "rows": 9
+            },
+            "text_referring_to": {
+              "median_ms": 11.500207998324186,
+              "rows": 1
+            },
+            "section_items": {
+              "median_ms": 8.491082990076393,
+              "rows": 64
+            },
+            "section_items (native binding)": {
+              "median_ms": 7.489874958992004,
+              "rows": 64
+            },
+            "section_trail": {
+              "median_ms": 5.221875035203993,
+              "rows": 1
+            },
+            "evidence_for": {
+              "median_ms": 58.58974996954203,
+              "rows": 2
+            },
+            "depicts_or_explains": {
+              "median_ms": 301.98804201791063,
+              "rows": 1
+            },
+            "co_occurring": {
+              "median_ms": 26.70379198389128,
+              "rows": 66
+            }
+          }
+        },
+        "oxigraph": {
+          "store": "oxigraph",
+          "triples": 66171,
+          "load_s": 0.12358950002817437,
+          "rss_before_load_mib": 41.4375,
+          "rss_after_load_mib": 72.65625,
+          "rss_peak_mib": 74.28125,
+          "queries": {
+            "assets_on_page": {
+              "median_ms": 0.2691660192795098,
+              "rows": 9
+            },
+            "text_referring_to": {
+              "median_ms": 0.5725410301238298,
+              "rows": 1
+            },
+            "section_items": {
+              "median_ms": 0.5735000013373792,
+              "rows": 64
+            },
+            "section_items (native binding)": {
+              "median_ms": 229.65362505055964,
+              "rows": 64
+            },
+            "section_trail": {
+              "median_ms": 0.10254199150949717,
+              "rows": 1
+            },
+            "evidence_for": {
+              "median_ms": 0.24449999909847975,
+              "rows": 2
+            },
+            "depicts_or_explains": {
+              "median_ms": 7.90537497960031,
+              "rows": 1
+            },
+            "co_occurring": {
+              "median_ms": 0.9827499743551016,
+              "rows": 66
+            }
+          }
+        }
+      }
+    }
+  ],
+  "cross": [
+    {
+      "docs": 2,
+      "bounded": {
+        "rdflib": {
+          "store": "rdflib",
+          "triples": 19551,
+          "load_s": 0.34738275001291186,
+          "rss_before_load_mib": 41.28125,
+          "rss_after_load_mib": 68.046875,
+          "rss_peak_mib": 70.171875,
+          "queries": {
+            "cross_doc_path": {
+              "median_ms": 2736.960500013083,
+              "rows": 4
+            }
+          }
+        },
+        "oxigraph": {
+          "store": "oxigraph",
+          "triples": 19551,
+          "load_s": 0.03514479199657217,
+          "rss_before_load_mib": 41.203125,
+          "rss_after_load_mib": 50.046875,
+          "rss_peak_mib": 51.640625,
+          "queries": {
+            "cross_doc_path": {
+              "median_ms": 1.1302920174784958,
+              "rows": 4
+            }
+          }
+        }
+      },
+      "unbounded": {
+        "rdflib": {
+          "timeout_s": 60.0
+        },
+        "oxigraph": {
+          "store": "oxigraph",
+          "triples": 19551,
+          "load_s": 0.03395875002024695,
+          "rss_before_load_mib": 41.203125,
+          "rss_after_load_mib": 50.1875,
+          "rss_peak_mib": 53.578125,
+          "queries": {
+            "cross_doc_unbounded": {
+              "median_ms": 46.06279102154076,
+              "rows": 864
+            }
+          }
+        }
+      }
+    },
+    {
+      "docs": 5,
+      "bounded": {
+        "rdflib": {
+          "timeout_s": 60.0
+        },
+        "oxigraph": {
+          "store": "oxigraph",
+          "triples": 49175,
+          "load_s": 0.09351600002264604,
+          "rss_before_load_mib": 41.34375,
+          "rss_after_load_mib": 62.375,
+          "rss_peak_mib": 63.96875,
+          "queries": {
+            "cross_doc_path": {
+              "median_ms": 1.3236249797046185,
+              "rows": 4
+            }
+          }
+        }
+      },
+      "unbounded": {
+        "rdflib": {
+          "timeout_s": 60.0
+        },
+        "oxigraph": {
+          "store": "oxigraph",
+          "triples": 49175,
+          "load_s": 0.0903890419867821,
+          "rss_before_load_mib": 41.390625,
+          "rss_after_load_mib": 62.375,
+          "rss_peak_mib": 67.640625,
+          "queries": {
+            "cross_doc_unbounded": {
+              "median_ms": 131.41116697806865,
+              "rows": 1704
+            }
+          }
+        }
+      }
+    },
+    {
+      "docs": 10,
+      "bounded": {
+        "rdflib": {
+          "timeout_s": 60.0
+        },
+        "oxigraph": {
+          "store": "oxigraph",
+          "triples": 98445,
+          "load_s": 0.20364449999760836,
+          "rss_before_load_mib": 41.46875,
+          "rss_after_load_mib": 82.765625,
+          "rss_peak_mib": 84.40625,
+          "queries": {
+            "cross_doc_path": {
+              "median_ms": 1.5293339965865016,
+              "rows": 4
+            }
+          }
+        }
+      },
+      "unbounded": {
+        "rdflib": {
+          "timeout_s": 60.0
+        },
+        "oxigraph": {
+          "store": "oxigraph",
+          "triples": 98445,
+          "load_s": 0.19356916699325666,
+          "rss_before_load_mib": 41.65625,
+          "rss_after_load_mib": 82.953125,
+          "rss_peak_mib": 88.15625,
+          "queries": {
+            "cross_doc_unbounded": {
+              "median_ms": 197.6015829714015,
+              "rows": 1704
+            }
+          }
+        }
+      }
+    }
+  ]
+}
