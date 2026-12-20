@@ -8,6 +8,12 @@ artifacts/caches, plus the extractor response-retry policy. Retrieval retains fi
 unchanged. Full data, raw outputs, logs, credentials and machine-specific paths are not stored
 here; the ignored local freeze records hashes and small source provenance only.
 
+Historical note: these R4 scores were recorded on the `ca70690` baseline tree before `main`
+advanced to `efbcf8d` with #45 opt-in BM25 graph rerank, #46 hybrid per-document context slots,
+and #48/#49 evaluation additions. They do not benchmark the merged tree; the merged tree combines
+R4 tracing/fallback/extraction changes with those later upstream changes and needs a separate
+run with new run IDs and approved caps to measure. The R4 freeze remains the `ca70690` snapshot.
+
 ## Provenance and reproducibility
 
 - Worktree: `fix/evaluator-extraction-consistency`, HEAD
