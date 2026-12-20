@@ -349,6 +349,7 @@ class GraphRetriever:
                     else:
                         reason = "fusion_cap"
                     return {"selected": selected_now, "cutoff_reason": reason}
+
                 vector_scores = {
                     hit["chunk_id"]: hit["score"] for hit in vector_report["vector"]["seed_chunks"]
                 }
