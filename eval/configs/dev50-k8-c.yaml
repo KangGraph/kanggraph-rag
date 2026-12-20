@@ -1,0 +1,94 @@
+dataset:
+  factory: kanggraph_rag.eval.loaders.mmlongbench_doc:MMLongBenchDocLoader
+  options:
+    cache_dir: data/cache/mmlongbench-doc
+    revision: d73f0dc0be7e0a2ff6a403d5fe65fcd96461f384
+extractor:
+  factory: kanggraph_rag.eval.extraction:OpenAICompatibleExtractor
+  options:
+    api_key_env: OPENCODE_API_KEY
+    base_url_env: KG_GO_EXTRACTOR_URL
+    model: deepseek-v4.1-flash
+    provider: opencode-go
+    request_parameters:
+      max_tokens: 2048
+      temperature: 0
+manifest_dir: data/manifests/mmlongbench-doc-200
+pipeline:
+  factory: kanggraph_rag.eval.pipelines.config_c:ConfigCPipeline
+  options:
+    artifact_dir: data/config-b-artifacts
+    frozen_inventory:
+      caption_model: z-ai/glm-5.3-flash
+      manifest_hash: 23d3b447d926eed17ed3847251c83ccb68fce6f8a26e3e0a7ed0f590f936b307
+      parser_identity: docling-2.154.0;ocr=False;format=2;inventory=1
+      source_run: b-6286e71-200-r4
+    rag_config_path: configs/config-opencode-go-eval-k8.toml
+pricing: {}
+recall_k:
+- 1
+- 3
+- 5
+- 10
+run:
+  max_attempts_per_stage: 1
+  max_questions: 50
+  mode: live
+  output_dir: runs
+  question_ids:
+  - mmlongbench-doc:d73f0dc0be7e:0017:248300460ce3
+  - mmlongbench-doc:d73f0dc0be7e:0022:2a3cc24a5023
+  - mmlongbench-doc:d73f0dc0be7e:0046:2bd87c0d84bd
+  - mmlongbench-doc:d73f0dc0be7e:0053:64c63d30f491
+  - mmlongbench-doc:d73f0dc0be7e:0063:3cbc04109225
+  - mmlongbench-doc:d73f0dc0be7e:0079:c695f7c7b60c
+  - mmlongbench-doc:d73f0dc0be7e:0148:5645d4f221b2
+  - mmlongbench-doc:d73f0dc0be7e:0164:cc6b3f2bfb47
+  - mmlongbench-doc:d73f0dc0be7e:0186:2ea9d94b7916
+  - mmlongbench-doc:d73f0dc0be7e:0202:dcaacff2492f
+  - mmlongbench-doc:d73f0dc0be7e:0211:de536ce626fd
+  - mmlongbench-doc:d73f0dc0be7e:0213:52b832f18eb1
+  - mmlongbench-doc:d73f0dc0be7e:0229:c149f0427993
+  - mmlongbench-doc:d73f0dc0be7e:0262:6152e0a1abec
+  - mmlongbench-doc:d73f0dc0be7e:0264:cc8100b61541
+  - mmlongbench-doc:d73f0dc0be7e:0328:d2ac1819b9dc
+  - mmlongbench-doc:d73f0dc0be7e:0330:6acd6a2acca0
+  - mmlongbench-doc:d73f0dc0be7e:0350:d5f02bdd2857
+  - mmlongbench-doc:d73f0dc0be7e:0397:26fe268f970e
+  - mmlongbench-doc:d73f0dc0be7e:0427:048027a09993
+  - mmlongbench-doc:d73f0dc0be7e:0449:d8c45fd6d318
+  - mmlongbench-doc:d73f0dc0be7e:0460:c3260280afb5
+  - mmlongbench-doc:d73f0dc0be7e:0474:7a44f85d37e7
+  - mmlongbench-doc:d73f0dc0be7e:0533:071c714fae1d
+  - mmlongbench-doc:d73f0dc0be7e:0539:da11601384ce
+  - mmlongbench-doc:d73f0dc0be7e:0586:f50d1c495c40
+  - mmlongbench-doc:d73f0dc0be7e:0591:44aa0145e434
+  - mmlongbench-doc:d73f0dc0be7e:0601:5ab5300eb7ca
+  - mmlongbench-doc:d73f0dc0be7e:0605:5386bc8dba07
+  - mmlongbench-doc:d73f0dc0be7e:0618:0f89ac60b681
+  - mmlongbench-doc:d73f0dc0be7e:0627:7ff2cc18093e
+  - mmlongbench-doc:d73f0dc0be7e:0678:8aa5261eb602
+  - mmlongbench-doc:d73f0dc0be7e:0679:bf86f383978b
+  - mmlongbench-doc:d73f0dc0be7e:0705:f977e40cde51
+  - mmlongbench-doc:d73f0dc0be7e:0707:b4cdc13b27aa
+  - mmlongbench-doc:d73f0dc0be7e:0709:88d7412bea5a
+  - mmlongbench-doc:d73f0dc0be7e:0737:c6a5d9a128ac
+  - mmlongbench-doc:d73f0dc0be7e:0792:46ee63b8172f
+  - mmlongbench-doc:d73f0dc0be7e:0877:35a27c361206
+  - mmlongbench-doc:d73f0dc0be7e:0880:576faa34fdac
+  - mmlongbench-doc:d73f0dc0be7e:0882:0f025f59b05d
+  - mmlongbench-doc:d73f0dc0be7e:0890:30e01697a7c4
+  - mmlongbench-doc:d73f0dc0be7e:0924:7cfb4a3fe231
+  - mmlongbench-doc:d73f0dc0be7e:0929:aa290f1424a4
+  - mmlongbench-doc:d73f0dc0be7e:0930:754bf9590d30
+  - mmlongbench-doc:d73f0dc0be7e:1016:aab07a5ed84e
+  - mmlongbench-doc:d73f0dc0be7e:1040:937b84a0ef46
+  - mmlongbench-doc:d73f0dc0be7e:1045:c408f2282536
+  - mmlongbench-doc:d73f0dc0be7e:1049:9030a3fa6477
+  - mmlongbench-doc:d73f0dc0be7e:1063:a6f5df9c210e
+sampling:
+  seed: 42
+  size: 200
+  tolerance_fraction: 0.02
+strategy: config-c
+workspace: ..

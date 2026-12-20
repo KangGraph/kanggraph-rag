@@ -1,0 +1,43 @@
+dataset:
+  factory: kanggraph_rag.eval.loaders.mmlongbench_doc:MMLongBenchDocLoader
+  options:
+    cache_dir: data/cache/mmlongbench-doc
+    revision: d73f0dc0be7e0a2ff6a403d5fe65fcd96461f384
+extractor:
+  factory: kanggraph_rag.eval.extraction:OpenAICompatibleExtractor
+  options:
+    api_key_env: OPENCODE_API_KEY
+    base_url_env: KG_GO_EXTRACTOR_URL
+    model: deepseek-v4.1-flash
+    provider: opencode-go
+    request_parameters:
+      max_tokens: 2048
+      temperature: 0
+manifest_dir: data/manifests/mmlongbench-doc-200
+pipeline:
+  factory: kanggraph_rag.eval.pipelines.config_hybrid:ConfigHybridPipeline
+  options:
+    artifact_dir: data/config-b-artifacts
+    frozen_inventory:
+      caption_model: z-ai/glm-5.3-flash
+      manifest_hash: 23d3b447d926eed17ed3847251c83ccb68fce6f8a26e3e0a7ed0f590f936b307
+      parser_identity: docling-2.154.0;ocr=False;format=2;inventory=1
+      source_run: b-6286e71-200-r4
+    rag_config_path: configs/config-opencode-go-eval-k8.toml
+pricing: {}
+recall_k:
+- 1
+- 3
+- 5
+- 10
+run:
+  max_attempts_per_stage: 1
+  max_questions: 200
+  mode: live
+  output_dir: runs
+sampling:
+  seed: 42
+  size: 200
+  tolerance_fraction: 0.02
+strategy: config-hybrid
+workspace: ..
