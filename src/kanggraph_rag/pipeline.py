@@ -117,6 +117,9 @@ class PreparedAnswer:
     retrieved: list[RetrievedChunk]
     images: list[tuple[str, bytes, str]]
     messages: list[dict[str, Any]] | None
+    # Canonical retrieval output before context budgeting; ``retrieved`` may be shortened or
+    # deduplicated while keeping each chunk's identity and rank.
+    pre_budget: list[RetrievedChunk] | None = None
 
 
 @dataclass(frozen=True)
@@ -297,10 +300,20 @@ def prepare_answer(
     with tracker.stage("context_delivery", question_id=question_id) as meta:
         meta.update(delivery)
     if not retrieved:
-        return PreparedAnswer(question=question, retrieved=[], images=context_images, messages=None)
+        return PreparedAnswer(
+            question=question,
+            retrieved=[],
+            images=context_images,
+            messages=None,
+            pre_budget=pre_budget,
+        )
     messages = build_messages(question, retrieved, images=context_images)
     return PreparedAnswer(
-        question=question, retrieved=retrieved, images=context_images, messages=messages
+        question=question,
+        retrieved=retrieved,
+        images=context_images,
+        messages=messages,
+        pre_budget=pre_budget,
     )
 
 

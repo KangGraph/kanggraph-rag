@@ -3,6 +3,7 @@ import hashlib
 import json
 import secrets
 import threading
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
@@ -13,8 +14,9 @@ from fastapi.testclient import TestClient
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
 
-from fakes import FakeEmbedder
-from kanggraph_rag import service
+from fakes import FakeEmbedder, FakeLLM
+from kanggraph_rag import pipeline, service
+from kanggraph_rag.answering.prompt import format_excerpt
 from kanggraph_rag.config import (
     MAX_WORKER_PAGES,
     MAX_WORKER_PDF_BYTES,
@@ -22,12 +24,14 @@ from kanggraph_rag.config import (
     EmbeddingConfig,
     ParserConfig,
     PathsConfig,
+    RetrievalConfig,
     WorkerConfig,
 )
 from kanggraph_rag.graph.extract import DocumentExtraction
 from kanggraph_rag.parsing.inventory import _inventory_parser_identity
+from kanggraph_rag.retrieval.base import PrecomputedRetriever
 from kanggraph_rag.retry import RetryableError
-from kanggraph_rag.types import DocumentInventory, InventoryPage
+from kanggraph_rag.types import Chunk, DocumentInventory, InventoryPage, RetrievedChunk
 from kanggraph_rag.worker_retrieval import WorkerAnswer, WorkerCitation
 from kanggraph_rag.worker_storage import WorkerChunk, WorkerDocument
 
@@ -322,6 +326,213 @@ def test_ask_streams_typed_grounded_citations_for_multiple_documents(worker_cont
     assert [item["page"] for item in events[0]["data"]["citations"]] == [1, 1]
     assert store.graph_loads == 4
     assert len(strategy.calls) == 2
+
+
+def _with_context_budget(worker_context, max_chars: int):
+    config, store = worker_context
+    updated = replace(config, retrieval=RetrievalConfig(top_k=10, context_max_chars=max_chars))
+    service.app.dependency_overrides[service.get_runtime] = lambda: updated
+    return updated, store
+
+
+def _seed_chunks(store, source: bytes, chunks: list[WorkerChunk]) -> str:
+    inventory = _inventory(source)
+    digest = inventory.sha256
+    store.save_document(OWNER, digest, source, inventory, chunks)
+    return digest
+
+
+def _prepared_strategy_factory(retrieved, *, query_excerpt: bool = False):
+    class PreparedStrategy:
+        def __init__(self, config, tracker):
+            self.config = config
+            self.tracker = tracker
+
+        def prepare(self, question, documents):
+            del documents
+            return pipeline.prepare_answer(
+                None,
+                question,
+                config=self.config,
+                tracker=self.tracker,
+                retriever=PrecomputedRetriever(retrieved),
+                max_context_chars=self.config.retrieval.context_max_chars,
+                query_excerpt=query_excerpt,
+            )
+
+    return lambda store, config, tracker: PreparedStrategy(config, tracker)
+
+
+def _stream_ask(client, digest: str, question: str):
+    return client.post(
+        "/v1/ask",
+        headers=_auth(),
+        json={
+            "owner_id": OWNER,
+            "document_ids": [digest],
+            "strategy": "kg",
+            "question": question,
+            "stream": True,
+        },
+    )
+
+
+def test_stream_valid_table_dedup_uses_canonical_sources_and_prompt(worker_context, monkeypatch):
+    _config, store = _with_context_budget(worker_context, 1000)
+    source = _pdf_bytes(padding=11)
+    digest = hashlib.sha256(source).hexdigest()
+    prefix = digest[:12]
+    table_text = "| metric | value |\n| --- | --- |\n| mass | 17 |"
+    text_text = f"Intro caption.\n{table_text}\nClosing note."
+    chunks = [
+        WorkerChunk(id=f"{prefix}-p1-0", page=1, kind="table", text=table_text),
+        WorkerChunk(id=f"{prefix}-p1-1", page=1, kind="text", text=text_text),
+    ]
+    _seed_chunks(store, source, chunks)
+    llm = FakeLLM(
+        text=f"Mass is 17 kilograms [{prefix}-p1-0].",
+        chunks=[f"Mass is 17 kilograms [{prefix}-p1-0]."],
+    )
+    monkeypatch.setattr(pipeline, "OpenAICompatibleClient", lambda _config, _tracker: llm)
+    retrieved = [
+        RetrievedChunk(
+            Chunk(chunk.id, prefix, chunk.page, chunk.kind, chunk.text),
+            1.0 / index,
+            index,
+        )
+        for index, chunk in enumerate(chunks, start=1)
+    ]
+    monkeypatch.setitem(service._STRATEGY_FACTORIES, "kg", _prepared_strategy_factory(retrieved))
+
+    with TestClient(service.app) as client:
+        response = _stream_ask(client, digest, "What is the mass?")
+
+    assert response.status_code == 200
+    events = [json.loads(line) for line in response.text.splitlines()]
+    assert events[0]["type"] == "retrieval"
+    assert events[0]["data"]["sources"] == [
+        {"document_id": digest, "page": 1, "chunk_id": f"{prefix}-p1-0", "asset_id": None},
+        {"document_id": digest, "page": 1, "chunk_id": f"{prefix}-p1-1", "asset_id": None},
+    ]
+    prompt = llm.stream_calls[0]["messages"][1]["content"]
+    assert "Intro caption." in prompt and "Closing note." in prompt
+    assert prompt.count("| mass | 17 |") == 1
+    assert events[-1]["type"] == "answer"
+    assert events[-1]["data"]["citations"][0]["chunk_id"] == f"{prefix}-p1-0"
+
+
+def test_stream_shortened_excerpt_keeps_canonical_citation(worker_context, monkeypatch):
+    _config, store = _with_context_budget(worker_context, 220)
+    source = _pdf_bytes(padding=12)
+    digest = hashlib.sha256(source).hexdigest()
+    prefix = digest[:12]
+    stored = (
+        "Summary line.\n"
+        + "\n".join(f"detail row {index}" for index in range(60))
+        + "\nZZUNIQUEEND"
+    )
+    chunk = WorkerChunk(id=f"{prefix}-p1-0", page=1, kind="text", text=stored)
+    _seed_chunks(store, source, [chunk])
+    llm = FakeLLM(
+        text=f"The summary is grounded [{chunk.id}].",
+        chunks=[f"The summary is grounded [{chunk.id}]."],
+    )
+    monkeypatch.setattr(pipeline, "OpenAICompatibleClient", lambda _config, _tracker: llm)
+    retrieved = [
+        RetrievedChunk(Chunk(chunk.id, prefix, chunk.page, chunk.kind, chunk.text), 1.0, 1)
+    ]
+    monkeypatch.setitem(
+        service._STRATEGY_FACTORIES,
+        "kg",
+        _prepared_strategy_factory(retrieved, query_excerpt=True),
+    )
+
+    with TestClient(service.app) as client:
+        response = _stream_ask(client, digest, "What is the payload mass?")
+
+    assert response.status_code == 200
+    events = [json.loads(line) for line in response.text.splitlines()]
+    assert events[0]["type"] == "retrieval"
+    assert events[0]["data"]["sources"] == [
+        {"document_id": digest, "page": 1, "chunk_id": chunk.id, "asset_id": None}
+    ]
+    prompt = llm.stream_calls[0]["messages"][1]["content"]
+    assert "Summary line." in prompt
+    assert "ZZUNIQUEEND" not in prompt
+    assert "…" in prompt
+    assert events[-1]["type"] == "answer"
+    assert events[-1]["data"]["citations"][0]["chunk_id"] == chunk.id
+
+
+def test_stream_retrieval_sources_omit_budget_dropped_chunks(worker_context, monkeypatch):
+    source = _pdf_bytes(padding=13)
+    digest = hashlib.sha256(source).hexdigest()
+    prefix = digest[:12]
+    kept = WorkerChunk(id=f"{prefix}-p1-0", page=1, kind="text", text="Kept evidence.")
+    dropped = WorkerChunk(id=f"{prefix}-p1-1", page=1, kind="text", text="Dropped evidence " * 30)
+    kept_chunk = RetrievedChunk(Chunk(kept.id, prefix, kept.page, kept.kind, kept.text), 1.0, 1)
+    dropped_chunk = RetrievedChunk(
+        Chunk(dropped.id, prefix, dropped.page, dropped.kind, dropped.text), 0.9, 2
+    )
+    _config, store = _with_context_budget(worker_context, len(format_excerpt(kept_chunk)))
+    _seed_chunks(store, source, [kept, dropped])
+    llm = FakeLLM(
+        text=f"Kept answer [{kept.id}].",
+        chunks=[f"Kept answer [{kept.id}]."],
+    )
+    monkeypatch.setattr(pipeline, "OpenAICompatibleClient", lambda _config, _tracker: llm)
+    monkeypatch.setitem(
+        service._STRATEGY_FACTORIES,
+        "kg",
+        _prepared_strategy_factory([kept_chunk, dropped_chunk]),
+    )
+
+    with TestClient(service.app) as client:
+        response = _stream_ask(client, digest, "What is kept?")
+
+    assert response.status_code == 200
+    events = [json.loads(line) for line in response.text.splitlines()]
+    assert events[0]["type"] == "retrieval"
+    assert events[0]["data"]["sources"] == [
+        {"document_id": digest, "page": 1, "chunk_id": kept.id, "asset_id": None}
+    ]
+    prompt = llm.stream_calls[0]["messages"][1]["content"]
+    assert "Kept evidence." in prompt
+    assert "Dropped evidence" not in prompt
+    assert events[-1]["data"]["citations"][0]["chunk_id"] == kept.id
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("text", "Forged evidence text."),
+        ("id", "forged-chunk-id"),
+        ("doc_id", "00000000dead"),
+        ("page", 2),
+        ("kind", "table"),
+    ],
+)
+def test_stream_rejects_forged_retrieved_source(worker_context, monkeypatch, field, value):
+    _config, store = worker_context
+    source = _pdf_bytes(padding=20)
+    digest = _seed_document(store, source)
+    prefix = digest[:12]
+    valid = Chunk(f"{prefix}-p1-0", prefix, 1, "text", "Synthetic grounded evidence.")
+    forged = replace(valid, **{field: value})
+    llm = FakeLLM(text=f"Forged answer [{valid.id}].", chunks=[f"Forged answer [{valid.id}]."])
+    monkeypatch.setattr(pipeline, "OpenAICompatibleClient", lambda _config, _tracker: llm)
+    monkeypatch.setitem(
+        service._STRATEGY_FACTORIES,
+        "kg",
+        _prepared_strategy_factory([RetrievedChunk(forged, 1.0, 1)]),
+    )
+
+    with TestClient(service.app) as client:
+        response = _stream_ask(client, digest, "What does the source say?")
+
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "invalid_strategy_result"
+    assert llm.stream_calls == []
 
 
 def test_five_document_ask_limit_defaults_to_kg_and_rejects_six(worker_context, monkeypatch):
