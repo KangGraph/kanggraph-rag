@@ -190,6 +190,12 @@ recorded vs supplemental-recovered results, hashes, offline validation and defer
 abstention changes, is documented in [R4 baseline](docs/r4-baseline.md). Its ignored local freeze
 and offline verifier live under `eval/runs/series-go-ca70690-r4/baseline/`.
 
+The final merged-#50 Go R5 benchmark (`7730bbc`, top_k=10/24,000-char context) across C, Hybrid
+and B, including recorded vs 22/22 evaluator-recovered results, comparison against R4 recovered,
+denominators, cost/latency and limitations, is documented in [R5 final](docs/r5-final.md). Its
+ignored local reports, config snapshots and fixtures live under `eval/runs/series-go-7730bbc-r5/`
+and the isolated `r5` artifact/cache paths.
+
 ## Extend and integrate
 
 See [the pipeline/loader contract](docs/contracts.md). Add a loader class and point `dataset.factory` at its `module:Class`; the CLI and metric code do not branch on dataset names. The tests demonstrate a second input format and a second adapter through the same command.
