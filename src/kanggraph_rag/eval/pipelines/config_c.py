@@ -210,6 +210,7 @@ class ConfigCPipeline:
             "max_nodes": self.config.graph.max_nodes,
             "max_seeds": self.config.graph.max_seeds,
             "fts_limit": self.config.graph.fts_limit,
+            "rerank": self.config.graph.rerank,
         }
         if self.frozen_extraction_cache:
             differences["extraction_cache"] = (

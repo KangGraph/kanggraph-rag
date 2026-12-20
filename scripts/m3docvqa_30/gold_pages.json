@@ -1,0 +1,2105 @@
+{
+ "pdf_sha256": {
+  "1969_in_music": "82ab66e53cef0bb618079d37c19d80f673a340c205eb8bf50d8940c9003a0789",
+  "2003_04_Persepolis_F_C_season": "40fbb6a6d45ffb9821fbbfb3071e378044969e2c4f060c6393b4ce459f1f5131",
+  "2013_Los_Angeles_Galaxy_season": "3a8a5a590e5c1117e099d88de157dd2465ed711879733cba196d61fc76f90f08",
+  "2013_Vanderbilt_Commodores_football_team": "6c8d2d0f94f603653adc5ebd96e147e8817cbef7947a269795dfad160bae73a5",
+  "A_Film_with_Me_in_It": "a9a3145f6f1cae1b15e88510ce891a4cb9096dd7463db6d94d985069c2628ae7",
+  "Ali_Daei": "215e634895d4ff51eaf6b8e8ed2bc01689d268d085f98e723f951522a0aca980",
+  "Angry_All_the_Time": "a95239250cd2b3cfadfdc1f4d78387f5374386011895e88f1dc2c07c6f5116e6",
+  "Bailee_Madison": "829996519d4086e8c0f43ceea6ddb1b2ec0731e3d5c9521414dd699453c34959",
+  "Blue_Smoke_album": "6300b7d33036d1e16cd4109df1d930cc6f23268ea2c52a5132e29f65b0f91a64",
+  "Brisbane_Heat": "7e976793885b708f6c187af4465dbae8954c6e5d4459fee03a03c5b20a1b8b49",
+  "Calgary_Boomers": "95bf4824b75f87c9b5c88d0c3412de89e655791761571ebca47b80ada55658fa",
+  "Carnival_Music": "dcc34f9f1bd1da0e0be2c1f52a412a2117979c2159faca794da70015c2bd250a",
+  "Christine_Estabrook": "e0db2a6010ef3ed90f5decca718c8318fb61fd727b93df17b65539fef30e2b06",
+  "Communist_Party_of_India": "a7cebd8a47a3f56252dd9bc8302db1c41aa14ce05f4079650dfa8a13716c00f2",
+  "David_Beckham": "3c6fa56b0ead714817cdbefae334ddfcff85b1946e17c5c7b215ab2f1b97d3c9",
+  "Dylan_Moran": "9ece45e5201e7d555cde0cd4acadddeca7771c81617e08068fc6c4f56ac22125",
+  "Elections_in_Odisha": "5c3929a20fd89b3a70e3549e98e096a74c2c60be7d56f6017c819e773fc8d50f",
+  "Frankie_Ballard": "de478c0a795f43c1a9dad754593366bf77f158791590e38d7ecf4448744f94ee",
+  "Fraser_Clarke_Heston": "52c4113acafd288281d6cc7b277de78437509a70de561da4be284eddeac2d582",
+  "Gillette_Stadium": "c22c2f8d4b56911e8c2d19aab6ffcfabeb5ef1d38ad67e3ec232ccfe6729e5c4",
+  "Gus_1976_film": "b1529e6307c355ea6b2f0ef9d8889c3879a1a69cd27632968c20d114e729c559",
+  "Hammond_Indiana": "b2cc4c6c95af4e0adfec0f0aa58403f4e32d1f485de4e254dcf1e45e22fb67c3",
+  "Harry_Buck": "9f7ed49eaae02c4ae1009aa1d0b1ba825f04d0d97fd23b148a26320be937f253",
+  "Harry_Potter_and_the_Prisoner_of_Azkaban_film": "416a79ca8a44ac3036d037dc3f1c9cf46de100519d37d67a2476c7d8238018bc",
+  "History_of_Walmart": "4429f7f9f0ba91e146c5ec3021df3d4402a7f95bd96559bc6b186e5ca988f95c",
+  "In_the_Heights": "8a588d728ac69ce07ef5ebcecef196fd00d0af8d1481001536f6b626294afaa0",
+  "Irandhir_Santos": "c3936b3beeaa15c8eb0a16715b00f6524e698e6acd9630d0e96617244f10fb51",
+  "Kevin_James": "dc3e2c59b16f760f0394674da0d76dbf33c3173dc5d1ffab5875c99dc927f236",
+  "Kings_Park_Stadium": "d5e44fde64c34b615c3e192a03809afeb215062fafc0451ac28d075899b77bba",
+  "Larry_McCormick_TV": "6131310ab6a6be7fedc77bb6fc022c534ee79de8b132adbde8573815e4760ec9",
+  "Let_It_Bleed": "3854b162549c11f39ebae2ee26bf3380db3cf6ab7212ca2d2844bbcaee5a2f55",
+  "List_of_One_Day_International_cricket_records": "a417fe034976571277c179f1401fc8b9ac7e6f52ae6cb211675ed20d4e5b7bc4",
+  "Main_Tera_Hero": "dba51fec78bad11452a4d3d5c365fc9eb4b81ea4b6d035ee7d913d9290e4c910",
+  "Marcy_Harriell": "f78d962c38bcdeee6a44b919ddc28291a75716a893eec1c2c382819daaa236c8",
+  "Mark_Needham": "e993d2a7f5069927113015d26d10dfcecdc522e3963d6e6262670082170081b0",
+  "Mass_Effect_3": "e9f7e4ece672220eaf2e4530c85c05772d981c0444028e9c27350996008fe46a",
+  "Mehdi_Mahdavikia": "9a1df34276909a606566ee86a9abdcaf64f75d20eec2de7211362aa351ce30e7",
+  "Mike_Einziger": "6a039565ec51379c8387073eeb62a5ff165dbccb2a09bd7c86f4b3f633bae74a",
+  "Pac_Land": "b0bbde9b0ec648b591cbae7dde67795191c10638749f0006febbfa5d503a8de9",
+  "PlayStation_Theater": "7465bcc371e254c2864d04886f47b89da8733039af1848536b1367616060a958",
+  "Sai_Dharam_Tej": "dd1721a1661a98ba073277e2d6141ece82514c3a96b9c6d67e45a6fbf56113fb",
+  "Sakura_no_Sono": "788e3e5af882d36bdb4b5fda63f7c99773ad1329a2554b1c1f6cc3b369205a3b",
+  "Sandy_Wexler": "727a864a1e8536e1ca64f92512cfcdd6639b6334b5aff8a00535c16c0026ef9c",
+  "Secondary_education_in_France": "902a46b28a27adee687bc353ae4790155e44b5c751c04ae0f171c66463f16872",
+  "Shaun_of_the_Dead": "5309fce80dd4f94766610f2cf50f2baf412f724ef16a539164bbb3a4e6954139",
+  "Sheila_Allen_English_actress": "2c88b7060c64edf7aade181102cc63f803a96fc7678223cf4a982743b475d0a7",
+  "Shorty_Awards": "4ca559f136c235e87d8a1238147c77fa25be3e51b76dd6cb9e92d11d55ea1da6",
+  "Stampede_Corral": "3237047c888e38be92f0e188acf26ef529b227998e61f04ae128cd1fb22093fb",
+  "Supreme_film": "d11e6d527cf1c57e047a8b4791477b751c3968d20245b107b7f868cde479b4ca",
+  "Supriya_Shukla": "b2965564a400e5e40509ff9d5605edd6792d5aa634104915bbe9cc8b61eeff15",
+  "The_Assailant": "a0fc64c985cffb2086695f3ddd4f96ad91305cd8bd08ecb17c1ca29924af6f61",
+  "The_Cherry_Orchard": "cdb49e57939496273401084d0636f6d14e2962940556be5f8975865cff5f8a1b",
+  "The_Fosters_2013_TV_series": "0c75b36d2f0838787431870a7a8330a8ea4035b68ec4b9222d44b57d5143ee11",
+  "The_Sign_of_the_Four": "d4e2285f7e9e8e03a661dab8d7abe81d6e87e095c18843f216775077f53eb5fe",
+  "The_Voice_UK_series_6": "e052f36107fca0f0cd00ffd58450fc5f4cdaad9d00d26a1fca2625f684fa1014",
+  "Tim_Meadows": "48544a6561abb016e953641c2543515de5d5c67546c22fc046dff0c25aa800b1",
+  "Toru_Iwatani": "7b5a29fd86174082091241ccd03e0ecb5d51b8582e198f784ca228889c232487",
+  "Tricia_Helfer": "89bf82feb507351351d1adf865827a04e27f624dca15e638f5872919f9aec2fe",
+  "Troye_Sivan": "7bcbae4da5d6358b92951026a9e50e43d9a86a4b7d75893c05d4e403edcde93c",
+  "Tween_Fest": "376f087cab3e058e1238c03c25d8e1f52a6d85ef14aa1414fcdf9449a3567c40",
+  "Wake_Me_Up_Avicii_song": "06e5a287b4cf5d3d53ad5f0887f7d63f99f3a24076fd9251f0c1b059fe304f2c",
+  "We_re_an_American_Band_song": "3429d255deaf1b8d9240b8d30e64e57fd4ed6ae58126cd26f0dd0d1b54f5bdea",
+  "Whitney_film": "91ea08dd1be15215376c119411c1b7b95299e6dd9d7265c84456dd2f5c0115e6",
+  "Young_Crazy": "8054af24092180f64b045c6783dfcc5c113f0b12544b6bff3adbc81e19efcf78"
+ },
+ "questions": {
+  "mmqa-01": {
+   "gold_pages": [
+    [
+     "Hammond_Indiana",
+     7
+    ],
+    [
+     "History_of_Walmart",
+     2
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "Hammond_Indiana",
+      7
+     ]
+    ],
+    "2": [
+     [
+      "History_of_Walmart",
+      2
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      7
+     ],
+     "confidence": "exact",
+     "document_id": "Hammond_Indiana",
+     "method": "table row",
+     "modality": "table",
+     "pages": [
+      7
+     ],
+     "primary_page": 7,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 1.0
+    },
+    {
+     "candidate_pages": [
+      2
+     ],
+     "confidence": "exact",
+     "document_id": "History_of_Walmart",
+     "method": "answer in context",
+     "modality": "text",
+     "pages": [
+      2
+     ],
+     "primary_page": 2,
+     "roles": [
+      "answer"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "f48153a08b98279b614f8c2cbff63c53",
+   "type": "Compose(TextQ,TableQ)"
+  },
+  "mmqa-02": {
+   "gold_pages": [
+    [
+     "2013_Los_Angeles_Galaxy_season",
+     14
+    ],
+    [
+     "David_Beckham",
+     2
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "2013_Los_Angeles_Galaxy_season",
+      14
+     ]
+    ],
+    "2": [
+     [
+      "David_Beckham",
+      2
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      14
+     ],
+     "confidence": "exact",
+     "document_id": "2013_Los_Angeles_Galaxy_season",
+     "method": "table row",
+     "modality": "table",
+     "pages": [
+      14
+     ],
+     "primary_page": 14,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 0.67
+    },
+    {
+     "candidate_pages": [
+      2
+     ],
+     "confidence": "exact",
+     "document_id": "David_Beckham",
+     "method": "answer in context",
+     "modality": "text",
+     "pages": [
+      2
+     ],
+     "primary_page": 2,
+     "roles": [
+      "answer"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "f6e543bad0cfd5933910a923705275ea",
+   "type": "Compose(TextQ,TableQ)"
+  },
+  "mmqa-03": {
+   "gold_pages": [
+    [
+     "Kevin_James",
+     4
+    ],
+    [
+     "Sandy_Wexler",
+     1
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "Kevin_James",
+      4
+     ]
+    ],
+    "2": [
+     [
+      "Sandy_Wexler",
+      1
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      4
+     ],
+     "confidence": "exact",
+     "document_id": "Kevin_James",
+     "method": "table row",
+     "modality": "table",
+     "pages": [
+      4
+     ],
+     "primary_page": 4,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 1.0
+    },
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "exact",
+     "document_id": "Sandy_Wexler",
+     "method": "the only picture page",
+     "modality": "image",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "answer"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "a26e3dd8e5692f59a3e599613948a09c",
+   "type": "Compose(ImageQ,TableQ)"
+  },
+  "mmqa-04": {
+   "gold_pages": [
+    [
+     "Angry_All_the_Time",
+     1
+    ],
+    [
+     "Carnival_Music",
+     2
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "Carnival_Music",
+      2
+     ]
+    ],
+    "2": [
+     [
+      "Angry_All_the_Time",
+      1
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      2
+     ],
+     "confidence": "exact",
+     "document_id": "Carnival_Music",
+     "method": "table row",
+     "modality": "table",
+     "pages": [
+      2
+     ],
+     "primary_page": 2,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 1.0
+    },
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "exact",
+     "document_id": "Angry_All_the_Time",
+     "method": "the only picture page",
+     "modality": "image",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "answer"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "9f774fb3e6ef1f1111a7dd702a0954a9",
+   "type": "Compose(ImageQ,TableQ)"
+  },
+  "mmqa-05": {
+   "gold_pages": [
+    [
+     "Calgary_Boomers",
+     1
+    ],
+    [
+     "Stampede_Corral",
+     2
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "Stampede_Corral",
+      2
+     ]
+    ],
+    "2": [
+     [
+      "Calgary_Boomers",
+      1
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      2
+     ],
+     "confidence": "exact",
+     "document_id": "Stampede_Corral",
+     "method": "table row",
+     "modality": "table",
+     "pages": [
+      2
+     ],
+     "primary_page": 2,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 1.0
+    },
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "exact",
+     "document_id": "Calgary_Boomers",
+     "method": "the only picture page",
+     "modality": "image",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "answer"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "e950ebf7c5f25a971d748b883fc181db",
+   "type": "Compose(ImageQ,TableQ)"
+  },
+  "mmqa-06": {
+   "gold_pages": [
+    [
+     "Mass_Effect_3",
+     1
+    ],
+    [
+     "Tricia_Helfer",
+     8
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "Mass_Effect_3",
+      1
+     ]
+    ],
+    "2": [
+     [
+      "Tricia_Helfer",
+      8
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      8
+     ],
+     "confidence": "exact",
+     "document_id": "Tricia_Helfer",
+     "method": "table row",
+     "modality": "table",
+     "pages": [
+      8
+     ],
+     "primary_page": 8,
+     "roles": [
+      "answer"
+     ],
+     "score": 1.0
+    },
+    {
+     "candidate_pages": [
+      1,
+      3,
+      5,
+      6
+     ],
+     "confidence": "checked",
+     "document_id": "Mass_Effect_3",
+     "method": "first picture page; checked: page 1 shows the game cover in the infobox",
+     "modality": "image",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "3c76a1f8ad00a1c6928a65a370f48cbf",
+   "type": "Compose(TableQ,ImageListQ)"
+  },
+  "mmqa-07": {
+   "gold_pages": [
+    [
+     "Harry_Potter_and_the_Prisoner_of_Azkaban_film",
+     1
+    ],
+    [
+     "Sheila_Allen_English_actress",
+     2
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "Harry_Potter_and_the_Prisoner_of_Azkaban_film",
+      1
+     ]
+    ],
+    "2": [
+     [
+      "Sheila_Allen_English_actress",
+      2
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "checked",
+     "document_id": "Harry_Potter_and_the_Prisoner_of_Azkaban_film",
+     "method": "answer in context; checked: page 1 names the next film",
+     "modality": "text",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 0.62
+    },
+    {
+     "candidate_pages": [
+      2
+     ],
+     "confidence": "exact",
+     "document_id": "Sheila_Allen_English_actress",
+     "method": "table row",
+     "modality": "table",
+     "pages": [
+      2
+     ],
+     "primary_page": 2,
+     "roles": [
+      "answer"
+     ],
+     "score": 0.75
+    }
+   ],
+   "qid": "c49e7cfc4919fe9ca4a361579c582e39",
+   "type": "Compose(TableQ,TextQ)"
+  },
+  "mmqa-08": {
+   "gold_pages": [
+    [
+     "Irandhir_Santos",
+     1
+    ],
+    [
+     "The_Assailant",
+     1
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "The_Assailant",
+      1
+     ]
+    ],
+    "2": [
+     [
+      "Irandhir_Santos",
+      1
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "exact",
+     "document_id": "Irandhir_Santos",
+     "method": "table row",
+     "modality": "table",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "answer"
+     ],
+     "score": 1.0
+    },
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "exact",
+     "document_id": "The_Assailant",
+     "method": "the only picture page",
+     "modality": "image",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "55a09cd2851312997e76be21d8d91234",
+   "type": "Compose(TableQ,ImageListQ)"
+  },
+  "mmqa-09": {
+   "gold_pages": [
+    [
+     "Communist_Party_of_India",
+     1
+    ],
+    [
+     "Elections_in_Odisha",
+     5
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "Elections_in_Odisha",
+      5
+     ]
+    ],
+    "2": [
+     [
+      "Communist_Party_of_India",
+      1
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      5
+     ],
+     "confidence": "exact",
+     "document_id": "Elections_in_Odisha",
+     "method": "table row",
+     "modality": "table",
+     "pages": [
+      5
+     ],
+     "primary_page": 5,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 1.0
+    },
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "checked",
+     "document_id": "Communist_Party_of_India",
+     "method": "answer in context; checked: page 1 lead gives the founding date",
+     "modality": "text",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "answer"
+     ],
+     "score": 0.69
+    }
+   ],
+   "qid": "e4d1817480e11b2550a4b5138c5502c5",
+   "type": "Compose(TextQ,TableQ)"
+  },
+  "mmqa-10": {
+   "gold_pages": [
+    [
+     "In_the_Heights",
+     1
+    ],
+    [
+     "Marcy_Harriell",
+     2
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "Marcy_Harriell",
+      2
+     ]
+    ],
+    "2": [
+     [
+      "In_the_Heights",
+      1
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      2
+     ],
+     "confidence": "exact",
+     "document_id": "Marcy_Harriell",
+     "method": "table row",
+     "modality": "table",
+     "pages": [
+      2
+     ],
+     "primary_page": 2,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 1.0
+    },
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "exact",
+     "document_id": "In_the_Heights",
+     "method": "answer in context",
+     "modality": "text",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "answer"
+     ],
+     "score": 0.88
+    }
+   ],
+   "qid": "d276180f6d6d6166df799edbe1d56a0f",
+   "type": "Compose(TextQ,TableQ)"
+  },
+  "mmqa-11": {
+   "gold_pages": [
+    [
+     "Christine_Estabrook",
+     5
+    ],
+    [
+     "Sakura_no_Sono",
+     1
+    ],
+    [
+     "The_Cherry_Orchard",
+     1
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "Sakura_no_Sono",
+      1
+     ],
+     [
+      "The_Cherry_Orchard",
+      1
+     ]
+    ],
+    "2": [
+     [
+      "Christine_Estabrook",
+      5
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "exact",
+     "document_id": "Sakura_no_Sono",
+     "method": "answer in context",
+     "modality": "text",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 1.0
+    },
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "exact",
+     "document_id": "The_Cherry_Orchard",
+     "method": "rare words of the passage",
+     "modality": "text",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 0.86
+    },
+    {
+     "candidate_pages": [
+      5
+     ],
+     "confidence": "exact",
+     "document_id": "Christine_Estabrook",
+     "method": "table row",
+     "modality": "table",
+     "pages": [
+      5
+     ],
+     "primary_page": 5,
+     "roles": [
+      "answer"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "09aacae91b5e591e78c1920168ab1cb4",
+   "type": "Compose(TableQ,TextQ)"
+  },
+  "mmqa-12": {
+   "gold_pages": [
+    [
+     "Gus_1976_film",
+     1
+    ],
+    [
+     "Larry_McCormick_TV",
+     2
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "Gus_1976_film",
+      1
+     ]
+    ],
+    "2": [
+     [
+      "Larry_McCormick_TV",
+      2
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      2
+     ],
+     "confidence": "exact",
+     "document_id": "Larry_McCormick_TV",
+     "method": "table row",
+     "modality": "table",
+     "pages": [
+      2
+     ],
+     "primary_page": 2,
+     "roles": [
+      "answer"
+     ],
+     "score": 1.0
+    },
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "exact",
+     "document_id": "Gus_1976_film",
+     "method": "the only picture page",
+     "modality": "image",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "2f7dc1705f3baa62fd582c6a9057b88e",
+   "type": "Compose(TableQ,ImageListQ)"
+  },
+  "mmqa-13": {
+   "gold_pages": [
+    [
+     "Fraser_Clarke_Heston",
+     1
+    ],
+    [
+     "The_Sign_of_the_Four",
+     4
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "Fraser_Clarke_Heston",
+      1
+     ]
+    ],
+    "2": [
+     [
+      "The_Sign_of_the_Four",
+      4
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "exact",
+     "document_id": "Fraser_Clarke_Heston",
+     "method": "answer in context",
+     "modality": "text",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 1.0
+    },
+    {
+     "candidate_pages": [
+      4
+     ],
+     "confidence": "exact",
+     "document_id": "The_Sign_of_the_Four",
+     "method": "table row",
+     "modality": "table",
+     "pages": [
+      4
+     ],
+     "primary_page": 4,
+     "roles": [
+      "answer"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "4eafd578403cb1ff22ba09d75a41584a",
+   "type": "Compose(TableQ,TextQ)"
+  },
+  "mmqa-14": {
+   "gold_pages": [
+    [
+     "Kings_Park_Stadium",
+     2
+    ],
+    [
+     "Whitney_film",
+     1
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "Kings_Park_Stadium",
+      2
+     ]
+    ],
+    "2": [
+     [
+      "Whitney_film",
+      1
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      2
+     ],
+     "confidence": "exact",
+     "document_id": "Kings_Park_Stadium",
+     "method": "table row",
+     "modality": "table",
+     "pages": [
+      2
+     ],
+     "primary_page": 2,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 1.0
+    },
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "manual",
+     "document_id": "Whitney_film",
+     "method": "manual: the pinned revision is a disambiguation page; its line on the 2015 film names the actress",
+     "modality": "text",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "answer"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "ef7df13c7532d9880fc6053baf00f280",
+   "type": "Compose(TextQ,TableQ)"
+  },
+  "mmqa-15": {
+   "gold_pages": [
+    [
+     "2003_04_Persepolis_F_C_season",
+     2
+    ],
+    [
+     "Ali_Daei",
+     1
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "2003_04_Persepolis_F_C_season",
+      2
+     ]
+    ],
+    "2": [
+     [
+      "Ali_Daei",
+      1
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      2
+     ],
+     "confidence": "exact",
+     "document_id": "2003_04_Persepolis_F_C_season",
+     "method": "table row",
+     "modality": "table",
+     "pages": [
+      2
+     ],
+     "primary_page": 2,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 1.0
+    },
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "checked",
+     "document_id": "Ali_Daei",
+     "method": "answer in context; checked: page 1 lead gives the birth date",
+     "modality": "text",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "answer"
+     ],
+     "score": 0.56
+    },
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "probable",
+     "document_id": "Mehdi_Mahdavikia",
+     "method": "rare words of the passage",
+     "modality": "text",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "support"
+     ],
+     "score": 0.57
+    }
+   ],
+   "qid": "b9aa8fe6d6b1d9dfdf3aeb6b83ff98af",
+   "type": "Compose(TextQ,TableQ)"
+  },
+  "mmqa-16": {
+   "gold_pages": [
+    [
+     "Bailee_Madison",
+     2
+    ],
+    [
+     "The_Fosters_2013_TV_series",
+     1
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "The_Fosters_2013_TV_series",
+      1
+     ]
+    ],
+    "2": [
+     [
+      "Bailee_Madison",
+      2
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      2
+     ],
+     "confidence": "exact",
+     "document_id": "Bailee_Madison",
+     "method": "answer in context",
+     "modality": "text",
+     "pages": [
+      2
+     ],
+     "primary_page": 2,
+     "roles": [
+      "answer"
+     ],
+     "score": 0.88
+    },
+    {
+     "candidate_pages": [
+      1,
+      8,
+      9
+     ],
+     "confidence": "checked",
+     "document_id": "The_Fosters_2013_TV_series",
+     "method": "first picture page; checked: page 1 shows the show's infobox picture",
+     "modality": "image",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "a017d0e2dd795d857d74f4117e725b4c",
+   "type": "Compose(TextQ,ImageListQ)"
+  },
+  "mmqa-17": {
+   "gold_pages": [
+    [
+     "Tim_Meadows",
+     1
+    ],
+    [
+     "Troye_Sivan",
+     5
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "Tim_Meadows",
+      1
+     ]
+    ],
+    "2": [
+     [
+      "Troye_Sivan",
+      5
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "exact",
+     "document_id": "Tim_Meadows",
+     "method": "answer in context",
+     "modality": "text",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 0.86
+    },
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "exact",
+     "document_id": "Tween_Fest",
+     "method": "rare words of the passage",
+     "modality": "text",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "support"
+     ],
+     "score": 1.0
+    },
+    {
+     "candidate_pages": [
+      5
+     ],
+     "confidence": "exact",
+     "document_id": "Troye_Sivan",
+     "method": "table row and its neighbours",
+     "modality": "table",
+     "pages": [
+      5
+     ],
+     "primary_page": 5,
+     "roles": [
+      "answer"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "9f47244b973db244b5715b6ccf60badf",
+   "type": "Compose(TableQ,TextQ)"
+  },
+  "mmqa-18": {
+   "gold_pages": [
+    [
+     "Blue_Smoke_album",
+     1
+    ],
+    [
+     "Mark_Needham",
+     5
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "Blue_Smoke_album",
+      1
+     ]
+    ],
+    "2": [
+     [
+      "Mark_Needham",
+      5
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      5
+     ],
+     "confidence": "exact",
+     "document_id": "Mark_Needham",
+     "method": "table row",
+     "modality": "table",
+     "pages": [
+      5
+     ],
+     "primary_page": 5,
+     "roles": [
+      "answer"
+     ],
+     "score": 1.0
+    },
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "exact",
+     "document_id": "Blue_Smoke_album",
+     "method": "the only picture page",
+     "modality": "image",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "5f76981c9ceaff75670a0f297a2d2c4e",
+   "type": "Compose(TableQ,ImageListQ)"
+  },
+  "mmqa-19": {
+   "gold_pages": [
+    [
+     "Brisbane_Heat",
+     14
+    ],
+    [
+     "List_of_One_Day_International_cricket_records",
+     19
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "List_of_One_Day_International_cricket_records",
+      19
+     ]
+    ],
+    "2": [
+     [
+      "Brisbane_Heat",
+      14
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      19
+     ],
+     "confidence": "manual",
+     "document_id": "List_of_One_Day_International_cricket_records",
+     "method": "manual: the 'Fastest centuries' table; the passage's summary sentence is not in this render",
+     "modality": "text",
+     "pages": [
+      19
+     ],
+     "primary_page": 19,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 1.0
+    },
+    {
+     "candidate_pages": [
+      14
+     ],
+     "confidence": "exact",
+     "document_id": "Brisbane_Heat",
+     "method": "table row",
+     "modality": "table",
+     "pages": [
+      14
+     ],
+     "primary_page": 14,
+     "roles": [
+      "answer"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "4fabdd794970c085509ff0273db89c13",
+   "type": "Compose(TableQ,TextQ)"
+  },
+  "mmqa-20": {
+   "gold_pages": [
+    [
+     "2013_Vanderbilt_Commodores_football_team",
+     1
+    ],
+    [
+     "Gillette_Stadium",
+     5
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "2013_Vanderbilt_Commodores_football_team",
+      1
+     ]
+    ],
+    "2": [
+     [
+      "Gillette_Stadium",
+      5
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      5
+     ],
+     "confidence": "exact",
+     "document_id": "Gillette_Stadium",
+     "method": "table row",
+     "modality": "table",
+     "pages": [
+      5
+     ],
+     "primary_page": 5,
+     "roles": [
+      "answer"
+     ],
+     "score": 1.0
+    },
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "exact",
+     "document_id": "2013_Vanderbilt_Commodores_football_team",
+     "method": "the only picture page",
+     "modality": "image",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "dd9b89314be8f76d84a1ee17dacd1f82",
+   "type": "Compose(TableQ,ImageListQ)"
+  },
+  "mmqa-21": {
+   "gold_pages": [
+    [
+     "Frankie_Ballard",
+     3
+    ],
+    [
+     "Young_Crazy",
+     1
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "Young_Crazy",
+      1
+     ]
+    ],
+    "2": [
+     [
+      "Frankie_Ballard",
+      3
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      3
+     ],
+     "confidence": "exact",
+     "document_id": "Frankie_Ballard",
+     "method": "table row and its neighbours",
+     "modality": "table",
+     "pages": [
+      3
+     ],
+     "primary_page": 3,
+     "roles": [
+      "answer"
+     ],
+     "score": 1.0
+    },
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "exact",
+     "document_id": "Young_Crazy",
+     "method": "the only picture page",
+     "modality": "image",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "c4fe7e51b95ba2700bff6a1b95a2fda9",
+   "type": "Compose(TableQ,ImageListQ)"
+  },
+  "mmqa-22": {
+   "gold_pages": [
+    [
+     "Main_Tera_Hero",
+     1
+    ],
+    [
+     "Supriya_Shukla",
+     2
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "Main_Tera_Hero",
+      1
+     ]
+    ],
+    "2": [
+     [
+      "Supriya_Shukla",
+      2
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      2
+     ],
+     "confidence": "exact",
+     "document_id": "Supriya_Shukla",
+     "method": "table row",
+     "modality": "table",
+     "pages": [
+      2
+     ],
+     "primary_page": 2,
+     "roles": [
+      "answer"
+     ],
+     "score": 0.67
+    },
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "exact",
+     "document_id": "Main_Tera_Hero",
+     "method": "the only picture page",
+     "modality": "image",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "8b535487aee207fccf01292ee9d86dcd",
+   "type": "Compose(TableQ,ImageListQ)"
+  },
+  "mmqa-23": {
+   "gold_pages": [
+    [
+     "Sai_Dharam_Tej",
+     2
+    ],
+    [
+     "Supreme_film",
+     1
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "Supreme_film",
+      1
+     ]
+    ],
+    "2": [
+     [
+      "Sai_Dharam_Tej",
+      2
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      2
+     ],
+     "confidence": "exact",
+     "document_id": "Sai_Dharam_Tej",
+     "method": "table row",
+     "modality": "table",
+     "pages": [
+      2
+     ],
+     "primary_page": 2,
+     "roles": [
+      "answer"
+     ],
+     "score": 0.75
+    },
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "exact",
+     "document_id": "Supreme_film",
+     "method": "the only picture page",
+     "modality": "image",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "a2683d2d5cb57888f39f06ed08115ba1",
+   "type": "Compose(TableQ,ImageListQ)"
+  },
+  "mmqa-24": {
+   "gold_pages": [
+    [
+     "1969_in_music",
+     18
+    ],
+    [
+     "Let_It_Bleed",
+     1
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "1969_in_music",
+      18
+     ]
+    ],
+    "2": [
+     [
+      "Let_It_Bleed",
+      1
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      18
+     ],
+     "confidence": "exact",
+     "document_id": "1969_in_music",
+     "method": "table row",
+     "modality": "table",
+     "pages": [
+      18
+     ],
+     "primary_page": 18,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 1.0
+    },
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "exact",
+     "document_id": "Let_It_Bleed",
+     "method": "the only picture page",
+     "modality": "image",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "answer"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "b655b144610ea391f0f3d186572de8f3",
+   "type": "Compose(ImageQ,TableQ)"
+  },
+  "mmqa-25": {
+   "gold_pages": [
+    [
+     "Harry_Buck",
+     1
+    ],
+    [
+     "Secondary_education_in_France",
+     2
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "Secondary_education_in_France",
+      2
+     ]
+    ],
+    "2": [
+     [
+      "Harry_Buck",
+      1
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      2
+     ],
+     "confidence": "exact",
+     "document_id": "Secondary_education_in_France",
+     "method": "table row",
+     "modality": "table",
+     "pages": [
+      2
+     ],
+     "primary_page": 2,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 0.67
+    },
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "exact",
+     "document_id": "Harry_Buck",
+     "method": "answer in context",
+     "modality": "text",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "answer"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "7b255d8dc60c6c692280a85ebfb30cb3",
+   "type": "Compose(TextQ,TableQ)"
+  },
+  "mmqa-26": {
+   "gold_pages": [
+    [
+     "Mike_Einziger",
+     1
+    ],
+    [
+     "The_Voice_UK_series_6",
+     6
+    ],
+    [
+     "Wake_Me_Up_Avicii_song",
+     1
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "Wake_Me_Up_Avicii_song",
+      1
+     ],
+     [
+      "Mike_Einziger",
+      1
+     ]
+    ],
+    "2": [
+     [
+      "The_Voice_UK_series_6",
+      6
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      1,
+      27
+     ],
+     "confidence": "exact",
+     "document_id": "Wake_Me_Up_Avicii_song",
+     "method": "answer in context",
+     "modality": "text",
+     "pages": [
+      1,
+      27
+     ],
+     "primary_page": 1,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 0.85
+    },
+    {
+     "candidate_pages": [
+      1,
+      3
+     ],
+     "confidence": "checked",
+     "document_id": "Mike_Einziger",
+     "method": "answer in context; checked: page 1 says he co-wrote the song; page 3 repeats it",
+     "modality": "text",
+     "pages": [
+      1,
+      3
+     ],
+     "primary_page": 1,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 0.56
+    },
+    {
+     "candidate_pages": [
+      6
+     ],
+     "confidence": "exact",
+     "document_id": "The_Voice_UK_series_6",
+     "method": "table row",
+     "modality": "table",
+     "pages": [
+      6
+     ],
+     "primary_page": 6,
+     "roles": [
+      "answer"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "51681320fc947dc1eac502e8e390a2b4",
+   "type": "Compose(TableQ,TextQ)"
+  },
+  "mmqa-27": {
+   "gold_pages": [
+    [
+     "Pac_Land",
+     1
+    ],
+    [
+     "Toru_Iwatani",
+     2
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "Pac_Land",
+      1
+     ]
+    ],
+    "2": [
+     [
+      "Toru_Iwatani",
+      2
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      2
+     ],
+     "confidence": "exact",
+     "document_id": "Toru_Iwatani",
+     "method": "table row",
+     "modality": "table",
+     "pages": [
+      2
+     ],
+     "primary_page": 2,
+     "roles": [
+      "answer"
+     ],
+     "score": 1.0
+    },
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "exact",
+     "document_id": "Pac_Land",
+     "method": "the only picture page",
+     "modality": "image",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "f7703b97595e6c85b989ce719c6bb279",
+   "type": "Compose(TableQ,ImageListQ)"
+  },
+  "mmqa-28": {
+   "gold_pages": [
+    [
+     "1969_in_music",
+     18
+    ],
+    [
+     "We_re_an_American_Band_song",
+     1
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "We_re_an_American_Band_song",
+      1
+     ]
+    ],
+    "2": [
+     [
+      "1969_in_music",
+      18
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "exact",
+     "document_id": "We_re_an_American_Band_song",
+     "method": "answer in context",
+     "modality": "text",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 0.81
+    },
+    {
+     "candidate_pages": [
+      18
+     ],
+     "confidence": "exact",
+     "document_id": "1969_in_music",
+     "method": "table row and its neighbours",
+     "modality": "table",
+     "pages": [
+      18
+     ],
+     "primary_page": 18,
+     "roles": [
+      "answer"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "e3027465630e99e8f964a29664034467",
+   "type": "Compose(TableQ,TextQ)"
+  },
+  "mmqa-29": {
+   "gold_pages": [
+    [
+     "A_Film_with_Me_in_It",
+     1
+    ],
+    [
+     "Shaun_of_the_Dead",
+     1
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "Shaun_of_the_Dead",
+      1
+     ]
+    ],
+    "2": [
+     [
+      "A_Film_with_Me_in_It",
+      1
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "exact",
+     "document_id": "A_Film_with_Me_in_It",
+     "method": "answer in context",
+     "modality": "text",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "answer"
+     ],
+     "score": 1.0
+    },
+    {
+     "candidate_pages": [
+      1
+     ],
+     "confidence": "exact",
+     "document_id": "Dylan_Moran",
+     "method": "rare words of the passage",
+     "modality": "text",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "support"
+     ],
+     "score": 0.81
+    },
+    {
+     "candidate_pages": [
+      1,
+      3,
+      5,
+      7,
+      9
+     ],
+     "confidence": "checked",
+     "document_id": "Shaun_of_the_Dead",
+     "method": "first picture page; checked: page 1 shows the film poster in the infobox",
+     "modality": "image",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "e42d2e5733ffd3fa455b3856ff513b10",
+   "type": "Compose(TextQ,ImageListQ)"
+  },
+  "mmqa-30": {
+   "gold_pages": [
+    [
+     "PlayStation_Theater",
+     1
+    ],
+    [
+     "Shorty_Awards",
+     2
+    ]
+   ],
+   "hops": {
+    "1": [
+     [
+      "Shorty_Awards",
+      2
+     ]
+    ],
+    "2": [
+     [
+      "PlayStation_Theater",
+      1
+     ]
+    ]
+   },
+   "items": [
+    {
+     "candidate_pages": [
+      2
+     ],
+     "confidence": "manual",
+     "document_id": "Shorty_Awards",
+     "method": "manual: the ceremonies table; page 4 only describes the 9th ceremony in prose",
+     "modality": "table",
+     "pages": [
+      2
+     ],
+     "primary_page": 2,
+     "roles": [
+      "intermediate"
+     ],
+     "score": 1.0
+    },
+    {
+     "candidate_pages": [
+      1,
+      2
+     ],
+     "confidence": "checked",
+     "document_id": "PlayStation_Theater",
+     "method": "first picture page; checked: page 1 shows the photo of the venue",
+     "modality": "image",
+     "pages": [
+      1
+     ],
+     "primary_page": 1,
+     "roles": [
+      "answer"
+     ],
+     "score": 1.0
+    }
+   ],
+   "qid": "b79327232551450a342418e44bc0f853",
+   "type": "Compose(ImageQ,TableQ)"
+  }
+ }
+}

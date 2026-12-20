@@ -37,6 +37,8 @@ class ConfigHybridPipeline(ConfigCPipeline):
                 "explicit anchor and FTS graph seeds"
             ),
             fusion="deduplicated best-rank chunk ranking across vector and graph streams",
+            # The graph rerank setting does not apply to the fused order.
+            rerank="none",
             answer_context_deviation=(
                 "Hybrid uses Configuration C's original-image context cap; Configuration B is "
                 "text-only"

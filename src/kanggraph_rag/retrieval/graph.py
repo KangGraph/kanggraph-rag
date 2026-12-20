@@ -51,6 +51,12 @@ chunk and each asset keeps its own. A node with no chunk of its own (an entity, 
 best-ranked chunk of the nodes it expands to, and a node that resolves to no chunk contributes no
 citable evidence and is counted as unresolved.
 
+``[graph].rerank = "bm25"`` is an opt-in final step on pure Configuration C. It reorders the chunks
+the context already chose by their BM25 match to the question, so the page whose words fit the
+question best is read and cited first. It never changes which chunks are chosen, so a page the
+question names explicitly stays in the context and only its position can move, and the default
+``"none"`` leaves the graph's own order untouched. Hybrid retrieval keeps its fused order.
+
 Hybrid retrieval (Configuration B's vector hits plus this graph) runs the deterministic question
 analysis without a model call, keeps the vector ranking as its own stream, merges graph-native
 seeds with vector seed nodes into one bounded expansion, and fuses the deduplicated chunk lists
@@ -59,8 +65,10 @@ every graph-native match tier, and vector seed nodes themselves are not counted 
 hits. Equal fused ranks keep vector order, except an explicit anchor or heading seed wins its
 rank tie. When vector hits fill the fused cap and graph-only chunks displace them, the last slot
 is reserved for the highest-ranked resolved cross-page neighbour reached from a vector seed; a
-vector seed merged with a keyword seed keeps that reach. Pure Configuration C never takes this
-path or reads vectors.
+vector seed merged with a keyword seed keeps that reach. When the question selects several
+documents, a document that the graph's own context reaches but the fused context misses takes the
+lowest slot whose document keeps another chunk, so the vector hits cannot crowd it out; a question
+over one document never changes. Pure Configuration C never takes this path or reads vectors.
 """
 
 from __future__ import annotations
@@ -321,16 +329,26 @@ class GraphRetriever:
                 before_reserve = [entry.chunk_id for entry in fused]
                 fused = self._reserve_vector_neighbour(fused, ranked, vector_chunks, cap)
                 reserved_vector_neighbour = [entry.chunk_id for entry in fused] != before_reserve
-                selected = [entry.chunk_id for entry in fused[:cap]]
+                fused_context = [entry.chunk_id for entry in fused[:cap]]
+                # The context pure Configuration C would read, from graph-native nodes only. It
+                # decides which documents the graph has evidence in, not what the answer reads.
+                graph_context, _ = self._context(
+                    [node for node in ranked if node.source != "vector"], question
+                )
+                self._resolved_chunks = resolved
+                selected = self._reserve_documents(fused_context, graph_context, cap)
                 selected_set = set(selected)
+                fused_context_set = set(fused_context)
 
                 def fusion_status(chunk_id: str) -> dict[str, Any]:
                     selected_now = chunk_id in selected_set
-                    return {
-                        "selected": selected_now,
-                        "cutoff_reason": None if selected_now else "fusion_cap",
-                    }
-
+                    if selected_now:
+                        reason = None
+                    elif chunk_id in fused_context_set:
+                        reason = "document_reserve"
+                    else:
+                        reason = "fusion_cap"
+                    return {"selected": selected_now, "cutoff_reason": reason}
                 vector_scores = {
                     hit["chunk_id"]: hit["score"] for hit in vector_report["vector"]["seed_chunks"]
                 }
@@ -361,6 +379,12 @@ class GraphRetriever:
                         }
                         for rank, chunk_id in enumerate(dict.fromkeys(graph_chunks), start=1)
                     ],
+                    "document_reserve": {
+                        "graph_context": graph_context,
+                        "added": [
+                            chunk_id for chunk_id in selected if chunk_id not in fused_context
+                        ],
+                    },
                     "ranked": [
                         {
                             "chunk_id": entry.chunk_id,
@@ -414,6 +438,8 @@ class GraphRetriever:
                 # A node that has no chunk of its own still reached the context through this one.
                 "resolved_chunks": self._resolved_chunks,
                 "context_chunk_cap": min(self.settings.max_nodes, self.config.retrieval.top_k),
+                # Hybrid keeps its fused order, so the setting only applies on the pure graph path.
+                "rerank": self.settings.rerank if vector_seeds is None else "none",
                 "unresolved_nodes": unresolved,
                 "empty_reason": None if seeds else self._empty_reason(report),
             }
@@ -832,6 +858,30 @@ class GraphRetriever:
             return reserved
         return list(fused)
 
+    def _reserve_documents(
+        self, selected: Sequence[str], graph_context: Sequence[str], cap: int
+    ) -> list[str]:
+        """Give every document the graph reached a place in the fused context.
+
+        ``graph_context`` is the context pure Configuration C reads for the question. A document it
+        reaches that the fused context misses takes a free slot, or else the lowest slot whose
+        document keeps another chunk, so no covered document is dropped to make room. A question
+        over one document never changes.
+        """
+        result = list(selected)
+        for chunk_id in graph_context:
+            documents = Counter(self._chunk_by_id[item].doc_id for item in result)
+            if self._chunk_by_id[chunk_id].doc_id in documents:
+                continue
+            if len(result) < cap:
+                result.append(chunk_id)
+                continue
+            for index in range(len(result) - 1, -1, -1):
+                if documents[self._chunk_by_id[result[index]].doc_id] > 1:
+                    result[index] = chunk_id
+                    break
+        return result
+
     def _empty_reason(self, report: Mapping[str, Any]) -> str:
         reasons: list[str] = []
         name, keyword, anchor = report.get("name"), report.get("keyword"), report.get("anchor")
@@ -1044,6 +1094,32 @@ class GraphRetriever:
                 found.append((asset, _value(row, "chunkId")))
         return found
 
+    def _fts_order(self, terms: Sequence[str], limit: int | None = None) -> list[str]:
+        """Chunk ids matching any of ``terms``, best ``bm25`` first, over every chunk in scope."""
+        if not terms:
+            return []
+        connection = sqlite3.connect(":memory:")
+        try:
+            connection.execute(
+                "CREATE VIRTUAL TABLE chunk_text USING fts5(chunk_id UNINDEXED, text)"
+            )
+            connection.executemany(
+                "INSERT INTO chunk_text (chunk_id, text) VALUES (?, ?)",
+                [(chunk.id, chunk.text) for chunk in self._chunk_by_id.values()],
+            )
+            match = " OR ".join(f'"{term}"' for term in terms)
+            query = (
+                "SELECT chunk_id FROM chunk_text WHERE chunk_text MATCH ?"
+                " ORDER BY bm25(chunk_text), chunk_id"
+            )
+            if limit is None:
+                rows = connection.execute(query, (match,)).fetchall()
+            else:
+                rows = connection.execute(query + " LIMIT ?", (match, limit)).fetchall()
+        finally:
+            connection.close()
+        return [row[0] for row in rows]
+
     def _keyword_hits(self, terms: Sequence[str]) -> list[str]:
         """Chunk ids matching the question's content words, best ``bm25`` first, capped.
 
@@ -1063,26 +1139,11 @@ class GraphRetriever:
                 "seed_cap": self.settings.max_seeds,
             }
             return []
-        connection = sqlite3.connect(":memory:")
-        try:
-            connection.execute(
-                "CREATE VIRTUAL TABLE chunk_text USING fts5(chunk_id UNINDEXED, text)"
-            )
-            connection.executemany(
-                "INSERT INTO chunk_text (chunk_id, text) VALUES (?, ?)",
-                [(chunk.id, chunk.text) for chunk in self._chunk_by_id.values()],
-            )
-            match = " OR ".join(f'"{term}"' for term in terms)
-            rows = connection.execute(
-                "SELECT chunk_id FROM chunk_text WHERE chunk_text MATCH ?"
-                " ORDER BY bm25(chunk_text), chunk_id LIMIT ?",
-                (match, self.settings.fts_limit * 10),
-            ).fetchall()
-        finally:
-            connection.close()
+        row_limit = self.settings.fts_limit * 10
+        rows = self._fts_order(terms, row_limit)
         hits: list[str] = []
         seen_pages: set[tuple[str, int]] = set()
-        for (chunk_id,) in rows:
+        for chunk_id in rows:
             chunk = self._chunk_by_id.get(chunk_id)
             if chunk is None:
                 continue
@@ -1093,7 +1154,6 @@ class GraphRetriever:
             hits.append(chunk_id)
             if len(hits) >= self.settings.fts_limit:
                 break
-        row_limit = self.settings.fts_limit * 10
         self._keyword_diag = {
             "candidate_limit": self.settings.fts_limit,
             "candidates": [
@@ -1114,6 +1174,21 @@ class GraphRetriever:
             "seed_cap": self.settings.max_seeds,
         }
         return hits
+
+    def _rerank_bm25(self, chunk_ids: Sequence[str], question: str) -> list[str]:
+        """Reorder already selected chunks by BM25 match to the question, never choosing others.
+
+        A chunk no question word matches goes last, and equal ranks keep their selected order.
+        """
+        order = {
+            chunk_id: rank for rank, chunk_id in enumerate(self._fts_order(content_words(question)))
+        }
+        if not order:
+            return list(chunk_ids)
+        position = {chunk_id: index for index, chunk_id in enumerate(chunk_ids)}
+        return sorted(
+            chunk_ids, key=lambda chunk_id: (order.get(chunk_id, len(order)), position[chunk_id])
+        )
 
     def _expand(
         self, seeds: Sequence[_Node], *, vector_seed_iris: Sequence[str] = ()
@@ -1608,6 +1683,8 @@ class GraphRetriever:
             ),
             "unresolved_count": len(unresolved),
         }
+        if self.settings.rerank == "bm25" and len(ordered) > 1:
+            ordered = self._rerank_bm25(ordered, question)
         return ordered, unresolved
 
     def _page_term_matches(
