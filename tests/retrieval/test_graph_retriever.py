@@ -1034,3 +1034,83 @@ def test_derived_links_compare_normalised_primary_names_not_aliases(tmp_path):
     assert runner._derived_links == {}
     assert runner.trace["derived_cross_pdf_steps"] == []
     assert all(entry["template"] != "derived_same_as" for entry in runner.trace["expansions"])
+
+
+def two_documents_with_one_entity_each(tmp_path, *, top_k):
+    """Document A mentions Pipeline and Widget, B mentions Zebra; the vector hits all sit in A."""
+    # Seeds of equal quality tie-break on the document identifier, so A is the one that sorts first.
+    a, b = sorted(
+        (structure_document("a.pdf"), structure_document("b.pdf")), key=lambda i: i.doc_id
+    )
+
+    def semantic(inventory):
+        if inventory.doc_id == a.doc_id:
+            units = (
+                mentions(inventory, 1, entity("Pipeline")),
+                mentions(inventory, 2, entity("Widget")),
+            )
+        else:
+            units = (mentions(inventory, 1, entity("Zebra")),)
+        return semantic_payload(inventory, DocumentExtraction(doc_id=inventory.doc_id, units=units))
+
+    evidence = {a.doc_id: canonical(a), b.doc_id: canonical(b)}
+    runner = retriever(
+        tmp_path, graph_store([a, b], semantic=semantic), evidence, top_k=top_k, hops=1
+    )
+    a_pages = [chunk for chunk in evidence[a.doc_id] if chunk.kind == "text"]
+    b_first = next(chunk for chunk in evidence[b.doc_id] if chunk.kind == "text")
+    seeds = [
+        RetrievedChunk(chunk=chunk, score=0.9 - 0.1 * index, rank=index + 1)
+        for index, chunk in enumerate(a_pages)
+    ]
+    return runner, seeds, b_first
+
+
+def test_hybrid_gives_a_document_the_graph_reached_a_slot_the_vector_hits_would_fill(tmp_path):
+    runner, seeds, b_first = two_documents_with_one_entity_each(tmp_path, top_k=3)
+
+    results = runner.retrieve("How do Pipeline, Widget and Zebra compare?", vector_seeds=seeds)
+
+    fusion = runner.trace["fusion"]
+    # The vector hits and the graph's first chunks fill the fused cap with document A alone.
+    assert b_first.id not in [entry["chunk_id"] for entry in fusion["ranked"][:3]]
+    # Document B, which the graph's own context reaches, takes the lowest slot A can spare.
+    assert b_first.id in chunks(results)
+    assert fusion["document_reserve"]["added"] == [b_first.id]
+    assert {item.chunk.doc_id for item in results} == {seeds[0].chunk.doc_id, b_first.doc_id}
+    assert chunks(results)[0] == seeds[0].chunk.id
+
+
+def test_hybrid_over_one_document_adds_nothing_for_document_coverage(tmp_path):
+    inventory = structure_document()
+    evidence = canonical(inventory)
+    pages = [chunk for chunk in evidence if chunk.kind == "text"]
+    runner = retriever(
+        tmp_path, graph_store([inventory], semantic=pipeline_mentions), {inventory.doc_id: evidence}
+    )
+
+    runner.retrieve(
+        "What does Pipeline show?",
+        vector_seeds=[RetrievedChunk(chunk=pages[1], score=0.9, rank=1)],
+    )
+
+    assert runner.trace["fusion"]["document_reserve"]["added"] == []
+
+
+def test_reserving_documents_never_drops_the_only_chunk_of_a_covered_document(tmp_path):
+    a, b, c = structure_document("a.pdf"), structure_document("b.pdf"), structure_document("c.pdf")
+    evidence = {item.doc_id: canonical(item) for item in (a, b, c)}
+    runner = retriever(tmp_path, graph_store([a, b, c]), evidence)
+    a_pages = [chunk.id for chunk in evidence[a.doc_id] if chunk.kind == "text"]
+    b_page = next(chunk.id for chunk in evidence[b.doc_id] if chunk.kind == "text")
+    c_page = next(chunk.id for chunk in evidence[c.doc_id] if chunk.kind == "text")
+
+    # A free slot takes the missing document without moving anything.
+    assert runner._reserve_documents(a_pages[:1], [b_page], 2) == [a_pages[0], b_page]
+    # With no free slot, the lowest slot whose document keeps another chunk is replaced.
+    assert runner._reserve_documents(a_pages[:2], [b_page], 2) == [a_pages[0], b_page]
+    # B now holds the last slot and is the only chunk of its document, so C cannot take it.
+    assert runner._reserve_documents([a_pages[0], b_page], [c_page], 2) == [a_pages[0], b_page]
+    # Documents already covered, and an empty graph context, leave the context unchanged.
+    assert runner._reserve_documents(a_pages[:2], [a_pages[2]], 2) == a_pages[:2]
+    assert runner._reserve_documents(a_pages[:2], [], 2) == a_pages[:2]
