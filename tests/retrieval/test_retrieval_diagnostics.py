@@ -380,3 +380,61 @@ def test_hybrid_without_a_vector_trace_marks_deeper_vector_ranks_unavailable(tmp
             "score": 0.9,
         }
     ]
+
+
+def test_hybrid_document_reserve_updates_final_selection_metadata(tmp_path):
+    a, b = sorted(
+        (structure_document("a.pdf"), structure_document("b.pdf")),
+        key=lambda item: item.doc_id,
+    )
+
+    def mention(page: int, name: str):
+        return UnitExtraction(
+            unit=f"page/{page}",
+            page=page,
+            kind="text",
+            excerpt=f"page {page}",
+            entities=(ExtractedEntity(name=name, aliases=[], confidence=0.9),),
+            model_id="test/model-returned",
+        )
+
+    def semantic(inventory: DocumentInventory):
+        units = (
+            (mention(1, "Pipeline"), mention(2, "Widget"))
+            if inventory.doc_id == a.doc_id
+            else (mention(1, "Zebra"),)
+        )
+        return semantic_payload(inventory, DocumentExtraction(doc_id=inventory.doc_id, units=units))
+
+    evidence = {a.doc_id: canonical(a), b.doc_id: canonical(b)}
+    runner = retriever(
+        tmp_path,
+        graph_store([a, b], semantic=semantic),
+        evidence,
+        top_k=3,
+        hops=1,
+        llm=FakeLLM(text=ANALYSIS),
+    )
+    a_pages = [chunk for chunk in evidence[a.doc_id] if chunk.kind == "text"]
+    b_first = next(chunk for chunk in evidence[b.doc_id] if chunk.kind == "text")
+    seeds = [
+        RetrievedChunk(chunk=chunk, score=0.9 - 0.1 * index, rank=index + 1)
+        for index, chunk in enumerate(a_pages)
+    ]
+
+    retrieved = runner.retrieve("How do Pipeline, Widget and Zebra compare?", vector_seeds=seeds)
+
+    fusion = runner.trace["fusion"]
+    assert fusion["document_reserve"]["added"] == [b_first.id]
+    assert (
+        fusion["selected_chunk_ids"]
+        == runner.trace["context_chunk_ids"]
+        == [item.chunk.id for item in retrieved]
+    )
+    reselected = next(entry for entry in fusion["ranked"] if entry["chunk_id"] == b_first.id)
+    assert reselected["selected"] is True
+    assert reselected["cutoff_reason"] is None
+    assert any(
+        entry["selected"] is False and entry["cutoff_reason"] == "document_reserve"
+        for entry in fusion["ranked"]
+    )
