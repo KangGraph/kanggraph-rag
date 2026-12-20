@@ -1,0 +1,211 @@
+@prefix kg: <https://kanggraph.example/ns#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<https://kanggraph.example/id/doc/f6e5d4c3b2a1/evidence/1> a kg:Evidence ;
+    rdf:object <https://kanggraph.example/id/doc/f6e5d4c3b2a1/asset/asset-0001> ;
+    rdf:predicate kg:refersToFigure ;
+    rdf:subject <https://kanggraph.example/id/doc/f6e5d4c3b2a1/block/p2-1> ;
+    kg:inDocument <https://kanggraph.example/id/doc/f6e5d4c3b2a1> ;
+    kg:method "label-regex" ;
+    kg:onPage <https://kanggraph.example/id/doc/f6e5d4c3b2a1/page/2> ;
+    kg:snippet "Lithium cells keep the most energy, see Figure 1." ;
+    kg:source <https://kanggraph.example/id/doc/f6e5d4c3b2a1/block/p2-1> .
+
+<https://kanggraph.example/id/doc/f6e5d4c3b2a1/evidence/10> a kg:Evidence ;
+    rdf:object <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/efficiency> ;
+    rdf:predicate kg:sameAs ;
+    rdf:subject <https://kanggraph.example/id/doc/f6e5d4c3b2a1/entity/efficiency> ;
+    kg:confidence 0.91 ;
+    kg:inDocument <https://kanggraph.example/id/doc/f6e5d4c3b2a1> ;
+    kg:method "name-embedding-match" ;
+    kg:snippet "same normalised name 'efficiency', embedding cosine 0.91" .
+
+<https://kanggraph.example/id/doc/f6e5d4c3b2a1/evidence/2> a kg:Evidence ;
+    rdf:object <https://kanggraph.example/id/doc/f6e5d4c3b2a1/entity/battery> ;
+    rdf:predicate kg:mentions ;
+    rdf:subject <https://kanggraph.example/id/doc/f6e5d4c3b2a1/block/p1-1> ;
+    kg:confidence 0.96 ;
+    kg:inDocument <https://kanggraph.example/id/doc/f6e5d4c3b2a1> ;
+    kg:method "llm-extraction" ;
+    kg:modelId "fixture-model" ;
+    kg:onPage <https://kanggraph.example/id/doc/f6e5d4c3b2a1/page/1> ;
+    kg:snippet "Battery round-trip efficiency limits how much output is kept." ;
+    kg:source <https://kanggraph.example/id/doc/f6e5d4c3b2a1/block/p1-1> .
+
+<https://kanggraph.example/id/doc/f6e5d4c3b2a1/evidence/3> a kg:Evidence ;
+    rdf:object <https://kanggraph.example/id/doc/f6e5d4c3b2a1/entity/efficiency> ;
+    rdf:predicate kg:mentions ;
+    rdf:subject <https://kanggraph.example/id/doc/f6e5d4c3b2a1/block/p1-1> ;
+    kg:confidence 0.93 ;
+    kg:inDocument <https://kanggraph.example/id/doc/f6e5d4c3b2a1> ;
+    kg:method "llm-extraction" ;
+    kg:modelId "fixture-model" ;
+    kg:onPage <https://kanggraph.example/id/doc/f6e5d4c3b2a1/page/1> ;
+    kg:snippet "Battery round-trip efficiency limits how much output is kept." ;
+    kg:source <https://kanggraph.example/id/doc/f6e5d4c3b2a1/block/p1-1> .
+
+<https://kanggraph.example/id/doc/f6e5d4c3b2a1/evidence/4> a kg:Evidence ;
+    rdf:object <https://kanggraph.example/id/doc/f6e5d4c3b2a1/entity/battery> ;
+    rdf:predicate kg:depicts ;
+    rdf:subject <https://kanggraph.example/id/doc/f6e5d4c3b2a1/asset/asset-0001> ;
+    kg:confidence 0.91 ;
+    kg:inDocument <https://kanggraph.example/id/doc/f6e5d4c3b2a1> ;
+    kg:method "llm-extraction" ;
+    kg:modelId "fixture-model" ;
+    kg:onPage <https://kanggraph.example/id/doc/f6e5d4c3b2a1/page/2> ;
+    kg:snippet "Bar chart of round-trip efficiency for three chemistries." ;
+    kg:source <https://kanggraph.example/id/doc/f6e5d4c3b2a1/asset/asset-0001> .
+
+<https://kanggraph.example/id/doc/f6e5d4c3b2a1/evidence/5> a kg:Evidence ;
+    rdf:object <https://kanggraph.example/id/doc/f6e5d4c3b2a1/entity/efficiency> ;
+    rdf:predicate kg:depicts ;
+    rdf:subject <https://kanggraph.example/id/doc/f6e5d4c3b2a1/asset/asset-0001> ;
+    kg:confidence 0.9 ;
+    kg:inDocument <https://kanggraph.example/id/doc/f6e5d4c3b2a1> ;
+    kg:method "llm-extraction" ;
+    kg:modelId "fixture-model" ;
+    kg:onPage <https://kanggraph.example/id/doc/f6e5d4c3b2a1/page/2> ;
+    kg:snippet "Bar chart of round-trip efficiency for three chemistries." ;
+    kg:source <https://kanggraph.example/id/doc/f6e5d4c3b2a1/asset/asset-0001> .
+
+<https://kanggraph.example/id/doc/f6e5d4c3b2a1/evidence/6> a kg:Evidence ;
+    rdf:object <https://kanggraph.example/id/doc/f6e5d4c3b2a1/entity/lithium> ;
+    rdf:predicate kg:mentions ;
+    rdf:subject <https://kanggraph.example/id/doc/f6e5d4c3b2a1/block/p2-1> ;
+    kg:confidence 0.97 ;
+    kg:inDocument <https://kanggraph.example/id/doc/f6e5d4c3b2a1> ;
+    kg:method "llm-extraction" ;
+    kg:modelId "fixture-model" ;
+    kg:onPage <https://kanggraph.example/id/doc/f6e5d4c3b2a1/page/2> ;
+    kg:snippet "Lithium cells keep the most energy, see Figure 1." ;
+    kg:source <https://kanggraph.example/id/doc/f6e5d4c3b2a1/block/p2-1> .
+
+<https://kanggraph.example/id/doc/f6e5d4c3b2a1/evidence/7> a kg:Evidence ;
+    rdf:object <https://kanggraph.example/id/doc/f6e5d4c3b2a1/asset/asset-0001> ;
+    rdf:predicate kg:explains ;
+    rdf:subject <https://kanggraph.example/id/doc/f6e5d4c3b2a1/block/p2-1> ;
+    kg:confidence 0.84 ;
+    kg:inDocument <https://kanggraph.example/id/doc/f6e5d4c3b2a1> ;
+    kg:method "llm-extraction" ;
+    kg:modelId "fixture-model" ;
+    kg:onPage <https://kanggraph.example/id/doc/f6e5d4c3b2a1/page/2> ;
+    kg:snippet "Lithium cells keep the most energy, see Figure 1." ;
+    kg:source <https://kanggraph.example/id/doc/f6e5d4c3b2a1/block/p2-1> .
+
+<https://kanggraph.example/id/doc/f6e5d4c3b2a1/evidence/8> a kg:Evidence ;
+    rdf:object <https://kanggraph.example/id/doc/f6e5d4c3b2a1/entity/efficiency> ;
+    rdf:predicate kg:coOccursWith ;
+    rdf:subject <https://kanggraph.example/id/doc/f6e5d4c3b2a1/entity/battery> ;
+    kg:inDocument <https://kanggraph.example/id/doc/f6e5d4c3b2a1> ;
+    kg:method "co-occurrence" ;
+    kg:onPage <https://kanggraph.example/id/doc/f6e5d4c3b2a1/page/2> ;
+    kg:snippet "entity:battery and entity:efficiency in asset:asset-0001" ;
+    kg:source <https://kanggraph.example/id/doc/f6e5d4c3b2a1/asset/asset-0001> .
+
+<https://kanggraph.example/id/doc/f6e5d4c3b2a1/evidence/9> a kg:Evidence ;
+    rdf:object <https://kanggraph.example/id/doc/f6e5d4c3b2a1/entity/efficiency> ;
+    rdf:predicate kg:coOccursWith ;
+    rdf:subject <https://kanggraph.example/id/doc/f6e5d4c3b2a1/entity/battery> ;
+    kg:inDocument <https://kanggraph.example/id/doc/f6e5d4c3b2a1> ;
+    kg:method "co-occurrence" ;
+    kg:onPage <https://kanggraph.example/id/doc/f6e5d4c3b2a1/page/1> ;
+    kg:snippet "entity:battery and entity:efficiency in block:p1-1" ;
+    kg:source <https://kanggraph.example/id/doc/f6e5d4c3b2a1/block/p1-1> .
+
+<https://kanggraph.example/id/doc/f6e5d4c3b2a1/section/1> a kg:Section ;
+    kg:contains <https://kanggraph.example/id/doc/f6e5d4c3b2a1/asset/asset-0001>,
+        <https://kanggraph.example/id/doc/f6e5d4c3b2a1/block/p1-0>,
+        <https://kanggraph.example/id/doc/f6e5d4c3b2a1/block/p1-1>,
+        <https://kanggraph.example/id/doc/f6e5d4c3b2a1/block/p2-1> ;
+    kg:level 1 ;
+    kg:title "1 Storage" .
+
+<https://kanggraph.example/id/doc/f6e5d4c3b2a1/block/p1-0> a kg:TextBlock ;
+    kg:bboxX0 72.0 ;
+    kg:bboxX1 540.0 ;
+    kg:bboxY0 60.0 ;
+    kg:bboxY1 110.0 ;
+    kg:blockId "p1-0" ;
+    kg:blockKind "heading" ;
+    kg:readingOrder 0 ;
+    kg:text "1 Storage" .
+
+<https://kanggraph.example/id/doc/f6e5d4c3b2a1/entity/lithium> a kg:Entity ;
+    rdfs:label "lithium" ;
+    kg:inDocument <https://kanggraph.example/id/doc/f6e5d4c3b2a1> .
+
+<https://kanggraph.example/id/doc/f6e5d4c3b2a1/page/1> a kg:Page ;
+    kg:contains <https://kanggraph.example/id/doc/f6e5d4c3b2a1/block/p1-0>,
+        <https://kanggraph.example/id/doc/f6e5d4c3b2a1/block/p1-1> ;
+    kg:pageHeight 792.0 ;
+    kg:pageNumber 1 ;
+    kg:pageWidth 612.0 .
+
+<https://kanggraph.example/id/doc/f6e5d4c3b2a1/block/p1-1> a kg:TextBlock ;
+    kg:bboxX0 72.0 ;
+    kg:bboxX1 540.0 ;
+    kg:bboxY0 130.0 ;
+    kg:bboxY1 180.0 ;
+    kg:blockId "p1-1" ;
+    kg:blockKind "text" ;
+    kg:mentions <https://kanggraph.example/id/doc/f6e5d4c3b2a1/entity/battery>,
+        <https://kanggraph.example/id/doc/f6e5d4c3b2a1/entity/efficiency> ;
+    kg:readingOrder 1 ;
+    kg:text "Battery round-trip efficiency limits how much output is kept." .
+
+<https://kanggraph.example/id/doc/f6e5d4c3b2a1/entity/battery> a kg:Entity ;
+    rdfs:label "battery" ;
+    kg:coOccursWith <https://kanggraph.example/id/doc/f6e5d4c3b2a1/entity/efficiency> ;
+    kg:inDocument <https://kanggraph.example/id/doc/f6e5d4c3b2a1> .
+
+<https://kanggraph.example/id/doc/f6e5d4c3b2a1/page/2> a kg:Page ;
+    kg:contains <https://kanggraph.example/id/doc/f6e5d4c3b2a1/asset/asset-0001>,
+        <https://kanggraph.example/id/doc/f6e5d4c3b2a1/block/p2-1> ;
+    kg:pageHeight 792.0 ;
+    kg:pageNumber 2 ;
+    kg:pageWidth 612.0 .
+
+<https://kanggraph.example/id/doc/f6e5d4c3b2a1/block/p2-1> a kg:TextBlock ;
+    kg:bboxX0 72.0 ;
+    kg:bboxX1 540.0 ;
+    kg:bboxY0 420.0 ;
+    kg:bboxY1 470.0 ;
+    kg:blockId "p2-1" ;
+    kg:blockKind "text" ;
+    kg:explains <https://kanggraph.example/id/doc/f6e5d4c3b2a1/asset/asset-0001> ;
+    kg:mentions <https://kanggraph.example/id/doc/f6e5d4c3b2a1/entity/lithium> ;
+    kg:readingOrder 1 ;
+    kg:refersToFigure <https://kanggraph.example/id/doc/f6e5d4c3b2a1/asset/asset-0001> ;
+    kg:text "Lithium cells keep the most energy, see Figure 1." .
+
+<https://kanggraph.example/id/doc/f6e5d4c3b2a1/entity/efficiency> a kg:Entity ;
+    rdfs:label "efficiency" ;
+    kg:coOccursWith <https://kanggraph.example/id/doc/f6e5d4c3b2a1/entity/battery> ;
+    kg:inDocument <https://kanggraph.example/id/doc/f6e5d4c3b2a1> ;
+    kg:sameAs <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/efficiency> .
+
+<https://kanggraph.example/id/doc/f6e5d4c3b2a1/asset/asset-0001> a kg:Chart ;
+    kg:assetId "asset-0001" ;
+    kg:bboxX0 72.0 ;
+    kg:bboxX1 540.0 ;
+    kg:bboxY0 140.0 ;
+    kg:bboxY1 340.0 ;
+    kg:depicts <https://kanggraph.example/id/doc/f6e5d4c3b2a1/entity/battery>,
+        <https://kanggraph.example/id/doc/f6e5d4c3b2a1/entity/efficiency> ;
+    kg:label "Figure 1" ;
+    kg:readingOrder 0 ;
+    kg:sourceCaption "Figure 1: Round-trip efficiency per battery chemistry." ;
+    kg:text "Bar chart of round-trip efficiency for three chemistries." .
+
+<https://kanggraph.example/id/doc/f6e5d4c3b2a1> a kg:Document ;
+    kg:contains <https://kanggraph.example/id/doc/f6e5d4c3b2a1/page/1>,
+        <https://kanggraph.example/id/doc/f6e5d4c3b2a1/page/2>,
+        <https://kanggraph.example/id/doc/f6e5d4c3b2a1/section/1> ;
+    kg:docId "f6e5d4c3b2a1" ;
+    kg:filename "battery-report.pdf" ;
+    kg:numPages 2 ;
+    kg:parser "sample-fixture" ;
+    kg:sha256 "f6e5d4c3b2a10000000000000000000000000000000000000000000000000000" .
+

@@ -1,0 +1,396 @@
+@prefix kg: <https://kanggraph.example/ns#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/evidence/1> a kg:Evidence ;
+    rdf:object <https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0001> ;
+    rdf:predicate kg:refersToFigure ;
+    rdf:subject <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p1-2> ;
+    kg:inDocument <https://kanggraph.example/id/doc/a1b2c3d4e5f6> ;
+    kg:method "label-regex" ;
+    kg:onPage <https://kanggraph.example/id/doc/a1b2c3d4e5f6/page/1> ;
+    kg:snippet "Figure 1 shows the measurement setup used in this study." ;
+    kg:source <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p1-2> .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/evidence/10> a kg:Evidence ;
+    rdf:object <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/temperature> ;
+    rdf:predicate kg:depicts ;
+    rdf:subject <https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0002> ;
+    kg:confidence 0.9 ;
+    kg:inDocument <https://kanggraph.example/id/doc/a1b2c3d4e5f6> ;
+    kg:method "llm-extraction" ;
+    kg:modelId "fixture-model" ;
+    kg:onPage <https://kanggraph.example/id/doc/a1b2c3d4e5f6/page/2> ;
+    kg:snippet "Line chart: efficiency in percent falls as temperature rises." ;
+    kg:source <https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0002> .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/evidence/11> a kg:Evidence ;
+    rdf:object <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/efficiency> ;
+    rdf:predicate kg:mentions ;
+    rdf:subject <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p2-1> ;
+    kg:confidence 0.94 ;
+    kg:inDocument <https://kanggraph.example/id/doc/a1b2c3d4e5f6> ;
+    kg:method "llm-extraction" ;
+    kg:modelId "fixture-model" ;
+    kg:onPage <https://kanggraph.example/id/doc/a1b2c3d4e5f6/page/2> ;
+    kg:snippet "As Figure 2 shows, efficiency falls about 0.4% per degree." ;
+    kg:source <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p2-1> .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/evidence/12> a kg:Evidence ;
+    rdf:object <https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0002> ;
+    rdf:predicate kg:explains ;
+    rdf:subject <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p2-1> ;
+    kg:confidence 0.86 ;
+    kg:inDocument <https://kanggraph.example/id/doc/a1b2c3d4e5f6> ;
+    kg:method "llm-extraction" ;
+    kg:modelId "fixture-model" ;
+    kg:onPage <https://kanggraph.example/id/doc/a1b2c3d4e5f6/page/2> ;
+    kg:snippet "As Figure 2 shows, efficiency falls about 0.4% per degree." ;
+    kg:source <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p2-1> .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/evidence/13> a kg:Evidence ;
+    rdf:object <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/solar-panel> ;
+    rdf:predicate kg:coOccursWith ;
+    rdf:subject <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/data-logger> ;
+    kg:inDocument <https://kanggraph.example/id/doc/a1b2c3d4e5f6> ;
+    kg:method "co-occurrence" ;
+    kg:onPage <https://kanggraph.example/id/doc/a1b2c3d4e5f6/page/1> ;
+    kg:snippet "entity:data-logger and entity:solar-panel in asset:asset-0001" ;
+    kg:source <https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0001> .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/evidence/14> a kg:Evidence ;
+    rdf:object <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/temperature> ;
+    rdf:predicate kg:coOccursWith ;
+    rdf:subject <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/efficiency> ;
+    kg:inDocument <https://kanggraph.example/id/doc/a1b2c3d4e5f6> ;
+    kg:method "co-occurrence" ;
+    kg:onPage <https://kanggraph.example/id/doc/a1b2c3d4e5f6/page/2> ;
+    kg:snippet "entity:efficiency and entity:temperature in asset:asset-0002" ;
+    kg:source <https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0002> .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/evidence/15> a kg:Evidence ;
+    rdf:object <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/temperature> ;
+    rdf:predicate kg:coOccursWith ;
+    rdf:subject <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/solar-panel> ;
+    kg:inDocument <https://kanggraph.example/id/doc/a1b2c3d4e5f6> ;
+    kg:method "co-occurrence" ;
+    kg:onPage <https://kanggraph.example/id/doc/a1b2c3d4e5f6/page/1> ;
+    kg:snippet "entity:solar-panel and entity:temperature in block:p1-1" ;
+    kg:source <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p1-1> .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/evidence/2> a kg:Evidence ;
+    rdf:object <https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0002> ;
+    rdf:predicate kg:refersToFigure ;
+    rdf:subject <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p2-1> ;
+    kg:inDocument <https://kanggraph.example/id/doc/a1b2c3d4e5f6> ;
+    kg:method "label-regex" ;
+    kg:onPage <https://kanggraph.example/id/doc/a1b2c3d4e5f6/page/2> ;
+    kg:snippet "As Figure 2 shows, efficiency falls about 0.4% per degree." ;
+    kg:source <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p2-1> .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/evidence/3> a kg:Evidence ;
+    rdf:object <https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0003> ;
+    rdf:predicate kg:refersToTable ;
+    rdf:subject <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p3-2> ;
+    kg:inDocument <https://kanggraph.example/id/doc/a1b2c3d4e5f6> ;
+    kg:method "label-regex" ;
+    kg:onPage <https://kanggraph.example/id/doc/a1b2c3d4e5f6/page/3> ;
+    kg:snippet "Table 1 compares summer and winter efficiency." ;
+    kg:source <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p3-2> .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/evidence/4> a kg:Evidence ;
+    rdf:object <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/solar-panel> ;
+    rdf:predicate kg:mentions ;
+    rdf:subject <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p1-1> ;
+    kg:confidence 0.95 ;
+    kg:inDocument <https://kanggraph.example/id/doc/a1b2c3d4e5f6> ;
+    kg:method "llm-extraction" ;
+    kg:modelId "fixture-model" ;
+    kg:onPage <https://kanggraph.example/id/doc/a1b2c3d4e5f6/page/1> ;
+    kg:snippet "Solar panel output drops as cell temperature rises." ;
+    kg:source <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p1-1> .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/evidence/5> a kg:Evidence ;
+    rdf:object <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/temperature> ;
+    rdf:predicate kg:mentions ;
+    rdf:subject <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p1-1> ;
+    kg:confidence 0.93 ;
+    kg:inDocument <https://kanggraph.example/id/doc/a1b2c3d4e5f6> ;
+    kg:method "llm-extraction" ;
+    kg:modelId "fixture-model" ;
+    kg:onPage <https://kanggraph.example/id/doc/a1b2c3d4e5f6/page/1> ;
+    kg:snippet "Solar panel output drops as cell temperature rises." ;
+    kg:source <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p1-1> .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/evidence/6> a kg:Evidence ;
+    rdf:object <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/temperature> ;
+    rdf:predicate kg:explains ;
+    rdf:subject <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p1-1> ;
+    kg:confidence 0.71 ;
+    kg:inDocument <https://kanggraph.example/id/doc/a1b2c3d4e5f6> ;
+    kg:method "llm-extraction" ;
+    kg:modelId "fixture-model" ;
+    kg:onPage <https://kanggraph.example/id/doc/a1b2c3d4e5f6/page/1> ;
+    kg:snippet "Solar panel output drops as cell temperature rises." ;
+    kg:source <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p1-1> .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/evidence/7> a kg:Evidence ;
+    rdf:object <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/solar-panel> ;
+    rdf:predicate kg:depicts ;
+    rdf:subject <https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0001> ;
+    kg:confidence 0.9 ;
+    kg:inDocument <https://kanggraph.example/id/doc/a1b2c3d4e5f6> ;
+    kg:method "llm-extraction" ;
+    kg:modelId "fixture-model" ;
+    kg:onPage <https://kanggraph.example/id/doc/a1b2c3d4e5f6/page/1> ;
+    kg:snippet "A solar panel wired to a temperature sensor and a data logger." ;
+    kg:source <https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0001> .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/evidence/8> a kg:Evidence ;
+    rdf:object <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/data-logger> ;
+    rdf:predicate kg:depicts ;
+    rdf:subject <https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0001> ;
+    kg:confidence 0.88 ;
+    kg:inDocument <https://kanggraph.example/id/doc/a1b2c3d4e5f6> ;
+    kg:method "llm-extraction" ;
+    kg:modelId "fixture-model" ;
+    kg:onPage <https://kanggraph.example/id/doc/a1b2c3d4e5f6/page/1> ;
+    kg:snippet "A solar panel wired to a temperature sensor and a data logger." ;
+    kg:source <https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0001> .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/evidence/9> a kg:Evidence ;
+    rdf:object <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/efficiency> ;
+    rdf:predicate kg:depicts ;
+    rdf:subject <https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0002> ;
+    kg:confidence 0.92 ;
+    kg:inDocument <https://kanggraph.example/id/doc/a1b2c3d4e5f6> ;
+    kg:method "llm-extraction" ;
+    kg:modelId "fixture-model" ;
+    kg:onPage <https://kanggraph.example/id/doc/a1b2c3d4e5f6/page/2> ;
+    kg:snippet "Line chart: efficiency in percent falls as temperature rises." ;
+    kg:source <https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0002> .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/section/1> a kg:Section ;
+    kg:contains <https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0001>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p1-0>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p1-1>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p1-2>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p1-4> ;
+    kg:level 1 ;
+    kg:title "1 Introduction" .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/section/2> a kg:Section ;
+    kg:contains <https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0002>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p2-0>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p2-1>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p3-0>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/section/3> ;
+    kg:level 1 ;
+    kg:title "2 Results" .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/section/3> a kg:Section ;
+    kg:contains <https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0003>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p3-1>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p3-2> ;
+    kg:level 2 ;
+    kg:title "2.1 Seasonal comparison" .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p1-0> a kg:TextBlock ;
+    kg:bboxX0 72.0 ;
+    kg:bboxX1 540.0 ;
+    kg:bboxY0 60.0 ;
+    kg:bboxY1 110.0 ;
+    kg:blockId "p1-0" ;
+    kg:blockKind "heading" ;
+    kg:readingOrder 0 ;
+    kg:text "1 Introduction" .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p1-4> a kg:TextBlock ;
+    kg:bboxX0 72.0 ;
+    kg:bboxX1 540.0 ;
+    kg:bboxY0 480.0 ;
+    kg:bboxY1 530.0 ;
+    kg:blockId "p1-4" ;
+    kg:blockKind "text" ;
+    kg:readingOrder 4 ;
+    kg:text "Figure 1: Measurement setup with panel, sensor and logger." .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p2-0> a kg:TextBlock ;
+    kg:bboxX0 72.0 ;
+    kg:bboxX1 540.0 ;
+    kg:bboxY0 60.0 ;
+    kg:bboxY1 110.0 ;
+    kg:blockId "p2-0" ;
+    kg:blockKind "heading" ;
+    kg:readingOrder 0 ;
+    kg:text "2 Results" .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p3-0> a kg:TextBlock ;
+    kg:bboxX0 72.0 ;
+    kg:bboxX1 540.0 ;
+    kg:bboxY0 60.0 ;
+    kg:bboxY1 110.0 ;
+    kg:blockId "p3-0" ;
+    kg:blockKind "text" ;
+    kg:readingOrder 0 ;
+    kg:text "The drop holds for both panel types we tested." .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p3-1> a kg:TextBlock ;
+    kg:bboxX0 72.0 ;
+    kg:bboxX1 540.0 ;
+    kg:bboxY0 130.0 ;
+    kg:bboxY1 180.0 ;
+    kg:blockId "p3-1" ;
+    kg:blockKind "heading" ;
+    kg:readingOrder 1 ;
+    kg:text "2.1 Seasonal comparison" .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/page/3> a kg:Page ;
+    kg:contains <https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0003>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p3-0>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p3-1>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p3-2> ;
+    kg:pageHeight 792.0 ;
+    kg:pageNumber 3 ;
+    kg:pageWidth 612.0 .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0003> a kg:Table ;
+    kg:assetId "asset-0003" ;
+    kg:bboxX0 72.0 ;
+    kg:bboxX1 540.0 ;
+    kg:bboxY0 270.0 ;
+    kg:bboxY1 390.0 ;
+    kg:label "Table 1" ;
+    kg:readingOrder 3 ;
+    kg:sourceCaption "Table 1: Mean efficiency per season." ;
+    kg:text """| season | efficiency |
+|---|---|
+| summer | 17.1 |""" .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p1-2> a kg:TextBlock ;
+    kg:bboxX0 72.0 ;
+    kg:bboxX1 540.0 ;
+    kg:bboxY0 200.0 ;
+    kg:bboxY1 250.0 ;
+    kg:blockId "p1-2" ;
+    kg:blockKind "text" ;
+    kg:readingOrder 2 ;
+    kg:refersToFigure <https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0001> ;
+    kg:text "Figure 1 shows the measurement setup used in this study." .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p3-2> a kg:TextBlock ;
+    kg:bboxX0 72.0 ;
+    kg:bboxX1 540.0 ;
+    kg:bboxY0 200.0 ;
+    kg:bboxY1 250.0 ;
+    kg:blockId "p3-2" ;
+    kg:blockKind "text" ;
+    kg:readingOrder 2 ;
+    kg:refersToTable <https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0003> ;
+    kg:text "Table 1 compares summer and winter efficiency." .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/data-logger> a kg:Entity ;
+    rdfs:label "data logger" ;
+    kg:coOccursWith <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/solar-panel> ;
+    kg:inDocument <https://kanggraph.example/id/doc/a1b2c3d4e5f6> .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/efficiency> a kg:Entity ;
+    rdfs:label "efficiency" ;
+    kg:coOccursWith <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/temperature> ;
+    kg:inDocument <https://kanggraph.example/id/doc/a1b2c3d4e5f6> .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/page/2> a kg:Page ;
+    kg:contains <https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0002>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p2-0>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p2-1> ;
+    kg:pageHeight 792.0 ;
+    kg:pageNumber 2 ;
+    kg:pageWidth 612.0 .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p2-1> a kg:TextBlock ;
+    kg:bboxX0 72.0 ;
+    kg:bboxX1 540.0 ;
+    kg:bboxY0 130.0 ;
+    kg:bboxY1 180.0 ;
+    kg:blockId "p2-1" ;
+    kg:blockKind "text" ;
+    kg:explains <https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0002> ;
+    kg:mentions <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/efficiency> ;
+    kg:readingOrder 1 ;
+    kg:refersToFigure <https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0002> ;
+    kg:text "As Figure 2 shows, efficiency falls about 0.4% per degree." .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/solar-panel> a kg:Entity ;
+    rdfs:label "solar panel" ;
+    kg:coOccursWith <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/data-logger>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/temperature> ;
+    kg:inDocument <https://kanggraph.example/id/doc/a1b2c3d4e5f6> .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0001> a kg:Diagram ;
+    kg:assetId "asset-0001" ;
+    kg:bboxX0 72.0 ;
+    kg:bboxX1 540.0 ;
+    kg:bboxY0 280.0 ;
+    kg:bboxY1 460.0 ;
+    kg:depicts <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/data-logger>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/solar-panel> ;
+    kg:label "Figure 1" ;
+    kg:readingOrder 3 ;
+    kg:sourceCaption "Figure 1: Measurement setup with panel, sensor and logger." ;
+    kg:text "A solar panel wired to a temperature sensor and a data logger." .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p1-1> a kg:TextBlock ;
+    kg:bboxX0 72.0 ;
+    kg:bboxX1 540.0 ;
+    kg:bboxY0 130.0 ;
+    kg:bboxY1 180.0 ;
+    kg:blockId "p1-1" ;
+    kg:blockKind "text" ;
+    kg:explains <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/temperature> ;
+    kg:mentions <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/solar-panel>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/temperature> ;
+    kg:readingOrder 1 ;
+    kg:text "Solar panel output drops as cell temperature rises." .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/page/1> a kg:Page ;
+    kg:contains <https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0001>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p1-0>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p1-1>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p1-2>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/block/p1-4> ;
+    kg:pageHeight 792.0 ;
+    kg:pageNumber 1 ;
+    kg:pageWidth 612.0 .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/temperature> a kg:Entity ;
+    rdfs:label "temperature" ;
+    kg:coOccursWith <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/efficiency>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/solar-panel> ;
+    kg:inDocument <https://kanggraph.example/id/doc/a1b2c3d4e5f6> .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6/asset/asset-0002> a kg:Chart ;
+    kg:assetId "asset-0002" ;
+    kg:bboxX0 72.0 ;
+    kg:bboxX1 540.0 ;
+    kg:bboxY0 210.0 ;
+    kg:bboxY1 390.0 ;
+    kg:depicts <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/efficiency>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/entity/temperature> ;
+    kg:label "Figure 2" ;
+    kg:readingOrder 2 ;
+    kg:sourceCaption "Figure 2: Panel efficiency against cell temperature." ;
+    kg:text "Line chart: efficiency in percent falls as temperature rises." .
+
+<https://kanggraph.example/id/doc/a1b2c3d4e5f6> a kg:Document ;
+    kg:contains <https://kanggraph.example/id/doc/a1b2c3d4e5f6/page/1>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/page/2>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/page/3>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/section/1>,
+        <https://kanggraph.example/id/doc/a1b2c3d4e5f6/section/2> ;
+    kg:docId "a1b2c3d4e5f6" ;
+    kg:filename "solar-study.pdf" ;
+    kg:numPages 3 ;
+    kg:parser "sample-fixture" ;
+    kg:sha256 "a1b2c3d4e5f60000000000000000000000000000000000000000000000000000" .
+

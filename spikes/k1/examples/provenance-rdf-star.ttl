@@ -1,0 +1,13 @@
+# The same provenance as one kg:Evidence node in solar-study.ttl, written as an
+# RDF 1.2 reified triple. Oxigraph 0.5 loads and queries it. rdflib 7.6 cannot parse it.
+@prefix kg: <https://kanggraph.example/ns#> .
+@prefix doc: <https://kanggraph.example/id/doc/a1b2c3d4e5f6/> .
+
+doc:block\/p2-1 kg:explains doc:asset\/asset-0002 .
+
+<< doc:block\/p2-1 kg:explains doc:asset\/asset-0002 >>
+    kg:method "llm-extraction" ;
+    kg:modelId "fixture-model" ;
+    kg:confidence 0.86 ;
+    kg:onPage doc:page\/2 ;
+    kg:snippet "As Figure 2 shows, efficiency falls about 0.4% per degree." .
