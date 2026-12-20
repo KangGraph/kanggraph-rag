@@ -5,6 +5,8 @@ import json
 import httpx
 import pytest
 
+from kanggraph_rag import retry
+from kanggraph_rag.eval import extraction as extraction_module
 from kanggraph_rag.eval.config import PluginConfig
 from kanggraph_rag.eval.extraction import OpenAICompatibleExtractor
 from kanggraph_rag.eval.io import read_json, write_json
@@ -59,6 +61,7 @@ def extraction_run(config, workspace, monkeypatch):
     monkeypatch.setenv("TEST_EXTRACTOR_KEY", "synthetic-first-key")
     state = {
         "requests": [],
+        "responses": [],
         "response": {
             "model": "actual-extractor",
             "usage": {"prompt_tokens": 100, "completion_tokens": 20},
@@ -68,9 +71,10 @@ def extraction_run(config, workspace, monkeypatch):
 
     def handler(request):
         state["requests"].append(request)
+        response = state["responses"].pop(0) if state["responses"] else state["response"]
         return httpx.Response(
             200,
-            json={"id": f"extract-{len(state['requests'])}", **state["response"]},
+            json={"id": f"extract-{len(state['requests'])}", **response},
         )
 
     original = OpenAICompatibleExtractor.__init__
@@ -194,3 +198,129 @@ def test_extractor_description_covers_effective_settings_without_secrets(
     extractor.parameters = original["request_parameters"]
     extractor.prompt += "\nDifferent extraction instruction."
     assert extractor.describe() != original
+
+
+def extractor_reply(content, *, finish_reason="stop"):
+    return {
+        "model": "actual-extractor",
+        "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+        "choices": [{"message": {"content": content}, "finish_reason": finish_reason}],
+    }
+
+
+def test_extractor_description_includes_stable_policy_version(extraction_run):
+    config, workspace, _ = extraction_run
+    extractor = OpenAICompatibleExtractor(config.extractor.options, workspace)
+    metadata = extractor.describe()
+    assert metadata["policy_version"] == extraction_module.POLICY_VERSION
+    assert metadata == OpenAICompatibleExtractor(config.extractor.options, workspace).describe()
+
+
+def test_policy_version_changes_fingerprint_and_blocks_resume(extraction_run, monkeypatch):
+    config, workspace, state = extraction_run
+    _, baseline = run(config, workspace, run_id="policy-v1")
+    assert baseline["extractor_metadata"]["policy_version"] == extraction_module.POLICY_VERSION
+    calls_before_resume = len(state["requests"])
+
+    monkeypatch.setattr(extraction_module, "POLICY_VERSION", "extractor-policy-next")
+    with pytest.raises(ValueError, match="mismatch"):
+        run(config, workspace, resume="policy-v1")
+    assert len(state["requests"]) == calls_before_resume
+
+    _, changed = run(config, workspace, run_id="policy-v2")
+    assert changed["extractor_metadata"]["policy_version"] == "extractor-policy-next"
+    assert changed["extractor_metadata"] != baseline["extractor_metadata"]
+    assert changed["fingerprint"] != baseline["fingerprint"]
+    assert changed["comparison_hash"] != baseline["comparison_hash"]
+
+
+def test_recovered_response_retry_keeps_usage_totals_and_resume(extraction_run, monkeypatch):
+    config, workspace, state = extraction_run
+    monkeypatch.setattr(retry, "sleep", lambda _: None)
+    state["responses"] = [
+        extractor_reply("The answer is 8"),
+        extractor_reply("Extracted answer: 8\nAnswer format: Integer"),
+    ]
+    directory, metrics = run(config, workspace, run_id="recovered-response")
+    assert len(state["requests"]) == 2
+    assert metrics["overall"]["completed"] == 1
+    assert metrics["overall"]["failures"] == 0
+    assert metrics["overall"]["accuracy"] == 1.0
+    stage = metrics["cost"]["by_stage"]["extraction"]
+    assert stage["calls"] == 2
+    assert stage["unknown_calls"] == 0
+    assert stage["known_cost_usd"] == pytest.approx(2 * 0.00014)
+    assert metrics["cost"]["status"] == "complete"
+    events = [json.loads(line) for line in (directory / "tracker.jsonl").read_text().splitlines()]
+    done = next(event for event in events if event["event"] == "extraction_done")
+    usage = done["data"]["usage"]
+    assert [row["call_id"] for row in usage] == ["mock:extract-1", "mock:extract-2"]
+    assert [row["model"] for row in usage] == ["actual-extractor", "actual-extractor"]
+    assert [(row["input_tokens"], row["output_tokens"]) for row in usage] == [
+        (100, 20),
+        (100, 20),
+    ]
+
+    before_resume = len(state["requests"])
+    _, resumed = run(config, workspace, resume="recovered-response")
+    assert len(state["requests"]) == before_resume
+    assert resumed["overall"] == metrics["overall"]
+    assert resumed["cost"] == metrics["cost"]
+    assert resumed["fingerprint"] == metrics["fingerprint"]
+
+
+@pytest.mark.parametrize(
+    ("content", "finish_reason", "expected"),
+    [
+        pytest.param("The answer is SENTINEL", "stop", "refusal=no_label", id="malformed"),
+        pytest.param("", "stop", "content_chars=0", id="empty"),
+        pytest.param(
+            "Extracted answer: SENTINEL\nAnswer format: String",
+            "length",
+            "finish_reason=length",
+            id="length-parseable",
+        ),
+        pytest.param(
+            "Extracted answer: SENTINEL\nAnswer format: String",
+            "max_tokens",
+            "finish_reason=max_tokens",
+            id="max-tokens-parseable",
+        ),
+    ],
+)
+def test_terminal_response_retry_keeps_usage_totals_and_resume(
+    extraction_run, monkeypatch, content, finish_reason, expected
+):
+    config, workspace, state = extraction_run
+    monkeypatch.setattr(retry, "sleep", lambda _: None)
+    state["responses"] = [
+        extractor_reply(content, finish_reason=finish_reason),
+        extractor_reply(content, finish_reason=finish_reason),
+    ]
+    directory, metrics = run(config, workspace, run_id="terminal-response")
+    assert len(state["requests"]) == 2
+    assert metrics["overall"]["completed"] == 1
+    assert metrics["overall"]["failures"] == 1
+    assert metrics["overall"]["accuracy"] == 0
+    stage = metrics["cost"]["by_stage"]["extraction"]
+    assert stage["calls"] == 2
+    assert stage["unknown_calls"] == 0
+    assert stage["known_cost_usd"] == pytest.approx(2 * 0.00014)
+    events = [json.loads(line) for line in (directory / "tracker.jsonl").read_text().splitlines()]
+    failed = next(event for event in events if event["event"] == "extraction_failed")
+    assert expected in failed["data"]["error"]
+    assert "SENTINEL" not in failed["data"]["error"]
+    usage = failed["data"]["usage"]
+    assert [row["call_id"] for row in usage] == ["mock:extract-1", "mock:extract-2"]
+    assert [row["model"] for row in usage] == ["actual-extractor", "actual-extractor"]
+    assert [(row["input_tokens"], row["output_tokens"]) for row in usage] == [
+        (100, 20),
+        (100, 20),
+    ]
+    assert "SENTINEL" not in (directory / "tracker.jsonl").read_text()
+
+    before_resume = len(state["requests"])
+    _, resumed = run(config, workspace, resume="terminal-response")
+    assert len(state["requests"]) == before_resume
+    assert resumed["overall"] == metrics["overall"]
+    assert resumed["cost"] == metrics["cost"]

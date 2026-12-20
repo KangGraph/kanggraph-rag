@@ -37,6 +37,32 @@ def preamble_body():
     }
 
 
+def provider_body(
+    request_id,
+    content,
+    *,
+    model="returned-model",
+    finish_reason="stop",
+    prompt_tokens=100,
+    completion_tokens=20,
+    cost=0.001,
+    reasoning_tokens=0,
+):
+    return {
+        "id": request_id,
+        "model": model,
+        "choices": [
+            {"message": {"content": content}, "finish_reason": finish_reason},
+        ],
+        "usage": {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "cost": cost,
+            "completion_tokens_details": {"reasoning_tokens": reasoning_tokens},
+        },
+    }
+
+
 @pytest.fixture
 def retry_hooks(monkeypatch):
     """Inject the retry wait and jitter, so assertions are deterministic and nothing sleeps."""
@@ -46,7 +72,7 @@ def retry_hooks(monkeypatch):
     return waits
 
 
-def scripted_extractor(monkeypatch, tmp_path, steps):
+def scripted_extractor(monkeypatch, tmp_path, steps, *, options=None):
     """An extractor whose client plays ``steps``, then one valid reply; returns the request log."""
     monkeypatch.setenv("TEST_EXTRACTOR_URL", "https://fixture.invalid/v1")
     monkeypatch.setenv("TEST_EXTRACTOR_KEY", "synthetic-key")
@@ -66,6 +92,7 @@ def scripted_extractor(monkeypatch, tmp_path, steps):
             "provider": "mock",
             "base_url_env": "TEST_EXTRACTOR_URL",
             "api_key_env": "TEST_EXTRACTOR_KEY",
+            **(options or {}),
         },
         tmp_path,
         client=client,
@@ -178,21 +205,337 @@ def test_router_safety_preamble_on_every_attempt_is_terminal_with_per_attempt_us
     assert "ds_safety" not in str(error.value)
 
 
-def test_ordinary_malformed_reply_is_terminal_on_the_first_attempt(
+def test_ordinary_malformed_reply_is_retried_once_and_recovers(monkeypatch, tmp_path, retry_hooks):
+    malformed = provider_body("bad-1", "The answer is 8", model="returned-bad")
+    valid = provider_body(
+        "good-2",
+        "Extracted answer: 8\nAnswer format: Integer",
+        model="returned-good",
+        prompt_tokens=120,
+        completion_tokens=10,
+        cost=0.002,
+    )
+    extractor, client, requests = scripted_extractor(
+        monkeypatch,
+        tmp_path,
+        [httpx.Response(200, json=malformed), httpx.Response(200, json=valid)],
+        options={"reported_cost_policy": "usd_assumed"},
+    )
+    with client:
+        parsed = extractor.extract("q", "8")
+
+    assert parsed.answer == "8"
+    assert len(requests) == 2
+    assert retry_hooks == [1.5]
+    assert [usage.call_id for usage in parsed.usage] == ["mock:bad-1", "mock:good-2"]
+    assert [usage.model for usage in parsed.usage] == ["returned-bad", "returned-good"]
+    assert [(u.input_tokens, u.output_tokens) for u in parsed.usage] == [(100, 20), (120, 10)]
+    assert [usage.reported_cost for usage in parsed.usage] == [0.001, 0.002]
+    assert [usage.cost_usd for usage in parsed.usage] == [0.001, 0.002]
+    assert {usage.cost_basis for usage in parsed.usage} == {"provider_usd_assumed"}
+    assert {usage.status for usage in parsed.usage} == {"estimated"}
+
+
+def test_malformed_reply_twice_is_terminal_with_each_attempt_usage(
     monkeypatch, tmp_path, retry_hooks
 ):
-    malformed = dict(SUCCESS_BODY, choices=[{"message": {"content": "The answer is 8"}}])
+    first = provider_body("bad-1", "The answer is SENTINEL-ONE", model="returned-a")
+    second = provider_body("bad-2", "The answer is SENTINEL-TWO", model="returned-b")
     extractor, client, requests = scripted_extractor(
-        monkeypatch, tmp_path, [httpx.Response(200, json=malformed)]
+        monkeypatch,
+        tmp_path,
+        [httpx.Response(200, json=first), httpx.Response(200, json=second)],
+        options={"reported_cost_policy": "usd_assumed"},
     )
     with client, pytest.raises(StageError) as error:
         extractor.extract("q", "8")
 
-    # Without a safety marker the reply is the model's own fault, so it costs exactly one call.
-    assert len(requests) == 1
-    assert len(error.value.usage) == 1
-    assert retry_hooks == []
+    # The scripted fallback valid reply is never reached: only one response retry is allowed.
+    assert len(requests) == 2
+    assert retry_hooks == [1.5]
     assert error.value.retryable is False
+    assert len(error.value.usage) == 2
+    assert [usage.call_id for usage in error.value.usage] == ["mock:bad-1", "mock:bad-2"]
+    assert [usage.model for usage in error.value.usage] == ["returned-a", "returned-b"]
+    assert [usage.reported_cost for usage in error.value.usage] == [0.001, 0.001]
+    for leaked in ("SENTINEL-ONE", "SENTINEL-TWO", "The answer is"):
+        assert leaked not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["", None, [{"type": "text", "text": "SENTINEL"}]],
+    ids=["empty", "null", "non-text-list"],
+)
+def test_empty_or_nontext_reply_retries_once_and_recovers(
+    monkeypatch, tmp_path, retry_hooks, content
+):
+    first = provider_body(
+        "empty-1",
+        content,
+        model="returned-empty",
+        prompt_tokens=40,
+        completion_tokens=0,
+        cost=0.0002,
+    )
+    valid = provider_body(
+        "good-2",
+        "Extracted answer: 8\nAnswer format: Integer",
+        model="returned-good",
+        prompt_tokens=120,
+        completion_tokens=10,
+        cost=0.002,
+    )
+    extractor, client, requests = scripted_extractor(
+        monkeypatch,
+        tmp_path,
+        [httpx.Response(200, json=first), httpx.Response(200, json=valid)],
+        options={"reported_cost_policy": "usd_assumed"},
+    )
+    with client:
+        parsed = extractor.extract("q", "8")
+
+    assert parsed.answer == "8"
+    assert len(requests) == 2
+    assert retry_hooks == [1.5]
+    assert [usage.call_id for usage in parsed.usage] == ["mock:empty-1", "mock:good-2"]
+    assert parsed.usage[0].model == "returned-empty"
+    assert parsed.usage[0].input_tokens == 40
+    assert parsed.usage[0].output_tokens == 0
+    assert parsed.usage[0].cost_usd == 0.0002
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["", None, [{"type": "text", "text": "SENTINEL"}]],
+    ids=["empty", "null", "non-text-list"],
+)
+def test_empty_or_nontext_reply_twice_is_terminal(monkeypatch, tmp_path, retry_hooks, content):
+    first = provider_body("empty-1", content, model="returned-a", cost=0.0002)
+    second = provider_body("empty-2", content, model="returned-b", cost=0.0003)
+    extractor, client, requests = scripted_extractor(
+        monkeypatch,
+        tmp_path,
+        [httpx.Response(200, json=first), httpx.Response(200, json=second)],
+        options={"reported_cost_policy": "usd_assumed"},
+    )
+    with client, pytest.raises(StageError) as error:
+        extractor.extract("q", "8")
+
+    assert len(requests) == 2
+    assert retry_hooks == [1.5]
+    assert error.value.retryable is False
+    assert len(error.value.usage) == 2
+    assert [usage.cost_usd for usage in error.value.usage] == [0.0002, 0.0003]
+    assert "content_chars=0" in str(error.value)
+    assert "refusal=no_label" in str(error.value)
+    assert "SENTINEL" not in str(error.value)
+
+
+@pytest.mark.parametrize("finish_reason", ["length", "max_tokens"])
+def test_parseable_truncated_reply_fails_closed_and_retries_once(
+    monkeypatch, tmp_path, retry_hooks, finish_reason
+):
+    truncated = provider_body(
+        "cut-1",
+        "Extracted answer: 10\nAnswer format: Integer",
+        model="returned-cut",
+        finish_reason=finish_reason,
+        prompt_tokens=200,
+        completion_tokens=100,
+        cost=0.003,
+    )
+    valid = provider_body(
+        "good-2",
+        "Extracted answer: 8\nAnswer format: Integer",
+        model="returned-good",
+        prompt_tokens=120,
+        completion_tokens=10,
+        cost=0.002,
+    )
+    extractor, client, requests = scripted_extractor(
+        monkeypatch,
+        tmp_path,
+        [httpx.Response(200, json=truncated), httpx.Response(200, json=valid)],
+        options={"reported_cost_policy": "usd_assumed"},
+    )
+    with client:
+        parsed = extractor.extract("q", "8")
+
+    # The first reply had parseable labels but was truncated, so its answer is never accepted.
+    assert parsed.answer == "8"
+    assert len(requests) == 2
+    assert retry_hooks == [1.5]
+    assert [usage.call_id for usage in parsed.usage] == ["mock:cut-1", "mock:good-2"]
+    assert parsed.usage[0].input_tokens == 200
+    assert parsed.usage[0].output_tokens == 100
+    assert parsed.usage[0].cost_usd == 0.003
+
+
+@pytest.mark.parametrize("finish_reason", ["length", "max_tokens"])
+def test_parseable_truncated_reply_twice_is_terminal_without_leaking(
+    monkeypatch, tmp_path, retry_hooks, finish_reason
+):
+    first = provider_body(
+        "cut-1",
+        "Extracted answer: SENTINEL-ONE\nAnswer format: String",
+        model="returned-a",
+        finish_reason=finish_reason,
+        cost=0.003,
+    )
+    second = provider_body(
+        "cut-2",
+        "Extracted answer: SENTINEL-TWO\nAnswer format: String",
+        model="returned-b",
+        finish_reason=finish_reason,
+        cost=0.004,
+    )
+    extractor, client, requests = scripted_extractor(
+        monkeypatch,
+        tmp_path,
+        [httpx.Response(200, json=first), httpx.Response(200, json=second)],
+        options={"reported_cost_policy": "usd_assumed"},
+    )
+    with client, pytest.raises(StageError) as error:
+        extractor.extract("q", "8")
+
+    assert len(requests) == 2
+    assert retry_hooks == [1.5]
+    assert error.value.retryable is False
+    assert len(error.value.usage) == 2
+    assert [usage.call_id for usage in error.value.usage] == ["mock:cut-1", "mock:cut-2"]
+    assert [usage.cost_usd for usage in error.value.usage] == [0.003, 0.004]
+    assert "truncated" in str(error.value)
+    assert f"finish_reason={finish_reason}" in str(error.value)
+    for leaked in ("SENTINEL-ONE", "SENTINEL-TWO", "Extracted answer"):
+        assert leaked not in str(error.value)
+
+
+@pytest.mark.parametrize("kind", ["malformed-first", "transients-first"])
+def test_response_retry_shares_the_global_four_attempt_ceiling(
+    monkeypatch, tmp_path, retry_hooks, kind
+):
+    malformed = httpx.Response(
+        200, json=provider_body("bad", "The answer is SENTINEL", model="returned-bad")
+    )
+    reset = httpx.ConnectError("reset")
+    if kind == "malformed-first":
+        steps = [malformed, reset, reset, malformed]
+    else:
+        steps = [reset, reset, reset, malformed]
+    extractor, client, requests = scripted_extractor(monkeypatch, tmp_path, steps)
+    with client, pytest.raises(StageError) as error:
+        extractor.extract("q", "8")
+
+    # One response retry plus transient retries share the same ceiling of four paid attempts.
+    assert len(requests) == 4
+    assert len(error.value.usage) == 4
+    assert retry_hooks == [1.5, 6.0, 12.0]
+    assert error.value.retryable is False
+    assert "SENTINEL" not in str(error.value)
+
+
+def test_safety_retry_records_enriched_usage_and_charge_for_every_attempt(
+    monkeypatch, tmp_path, retry_hooks
+):
+    first = preamble_body()
+    first.update(
+        id="pre-1",
+        model="returned-preamble-1",
+        usage={"prompt_tokens": 50, "completion_tokens": 5, "cost": 0.0005},
+    )
+    second = preamble_body()
+    second.update(
+        id="pre-2",
+        model="returned-preamble-2",
+        usage={"prompt_tokens": 60, "completion_tokens": 6, "cost": 0.0006},
+    )
+    valid = provider_body(
+        "good-3",
+        "Extracted answer: 8\nAnswer format: Integer",
+        model="returned-good",
+        prompt_tokens=120,
+        completion_tokens=10,
+        cost=0.002,
+    )
+    extractor, client, requests = scripted_extractor(
+        monkeypatch,
+        tmp_path,
+        [
+            httpx.Response(200, json=first),
+            httpx.Response(200, json=second),
+            httpx.Response(200, json=valid),
+        ],
+        options={"reported_cost_policy": "usd_assumed"},
+    )
+    with client:
+        parsed = extractor.extract("Which value?", "The value is 8.")
+
+    assert parsed.answer == "8"
+    assert len(requests) == 3
+    assert retry_hooks == [1.5, 6.0]
+    assert [usage.call_id for usage in parsed.usage] == ["mock:pre-1", "mock:pre-2", "mock:good-3"]
+    assert [usage.model for usage in parsed.usage] == [
+        "returned-preamble-1",
+        "returned-preamble-2",
+        "returned-good",
+    ]
+    assert [(u.input_tokens, u.output_tokens) for u in parsed.usage] == [
+        (50, 5),
+        (60, 6),
+        (120, 10),
+    ]
+    assert [usage.cost_usd for usage in parsed.usage] == [0.0005, 0.0006, 0.002]
+    assert {usage.cost_basis for usage in parsed.usage} == {"provider_usd_assumed"}
+
+
+def test_retry_reuses_the_exact_payload_without_gold_labels(monkeypatch, tmp_path, retry_hooks):
+    monkeypatch.setenv("TEST_EXTRACTOR_URL", "https://fixture.invalid/v1")
+    monkeypatch.setenv("TEST_EXTRACTOR_KEY", "synthetic-key")
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(200, json=provider_body("bad-1", "The answer is SENTINEL"))
+        return httpx.Response(
+            200,
+            json=provider_body("good-2", "Extracted answer: 8\nAnswer format: Integer"),
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        extractor = OpenAICompatibleExtractor(
+            {
+                "model": "configured-cheap-model",
+                "provider": "mock",
+                "base_url_env": "TEST_EXTRACTOR_URL",
+                "api_key_env": "TEST_EXTRACTOR_KEY",
+                "request_parameters": {"max_tokens": 256, "temperature": 0},
+            },
+            tmp_path,
+            client=client,
+        )
+        assert extractor.extract("Which value?", "The value is 8.").answer == "8"
+
+    assert len(requests) == 2
+    payloads = [json.loads(request.content) for request in requests]
+    expected = {
+        "model": "configured-cheap-model",
+        "messages": [
+            {"role": "user", "content": extractor.prompt},
+            {
+                "role": "assistant",
+                "content": "\n\nQuestion:Which value?\nAnalysis:The value is 8.\n",
+            },
+        ],
+        "max_tokens": 256,
+        "temperature": 0,
+    }
+    assert payloads == [expected, expected]
+    serialized = requests[0].content.decode()
+    for forbidden in ("reference_answer", "gold_pages", "gold_label", "SENTINEL"):
+        assert forbidden not in serialized
+    assert retry_hooks == [1.5]
 
 
 @pytest.mark.parametrize("valid", [True, False])

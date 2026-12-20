@@ -1278,13 +1278,17 @@ def _validate_worker_answer(
 
 
 def _retrieved_private_citations(
-    retrieved: Sequence[Any], documents: Sequence[WorkerDocument]
+    retrieved: Sequence[Any],
+    documents: Sequence[WorkerDocument],
+    *,
+    pre_budget: Sequence[Any] | None = None,
 ) -> list[PrivateCitation]:
-    """Map the prepared context chunks to validated worker citations in rank order."""
+    """Map final delivered chunks to validated canonical worker citations in rank order."""
     evidence = {chunk.id: (document, chunk) for document in documents for chunk in document.chunks}
     worker_citations: list[WorkerCitation] = []
     try:
         ordered = sorted(retrieved, key=lambda item: item.rank)
+        canonical = list(pre_budget) if pre_budget is not None else None
     except Exception:
         raise WorkerAPIError(
             502, "invalid_strategy_result", "Retrieval returned invalid citations"
@@ -1296,17 +1300,46 @@ def _retrieved_private_citations(
             raise WorkerAPIError(
                 502, "invalid_strategy_result", "Retrieval returned invalid citations"
             )
-        found = evidence.get(chunk_id)
+        if canonical is None:
+            source = chunk
+        else:
+            rank = getattr(item, "rank", None)
+            matches = [
+                candidate
+                for candidate in canonical
+                if getattr(candidate, "rank", None) == rank
+                and getattr(getattr(candidate, "chunk", None), "id", None) == chunk_id
+            ]
+            if len(matches) != 1:
+                raise WorkerAPIError(
+                    502, "invalid_strategy_result", "Retrieval returned invalid citations"
+                )
+            source = getattr(matches[0], "chunk", None)
+            # The budget may shorten or deduplicate text, never change chunk identity fields.
+            if (
+                getattr(chunk, "doc_id", None) != getattr(source, "doc_id", None)
+                or getattr(chunk, "page", None) != getattr(source, "page", None)
+                or getattr(chunk, "kind", None) != getattr(source, "kind", None)
+            ):
+                raise WorkerAPIError(
+                    502, "invalid_strategy_result", "Retrieval returned invalid citations"
+                )
+        source_id = getattr(source, "id", None)
+        if not isinstance(source_id, str):
+            raise WorkerAPIError(
+                502, "invalid_strategy_result", "Retrieval returned invalid citations"
+            )
+        found = evidence.get(source_id)
         if found is None:
             raise WorkerAPIError(
                 502, "invalid_strategy_result", "Retrieval returned invalid citations"
             )
         document, stored = found
         if (
-            getattr(chunk, "doc_id", None) != document.document_id[:12]
-            or getattr(chunk, "page", None) != stored.page
-            or getattr(chunk, "kind", None) != stored.kind
-            or getattr(chunk, "text", None) != stored.text
+            getattr(source, "doc_id", None) != document.document_id[:12]
+            or getattr(source, "page", None) != stored.page
+            or getattr(source, "kind", None) != stored.kind
+            or getattr(source, "text", None) != stored.text
         ):
             raise WorkerAPIError(
                 502, "invalid_strategy_result", "Retrieval returned invalid citations"
@@ -1546,7 +1579,9 @@ def _ask_private_stream(
             telemetry["error_code"] = mapped.code
             raise mapped from None
         if prepared is not None:
-            sources = _retrieved_private_citations(prepared.retrieved, documents)
+            sources = _retrieved_private_citations(
+                prepared.retrieved, documents, pre_budget=prepared.pre_budget
+            )
         else:
             assert fallback_answer is not None
             sources = [
@@ -1696,7 +1731,8 @@ def _render_pdf_png(
         scale = min(2.0, 2400.0 / max(area_width, area_height))
         if not math.isfinite(scale) or scale <= 0:
             raise WorkerAPIError(502, "crop_failed", "Document crop could not be created")
-        bitmap = page.render(scale=scale, crop=crop)
+        # pypdfium2 accepts a fractional scale even though its stub types it as int.
+        bitmap = page.render(scale=cast(Any, scale), crop=crop)
         image = bitmap.to_pil()
         output = io.BytesIO()
         image.save(output, format="PNG")

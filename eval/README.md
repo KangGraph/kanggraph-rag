@@ -81,9 +81,10 @@ Run outputs: `config.resolved.yaml`, `manifest.json`, **one `tracker.jsonl`**, `
 Resume checks configuration, manifest, code, and plugin resource fingerprints. A stored pipeline response is reused after an interruption before extraction; a stored extraction is reused before scoring. Completed/terminal-failed questions are skipped. Retrying a terminal failure requires a new run in this version. Each question contributes one final result; unique call IDs retain all known retry costs. An interrupted in-flight call is recorded as having an unknown outcome, and an attempt that started without a terminal event already counts as unknown when the interrupted invocation exports its report. Exactly-once external billing is not promised. Live runs allow one paid attempt per stage, so a stopped preparation or in-flight answer/extraction attempt may be terminal: resume marks it unknown and does not rebuy it automatically, and recovery needs a new run. Only one process can write a run tracker; an incomplete last line can be recovered, but corruption in a complete line is rejected.
 
 The OpenAI-compatible extractor also fingerprints its resolved endpoint, requested model,
-effective generation parameters and prompt. Changing the endpoint environment variable requires
-a new run, even if the YAML is unchanged. Only an endpoint digest is stored; raw endpoint values
-and API keys are excluded from extractor metadata. Rotating the API key does not invalidate resume.
+effective generation parameters, prompt, cost policy and explicit extractor `policy_version`.
+Changing the endpoint environment variable or policy version requires a new run, even if the YAML
+is unchanged. Only an endpoint digest is stored; raw endpoint values and API keys are excluded
+from extractor metadata. Rotating the API key does not invalidate resume.
 
 ## Metrics and provenance
 
@@ -102,8 +103,16 @@ and API keys are excluded from extractor metadata. Rotating the API key does not
 
 The official extraction prompt is pinned in `../src/kanggraph_rag/eval/resources/extraction_prompt.md`.
 `OpenAICompatibleExtractor` has mock transport coverage and a separate manual calibration script.
-Malformed usage records a failed extraction while retaining any valid reported charge. Usage logs
-separate `model_requested` from the actual response `model`; `metrics.json` summarizes both.
+Malformed usage records a failed extraction while retaining any valid reported charge and is
+never retried. Usage logs separate `model_requested` from the actual response `model`;
+`metrics.json` summarizes both. An empty/non-text reply, strict parse failure or truncated reply
+(`finish_reason` `length`/`max_tokens`, even if the visible fields parse) gets at most one
+additional evaluator response attempt inside the existing four-attempt ceiling, with no nested
+retries; transient and router-safety retries keep their existing behavior. Each question makes
+at most four paid extraction calls, and each attempt keeps its own call ID, reported model, tokens
+and charge when present. All attempt rows remain on recovery and terminal failure, so a retry adds
+cost even when it recovers the answer. Valid answers are never retried or rejected based on score
+or gold labels, so accepted outputs and final accuracy can still vary between runs.
 An inexpensive extractor must be configured, checked, and identified in live reports; using
 DeepSeek differs from the original GPT-4o protocol. Operational errors are scored zero and never
 treated as successful abstention. Passing eight checks is not broad benchmark validation.
@@ -175,6 +184,11 @@ inventory/caption identities include the caption provider, endpoint, model, prom
 The evaluator fingerprints provider/endpoint separately and omits keys. This implementation was
 verified only by local fake tests and a bounded synthetic Go smoke; no full benchmark or private
 corpus was sent through Go here.
+
+The approved R4 Go selective-OCR baseline (`ca70690`) across C, Hybrid and B, including its
+recorded vs supplemental-recovered results, hashes, offline validation and deferred ranking/
+abstention changes, is documented in [R4 baseline](docs/r4-baseline.md). Its ignored local freeze
+and offline verifier live under `eval/runs/series-go-ca70690-r4/baseline/`.
 
 ## Extend and integrate
 
@@ -332,7 +346,13 @@ files against the original run before starting. The adapter checks the manifest,
 requires the original inventories and validates Hybrid vectors without rebuilding
 them. Missing inputs stop preparation. Source labels are supplied by the operator.
 Keep the original Vector scores as historical results when generation or evaluation
-settings differ. Compare new C and Hybrid runs separately.
+settings differ. Compare new C and Hybrid runs separately. The `parser_identity` value must
+name the frozen scope explicitly and is checked verbatim; do not edit or relabel an old
+identity to bypass a miss. The bounded Docling parser uses a newer identity than historical
+R4 (`inventory=2`, unbounded fallback), so R4 frozen inventories remain historical inputs and
+need an explicit new preparation scope/run (with approved caps) before reuse; no preparation
+runs automatically and no live rebuild is triggered by deploying or documenting this code.
+LlamaParse's legacy cache identity is unchanged, so its stored inventories remain usable.
 
 ### Freezing a graph extraction cache for C then Hybrid
 

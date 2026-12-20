@@ -77,7 +77,7 @@ import math
 import re
 import sqlite3
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -144,6 +144,7 @@ _RELATION_IRI = {
     "depicts": kg.DEPICTS,
     "explains": kg.EXPLAINS,
 }
+_TRACE_CANDIDATE_LIMIT = 50
 
 
 def _name_tokens(name: str) -> frozenset[str]:
@@ -264,6 +265,9 @@ class GraphRetriever:
         self._entity_names_cache: tuple[dict[str, list[str]], dict[str, list[str]]] | None = None
         self._derived_links: dict[str, tuple[str, tuple[str, ...]]] = {}
         self._derived_steps: list[dict[str, Any]] = []
+        self._keyword_diag: dict[str, Any] = {}
+        self._expansion_cutoff: dict[str, Any] = {}
+        self._context_diag: dict[str, Any] = {}
 
     def retrieve(
         self,
@@ -271,6 +275,7 @@ class GraphRetriever:
         *,
         question_id: str | None = None,
         vector_seeds: Sequence[RetrievedChunk] | None = None,
+        vector_trace: Mapping[str, Any] | None = None,
     ) -> list[RetrievedChunk]:
         with self.tracker.stage(
             "graph_retrieve", question_id=question_id, documents=len(self.documents)
@@ -280,6 +285,8 @@ class GraphRetriever:
             self._derived_links = self._derive_cross_document_links(primary)
             question_anchors = [f"{kind} {number}" for kind, number in anchors(question)]
             fusion = None
+            context_selection = None
+            vector_candidates = None
             if vector_seeds is None:
                 analysis, mode = analyse_question(
                     question, self.config, self.tracker, llm=self._llm, question_id=question_id
@@ -290,6 +297,7 @@ class GraphRetriever:
                 nodes = self._expand(seeds)
                 ranked = sorted(nodes.values(), key=lambda node: node.key)
                 selected, unresolved = self._context(ranked, question)
+                context_selection = self._context_diag
             else:
                 with self.tracker.stage(
                     "question_analysis", question_id=question_id, mode="deterministic"
@@ -298,6 +306,11 @@ class GraphRetriever:
                     analysis_meta.update(entity_count=len(analysis.entities), fallback_reason=None)
                 kg_seeds, kg_report = self._seeds(question, analysis)
                 vector_nodes, vector_report = self._vector_seeds(vector_seeds)
+                vector_candidates = (
+                    dict(vector_trace)
+                    if vector_trace is not None
+                    else self._vector_seed_trace(vector_seeds)
+                )
                 seeds = self._merge_seeds(kg_seeds, vector_nodes)
                 # Report the vector seed nodes that survived the shared node cap.
                 vector_report["vector"]["seeds"] = sum(
@@ -313,7 +326,9 @@ class GraphRetriever:
                 vector_chunks = [hit["chunk_id"] for hit in vector_report["vector"]["seed_chunks"]]
                 fused = self._fuse_chunks(vector_chunks, graph_chunks, graph_nodes)
                 cap = min(self.settings.max_nodes, self.config.retrieval.top_k)
+                before_reserve = [entry.chunk_id for entry in fused]
                 fused = self._reserve_vector_neighbour(fused, ranked, vector_chunks, cap)
+                reserved_vector_neighbour = [entry.chunk_id for entry in fused] != before_reserve
                 fused_context = [entry.chunk_id for entry in fused[:cap]]
                 # The context pure Configuration C would read, from graph-native nodes only. It
                 # decides which documents the graph has evidence in, not what the answer reads.
@@ -322,13 +337,34 @@ class GraphRetriever:
                 )
                 self._resolved_chunks = resolved
                 selected = self._reserve_documents(fused_context, graph_context, cap)
+                selected_set = set(selected)
+                fused_context_set = set(fused_context)
+
+                def fusion_status(chunk_id: str) -> dict[str, Any]:
+                    selected_now = chunk_id in selected_set
+                    if selected_now:
+                        reason = None
+                    elif chunk_id in fused_context_set:
+                        reason = "document_reserve"
+                    else:
+                        reason = "fusion_cap"
+                    return {"selected": selected_now, "cutoff_reason": reason}
+
                 vector_scores = {
                     hit["chunk_id"]: hit["score"] for hit in vector_report["vector"]["seed_chunks"]
                 }
                 fusion = {
                     "method": "deduplicated_best_rank",
+                    "cap": cap,
+                    "selected_chunk_ids": selected,
+                    "vector_neighbour_reserved": reserved_vector_neighbour,
                     "vector": [
-                        {"chunk_id": chunk_id, "rank": rank, "score": vector_scores[chunk_id]}
+                        {
+                            "chunk_id": chunk_id,
+                            "rank": rank,
+                            "score": vector_scores[chunk_id],
+                            **fusion_status(chunk_id),
+                        }
                         for rank, chunk_id in enumerate(dict.fromkeys(vector_chunks), start=1)
                     ],
                     "graph": [
@@ -340,6 +376,7 @@ class GraphRetriever:
                             "quality": graph_nodes[chunk_id].quality,
                             "hop": graph_nodes[chunk_id].hop,
                             "evidence_edge": not graph_nodes[chunk_id].bare_edge,
+                            **fusion_status(chunk_id),
                         }
                         for rank, chunk_id in enumerate(dict.fromkeys(graph_chunks), start=1)
                     ],
@@ -357,6 +394,7 @@ class GraphRetriever:
                             "vector_rank": entry.vector_rank,
                             "graph_rank": entry.graph_rank,
                             "explicit_anchor": entry.explicit_anchor,
+                            **fusion_status(entry.chunk_id),
                         }
                         for rank, entry in enumerate(fused, start=1)
                     ],
@@ -371,7 +409,16 @@ class GraphRetriever:
                     for source in seed_sources
                 },
                 "expansions": self._expansions,
+                "expansion_cutoff": self._expansion_cutoff,
                 "node_count": len(nodes),
+                "limits": {
+                    "top_k": self.config.retrieval.top_k,
+                    "context_chunk_cap": min(self.settings.max_nodes, self.config.retrieval.top_k),
+                    "max_nodes": self.settings.max_nodes,
+                    "max_seeds": self.settings.max_seeds,
+                    "hops": self.settings.hops,
+                    "fts_limit": self.settings.fts_limit,
+                },
                 "ranked": [
                     {
                         "node": node.iri,
@@ -399,6 +446,10 @@ class GraphRetriever:
             }
             if fusion is not None:
                 trace["fusion"] = fusion
+            if context_selection is not None:
+                trace["context_selection"] = context_selection
+            if vector_candidates is not None:
+                trace["vector_candidates"] = vector_candidates
             self.trace = trace
             meta.update(
                 analysis_mode=question_analysis["mode"],
@@ -515,6 +566,7 @@ class GraphRetriever:
 
         terms = content_words(question)
         hits = self._keyword_hits(terms)
+        keyword_diag = dict(self._keyword_diag)
         seen_chunks: set[str] = set()
         for hit_order, chunk_id in enumerate(hits):
             if per_source["keyword"] >= self.settings.max_seeds:
@@ -579,13 +631,24 @@ class GraphRetriever:
         counted = {
             source: sum(1 for node in selected if node.source == source) for source in per_source
         }
+        keyword_seeded_chunks = [
+            node.chunk_id
+            for node in selected
+            if node.source == "keyword" and node.chunk_id is not None
+        ]
         report = {
             "name": {
                 "candidates": candidates,
                 "entity_names": len(known_names),
                 "seeds": counted["name"],
             },
-            "keyword": {"terms": list(terms), "matches": len(hits), "seeds": counted["keyword"]},
+            "keyword": {
+                "terms": list(terms),
+                "matches": len(hits),
+                "seeds": counted["keyword"],
+                "seeded_chunk_ids": keyword_seeded_chunks,
+                **keyword_diag,
+            },
             "anchor": {
                 "anchors": [f"{kind} {number}" for kind, number in anchored],
                 "seeds": counted["anchor"],
@@ -604,7 +667,8 @@ class GraphRetriever:
         seed_limit = min(self.settings.max_seeds, self.settings.max_nodes)
         vector_hits: list[dict[str, Any]] = []
         for hit in ordered:
-            canonical = self._chunk_by_id.get(getattr(hit.chunk, "id", None))
+            chunk_key = getattr(hit.chunk, "id", None)
+            canonical = self._chunk_by_id.get(chunk_key) if isinstance(chunk_key, str) else None
             if (
                 canonical is None
                 or canonical != hit.chunk
@@ -654,10 +718,33 @@ class GraphRetriever:
         return sorted(seeds.values(), key=lambda node: node.key), {
             "vector": {
                 "matches": len(retrieved),
+                "input_total": len(ordered),
                 "seed_chunks": vector_hits,
                 "seeds": len(seeds),
                 "limit": seed_limit,
             }
+        }
+
+    def _vector_seed_trace(self, retrieved: Sequence[RetrievedChunk]) -> dict[str, Any]:
+        ordered = sorted(retrieved, key=lambda item: item.rank)
+        limit = _TRACE_CANDIDATE_LIMIT
+        return {
+            "method": "vector",
+            "requested_top_k": None,
+            "candidate_limit": limit,
+            "input_total": len(ordered),
+            "candidates": [
+                {
+                    "chunk_id": item.chunk.id,
+                    "page": item.chunk.page,
+                    "kind": item.chunk.kind,
+                    "rank": item.rank,
+                    "score": float(item.score),
+                }
+                for item in ordered[:limit]
+            ],
+            "truncated": len(ordered) > limit,
+            "deeper_ranks": "unavailable",
         }
 
     def _merge_seeds(self, kg_seeds: Sequence[_Node], vector_nodes: Sequence[_Node]) -> list[_Node]:
@@ -1040,9 +1127,24 @@ class GraphRetriever:
         Hits are one best chunk per page, so a page with several matching blocks or assets does
         not spend the bounded keyword seed budget more than once.
         """
+        if not terms:
+            self._keyword_diag = {
+                "candidate_limit": self.settings.fts_limit,
+                "candidates": [],
+                "candidate_total": 0,
+                "candidates_truncated": False,
+                "hit_limit_reached": False,
+                "row_limit": self.settings.fts_limit * 10,
+                "rows_returned": 0,
+                "row_limit_reached": False,
+                "seed_cap": self.settings.max_seeds,
+            }
+            return []
+        row_limit = self.settings.fts_limit * 10
+        rows = self._fts_order(terms, row_limit)
         hits: list[str] = []
         seen_pages: set[tuple[str, int]] = set()
-        for chunk_id in self._fts_order(terms, self.settings.fts_limit * 10):
+        for chunk_id in rows:
             chunk = self._chunk_by_id.get(chunk_id)
             if chunk is None:
                 continue
@@ -1053,6 +1155,25 @@ class GraphRetriever:
             hits.append(chunk_id)
             if len(hits) >= self.settings.fts_limit:
                 break
+        self._keyword_diag = {
+            "candidate_limit": self.settings.fts_limit,
+            "candidates": [
+                {
+                    "chunk_id": chunk_id,
+                    "page": self._chunk_by_id[chunk_id].page,
+                    "rank": rank,
+                    "within_seed_cap": rank <= self.settings.max_seeds,
+                }
+                for rank, chunk_id in enumerate(hits[:_TRACE_CANDIDATE_LIMIT], start=1)
+            ],
+            "candidate_total": len(hits),
+            "candidates_truncated": len(hits) > _TRACE_CANDIDATE_LIMIT,
+            "hit_limit_reached": len(hits) >= self.settings.fts_limit,
+            "row_limit": row_limit,
+            "rows_returned": len(rows),
+            "row_limit_reached": len(rows) >= row_limit,
+            "seed_cap": self.settings.max_seeds,
+        }
         return hits
 
     def _rerank_bm25(self, chunk_ids: Sequence[str], question: str) -> list[str]:
@@ -1081,6 +1202,8 @@ class GraphRetriever:
         self._vector_reached = set(seed_iris)
         self._vector_expanded = set()
         derived_edges: list[tuple[str, str]] = []
+        refused: list[dict[str, Any]] = []
+        refused_count = 0
         frontier = sorted(seeds, key=lambda node: node.key)
         for hop in range(1, self.settings.hops + 1):
             if not frontier:
@@ -1140,7 +1263,20 @@ class GraphRetriever:
             added: list[tuple[_Node, _Node, str]] = []
             for node, parent, template in sorted(candidates.values(), key=lambda item: item[0].key):
                 if len(nodes) >= self.settings.max_nodes:
-                    break
+                    refused_count += 1
+                    if len(refused) < _TRACE_CANDIDATE_LIMIT:
+                        refused.append(
+                            {
+                                "node": node.iri,
+                                "hop": hop,
+                                "template": template,
+                                "source": node.source,
+                                "parent": parent.iri,
+                                "derived": template == DERIVED_SAME_AS_TEMPLATE,
+                                "reason": "max_nodes",
+                            }
+                        )
+                    continue
                 nodes[node.iri] = node
                 added.append((node, parent, template))
             # A derived sameAs link is an identity alias across selected documents. Follow its
@@ -1182,7 +1318,20 @@ class GraphRetriever:
                     closure_candidates.values(), key=lambda item: item[0].key
                 ):
                     if len(nodes) >= self.settings.max_nodes:
-                        break
+                        refused_count += 1
+                        if len(refused) < _TRACE_CANDIDATE_LIMIT:
+                            refused.append(
+                                {
+                                    "node": node.iri,
+                                    "hop": node.hop,
+                                    "template": template,
+                                    "source": node.source,
+                                    "parent": parent.iri,
+                                    "derived": True,
+                                    "reason": "max_nodes",
+                                }
+                            )
+                        continue
                     nodes[node.iri] = node
                     if parent.iri in self._vector_reached:
                         self._vector_reached.add(node.iri)
@@ -1228,7 +1377,9 @@ class GraphRetriever:
             if target_iri not in nodes:
                 continue
             # One trace step per undirected pair; the first traversal orients source -> target.
-            pair = tuple(sorted((source_iri, target_iri)))
+            pair: tuple[str, str] = (
+                (source_iri, target_iri) if source_iri <= target_iri else (target_iri, source_iri)
+            )
             if pair in seen_links:
                 continue
             seen_links.add(pair)
@@ -1259,6 +1410,13 @@ class GraphRetriever:
         )
         self._derived_steps = steps
         self._expansions = expansions
+        self._expansion_cutoff = {
+            "node_cap": self.settings.max_nodes,
+            "cap_reached": len(nodes) >= self.settings.max_nodes,
+            "refused_count": refused_count,
+            "refused": refused,
+            "refused_truncated": refused_count > len(refused),
+        }
         return nodes
 
     def _neighbours(self, node: _Node) -> Iterator[tuple[str, str | None, str, str | None]]:
@@ -1479,20 +1637,59 @@ class GraphRetriever:
 
         page_selected = Counter(page_of(chunk_id) for chunk_id, _source in selected)
         ordered: list[str] = []
+        replacements: list[dict[str, str]] = []
         for chunk_id, _source in selected:
             page = page_of(chunk_id)
+            original_chunk_id = chunk_id
             # Explicit asset excerpts and pages contributing several excerpts keep every chunk;
             # only a lone page-text excerpt may yield to a richer excerpt on the same page.
             if page_selected[page] == 1 and self._chunk_by_id[chunk_id].kind == "text":
                 chunk_id = best_page_chunk(chunk_id)
+            if chunk_id != original_chunk_id:
+                replacements.append({"from": original_chunk_id, "to": chunk_id})
             if chunk_id not in ordered:
                 ordered.append(chunk_id)
+        selected_before = [chunk_id for chunk_id, _source in selected]
+        selected_before_set = set(selected_before)
+        ordered_set = set(ordered)
+        candidate_status: list[dict[str, Any]] = []
+        for node, chunk_id, rank in candidates[:_TRACE_CANDIDATE_LIMIT]:
+            selected_now = chunk_id in ordered_set
+            if selected_now:
+                reason = None
+            elif chunk_id in selected_before_set:
+                reason = "same_page_replacement"
+            else:
+                reason = "context_cap"
+            candidate_status.append(
+                {
+                    "node": node.iri,
+                    "node_rank": rank,
+                    "chunk_id": chunk_id,
+                    "source": node.source,
+                    "selected": selected_now,
+                    "reason": reason,
+                }
+            )
+        self._context_diag = {
+            "cap": cap,
+            "candidate_count": len(candidates),
+            "selected_count": len(ordered),
+            "selected_chunk_ids_before_replacement": selected_before[:_TRACE_CANDIDATE_LIMIT],
+            "replacements": replacements,
+            "candidates": candidate_status,
+            "candidates_truncated": len(candidates) > _TRACE_CANDIDATE_LIMIT,
+            "cutoff_count": sum(
+                1 for _node, chunk_id, _rank in candidates if chunk_id not in ordered_set
+            ),
+            "unresolved_count": len(unresolved),
+        }
         if self.settings.rerank == "bm25" and len(ordered) > 1:
             ordered = self._rerank_bm25(ordered, question)
         return ordered, unresolved
 
     def _page_term_matches(
-        self, terms: Sequence[str], pages: Sequence[tuple[str, int]]
+        self, terms: Iterable[str], pages: Iterable[tuple[str, int]]
     ) -> dict[tuple[str, int], set[str]]:
         """Question terms that occur in any chunk on each candidate page."""
         wanted = set(terms)

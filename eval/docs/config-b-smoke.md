@@ -90,10 +90,17 @@ run 08 lost 20 of 200 questions to a single transient provider error each, becau
 retried nothing. `run.max_attempts_per_stage: 1` still means the runner never re-runs a whole
 stage; the bounded retry happens inside one stage attempt, and every answer attempt is its own
 tracked `llm_call` with `attempt` set, so a retry cannot hide a paid call. The evaluator's answer
-extractor makes up to four attempts on a timeout, dropped connection, 5xx or 429 (any other status
-is fatal on the first attempt) with the same 1-2 s, 4-8 s and 8-16 s windows; run 10 lost 5 of 20
-questions to one transport error each because it retried nothing. Each attempt, including a failed
-one, is journaled as its own unknown-cost `usage` row.
+extractor makes up to four attempts on a timeout, dropped connection, 5xx or 429 (any other HTTP
+status is fatal on the first attempt) with the same 1-2 s, 4-8 s and 8-16 s windows; run 10 lost 5 of
+20 questions to one transport error each because it retried nothing. An empty/non-text reply, strict
+parse failure or truncated reply earns one additional response attempt inside that same ceiling, so
+there are no nested retries and no fifth paid extraction call. Malformed usage stays terminal with
+no retry. Every attempt enriches its own call ID, model, tokens and reported charge when present,
+and each attempt is journaled as its own `usage` row; recovery and terminal failure both retain all
+attempt rows, so a recovered question can cost more than a first-attempt success. A valid reply is
+never retried or rejected by score or gold answer, so accepted outputs and final accuracy can still
+vary between runs. The extractor `policy_version` in `describe()` is part of `extractor_metadata`,
+the comparison hash and the resume fingerprint; changing it requires a new run ID.
 
 ### Caption concurrency (opt-in)
 
@@ -143,7 +150,8 @@ comparison, and B and C must use the same value to stay comparable.
 No backend, production storage, database, deployment or KG/hybrid path is touched. For the
 20-question bound, exactly one answer call happens per question plus at most three more for a
 transient failure, and one query embedding; each question's extraction makes one attempt plus at
-most three more for a transient failure. Caption
+most three more under the shared four-attempt ceiling, including at most one response retry for an
+empty/non-text, strict parse failure or truncated reply. Caption
 calls equal the number of visual assets (images, charts, diagrams; tables
 are not captioned) in the selected PDFs, and embedding requests equal the text/table/caption
 chunks summed per document and split by `vector_embedding.batch_size` — so both depend on document

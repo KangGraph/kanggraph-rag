@@ -10,12 +10,16 @@ import ipaddress
 import json
 import math
 import re
+import shutil
+import subprocess
 import threading
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import unquote_to_bytes, urlsplit
@@ -43,7 +47,22 @@ from .docling_parser import (
     pdf_sha256,
 )
 
+# The legacy inventory version is kept for non-Docling providers (especially LlamaParse) so
+# their prepared cache identity stays byte-for-byte identical to origin/main.
 INVENTORY_FORMAT_VERSION = 1
+DOCLING_INVENTORY_FORMAT_VERSION = 3
+VISUAL_FALLBACK_TEXT_CHARS = 200
+VISUAL_FALLBACK_RASTER_COVERAGE = 0.35
+VISUAL_FALLBACK_ASSET_COVERAGE = 0.15
+VISUAL_FALLBACK_OCR_MIN_CHARS = 20
+VISUAL_FALLBACK_OCR_MIN_WORDS = 3
+VISUAL_FALLBACK_OCR_TIMEOUT_S = 30.0
+VISUAL_FALLBACK_OCR_MAX_OUTPUT_BYTES = 64 * 1024
+VISUAL_FALLBACK_OCR_MAX_CHARS = 20_000
+VISUAL_FALLBACK_MAX_PAGE_EDGE_POINTS = 14_400.0
+VISUAL_FALLBACK_MAX_EDGE_PX = 4096
+VISUAL_FALLBACK_MAX_PIXELS = 8_000_000
+VISUAL_FALLBACK_MAX_IMAGE_BYTES = 4 * 1024 * 1024
 CAPTION_PROMPT = (
     "Describe only what is visible in this document figure. Preserve exact labels, numbers, "
     "units, legend entries, axes, and relationships; do not infer missing values. If any text "
@@ -65,6 +84,12 @@ ParsedAssetParts = tuple[
 
 class DoclingCropError(RuntimeError):
     """A figure crop cannot be produced. Its message is built here, so it is log-safe."""
+
+
+@dataclass(frozen=True)
+class _PageRasterProbe:
+    coverage: float
+    text_chars: int
 
 
 def _get(value: Any, key: str, default: Any = None) -> Any:
@@ -144,10 +169,185 @@ def _caption_fingerprint(config: Config) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def _close_streams(*streams: Any) -> None:
+    for stream in streams:
+        if stream is None:
+            continue
+        try:
+            stream.close()
+        except (OSError, ValueError):
+            pass
+
+
+def _stop_process(process: Any, *streams: Any) -> None:
+    try:
+        process.kill()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    try:
+        process.wait(timeout=1.0)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    _close_streams(*streams)
+
+
+def _run_bounded_process(
+    command: Sequence[str],
+    input_bytes: bytes | None,
+    *,
+    timeout_s: float,
+    max_output_bytes: int,
+) -> tuple[int | None, bytes, str | None]:
+    """Run one local tool with bounded stdout memory and a hard timeout.
+
+    The reader stops at ``max_output_bytes`` and kills the child, so an unbounded capture is never
+    materialized. ``input_bytes=None`` closes stdin instead of piping a page image.
+    """
+    try:
+        process = subprocess.Popen(
+            list(command),
+            stdin=subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None, b"", "failed"
+    stdin = process.stdin
+    stdout = process.stdout
+    if stdout is None:
+        _stop_process(process, stdin, stdout)
+        return None, b"", "failed"
+    writer: threading.Thread | None = None
+    if input_bytes is not None and stdin is not None:
+
+        def feed() -> None:
+            try:
+                stdin.write(input_bytes)
+            except (OSError, ValueError):
+                pass
+            finally:
+                try:
+                    stdin.close()
+                except (OSError, ValueError):
+                    pass
+
+        writer = threading.Thread(target=feed, daemon=True)
+        writer.start()
+    chunks: list[bytes] = []
+    total = 0
+    read_error: str | None = None
+    read_done = threading.Event()
+
+    def drain() -> None:
+        nonlocal total, read_error
+        try:
+            reader = getattr(stdout, "read1", None) or stdout.read
+            while True:
+                remaining_bytes = max_output_bytes - total + 1
+                chunk = reader(min(8192, max(1, remaining_bytes)))
+                if not chunk:
+                    return
+                total += len(chunk)
+                if total > max_output_bytes:
+                    read_error = "oversized"
+                    return
+                chunks.append(chunk)
+        except (OSError, ValueError):
+            read_error = "failed"
+        finally:
+            read_done.set()
+
+    threading.Thread(target=drain, daemon=True).start()
+    started = time.monotonic()
+    if not read_done.wait(timeout_s):
+        _stop_process(process, stdin, stdout)
+        return None, b"", "timeout"
+    if read_error is not None:
+        _stop_process(process, stdin, stdout)
+        return None, b"", read_error
+    remaining = timeout_s - (time.monotonic() - started)
+    if remaining <= 0:
+        _stop_process(process, stdin, stdout)
+        return None, b"", "timeout"
+    try:
+        returncode = process.wait(timeout=remaining)
+    except subprocess.TimeoutExpired:
+        _stop_process(process, stdin, stdout)
+        return None, b"", "timeout"
+    except (OSError, ValueError, subprocess.SubprocessError):
+        _stop_process(process, stdin, stdout)
+        return None, b"", "failed"
+    _close_streams(stdin, stdout)
+    if writer is not None:
+        writer.join(timeout=0.1)
+    return returncode, b"".join(chunks), None
+
+
+@lru_cache(maxsize=8)
+def _tesseract_version(binary: str) -> str | None:
+    returncode, output, error = _run_bounded_process(
+        [binary, "--version"],
+        None,
+        timeout_s=5.0,
+        max_output_bytes=4096,
+    )
+    if error is not None or returncode != 0:
+        return None
+    text = output.decode("utf-8", "replace")
+    match = re.search(r"tesseract\s+v?([0-9][^\s]*)", text, re.IGNORECASE)
+    return match.group(1) if match else "unknown"
+
+
+def _visual_fallback_limits_identity(config: Config) -> str:
+    limits = {
+        "max_pages": config.parser.visual_fallback_max_pages,
+        "max_page_edge_points": VISUAL_FALLBACK_MAX_PAGE_EDGE_POINTS,
+        "max_edge_px": VISUAL_FALLBACK_MAX_EDGE_PX,
+        "max_pixels": VISUAL_FALLBACK_MAX_PIXELS,
+        "max_image_bytes": VISUAL_FALLBACK_MAX_IMAGE_BYTES,
+        "ocr_timeout_s": VISUAL_FALLBACK_OCR_TIMEOUT_S,
+        "ocr_max_output_bytes": VISUAL_FALLBACK_OCR_MAX_OUTPUT_BYTES,
+        "ocr_max_chars": VISUAL_FALLBACK_OCR_MAX_CHARS,
+        "text_chars": VISUAL_FALLBACK_TEXT_CHARS,
+        "raster_coverage": VISUAL_FALLBACK_RASTER_COVERAGE,
+        "asset_coverage": VISUAL_FALLBACK_ASSET_COVERAGE,
+        "ocr_min_chars": VISUAL_FALLBACK_OCR_MIN_CHARS,
+        "ocr_min_words": VISUAL_FALLBACK_OCR_MIN_WORDS,
+    }
+    return ",".join(f"{key}={limits[key]}" for key in sorted(limits))
+
+
+def _visual_fallback_identity(config: Config) -> str:
+    parser = config.parser
+    if parser.provider != "docling":
+        return "none"
+    if parser.visual_fallback_max_pages == 0:
+        return f"disabled;limits={_visual_fallback_limits_identity(config)}"
+    if not parser.selective_ocr:
+        mode = "visual-only"
+    elif parser.ocr:
+        mode = "visual-only;ocr=docling"
+    else:
+        binary = shutil.which("tesseract")
+        if binary is None:
+            mode = "visual+local-ocr:tesseract-unavailable"
+        else:
+            version = _tesseract_version(binary) or "unknown"
+            mode = f"visual+local-ocr:tesseract-{version};lang=eng"
+    return f"{mode};limits={_visual_fallback_limits_identity(config)}"
+
+
 def _inventory_parser_identity(config: Config) -> str:
+    caption = _caption_fingerprint(config)
+    if config.parser.provider != "docling":
+        # Byte-for-byte the origin/main identity: no Docling fallback/limits/version changes.
+        return (
+            f"{parser_signature(config.parser)};inventory={INVENTORY_FORMAT_VERSION};"
+            f"caption={caption}"
+        )
     return (
-        f"{parser_signature(config.parser)};inventory={INVENTORY_FORMAT_VERSION};"
-        f"caption={_caption_fingerprint(config)}"
+        f"{parser_signature(config.parser)};inventory={DOCLING_INVENTORY_FORMAT_VERSION};"
+        f"fallback={_visual_fallback_identity(config)};caption={caption}"
     )
 
 
@@ -184,7 +384,7 @@ def _pdf_dimensions(path: Path, max_pdf_bytes: int, max_pages: int) -> list[tupl
             page = document[position]
             width, height = float(page.get_width()), float(page.get_height())
             page.close()
-            if not all(map(lambda number: number > 0, (width, height))):
+            if not all(math.isfinite(number) and number > 0 for number in (width, height)):
                 raise ValueError("PDF page dimensions are invalid")
             dimensions.append((width, height))
         return dimensions
@@ -536,6 +736,43 @@ def _crop_box(box: InventoryBBox, page_number: int, width: float, height: float)
     return InventoryBBox(x0=x0, y0=y0, x1=x1, y1=y1)
 
 
+def _bounded_render_scale(width: float, height: float, *, label: str) -> float:
+    """Return a render scale whose pixel dimensions are bounded before PDFium allocates a bitmap."""
+    if not (math.isfinite(width) and math.isfinite(height) and width > 0 and height > 0):
+        raise DoclingCropError(f"{label} dimensions are invalid")
+    if (
+        width > VISUAL_FALLBACK_MAX_PAGE_EDGE_POINTS
+        or height > VISUAL_FALLBACK_MAX_PAGE_EDGE_POINTS
+    ):
+        raise DoclingCropError(f"{label} dimensions exceed the page size limit")
+    area = width * height
+    if not math.isfinite(area) or area <= 0:
+        raise DoclingCropError(f"{label} dimensions are invalid")
+    scale = min(
+        2.0,
+        VISUAL_FALLBACK_MAX_EDGE_PX / width,
+        VISUAL_FALLBACK_MAX_EDGE_PX / height,
+        math.sqrt(VISUAL_FALLBACK_MAX_PIXELS / area),
+    )
+    if not math.isfinite(scale) or scale <= 0:
+        raise DoclingCropError(f"{label} dimensions are invalid")
+    for _ in range(64):
+        pixel_width = math.ceil(width * scale)
+        pixel_height = math.ceil(height * scale)
+        if (
+            pixel_width <= VISUAL_FALLBACK_MAX_EDGE_PX
+            and pixel_height <= VISUAL_FALLBACK_MAX_EDGE_PX
+            and pixel_width * pixel_height <= VISUAL_FALLBACK_MAX_PIXELS
+        ):
+            return scale
+        scale *= 0.99
+    raise DoclingCropError(f"{label} dimensions are invalid")
+
+
+def _check_fallback_page_dimensions(width: float, height: float) -> None:
+    _bounded_render_scale(width, height, label="visual fallback page")
+
+
 @serialized_pdfium()
 def _docling_image(path: Path, page_number: int, box: InventoryBBox) -> bytes:
     import pypdfium2 as pdfium
@@ -545,13 +782,22 @@ def _docling_image(path: Path, page_number: int, box: InventoryBBox) -> bytes:
         pdf = pdfium.PdfDocument(str(path))
         page = pdf[page_number - 1]
         width, height = float(page.get_width()), float(page.get_height())
+        scale = _bounded_render_scale(width, height, label="Docling image page")
         crop = _crop_box(box, page_number, width, height)
-        bitmap = page.render(scale=2, crop=(crop.x0, height - crop.y1, width - crop.x1, crop.y0))
+        bitmap = page.render(
+            scale=scale, crop=(crop.x0, height - crop.y1, width - crop.x1, crop.y0)
+        )
         image = bitmap.to_pil()
         output = io.BytesIO()
         image.save(output, format="PNG")
+        content = output.getvalue()
+        if len(content) > VISUAL_FALLBACK_MAX_IMAGE_BYTES:
+            raise DoclingCropError(
+                "Docling image crop exceeds the "
+                f"{VISUAL_FALLBACK_MAX_IMAGE_BYTES}-byte encoded limit"
+            )
         page.close()
-        return output.getvalue()
+        return content
     except DoclingCropError:
         raise
     except Exception:
@@ -566,6 +812,258 @@ def _crop_skip_reason(page_number: int, error: Exception) -> str:
     """One sanitized line for the run log: a page number and a cause, never a path."""
     detail = str(error) if isinstance(error, DoclingCropError) else type(error).__name__
     return f"page {page_number}: {detail}"
+
+
+@serialized_pdfium()
+def _probe_raster_pages(
+    path: Path, dimensions: list[tuple[float, float]], page_numbers: Sequence[int]
+) -> dict[int, _PageRasterProbe]:
+    """Measure raster coverage and PDF text-layer size without modifying any document."""
+    import pypdfium2 as pdfium
+
+    probes: dict[int, _PageRasterProbe] = {}
+    pdf = None
+    try:
+        pdf = pdfium.PdfDocument(str(path))
+        if len(pdf) != len(dimensions):
+            return {}
+        for page_number in page_numbers:
+            if not 1 <= page_number <= len(dimensions):
+                continue
+            page = None
+            textpage = None
+            try:
+                page = pdf[page_number - 1]
+                media_box = page.get_mediabox()
+                if media_box is None:
+                    continue
+                left, bottom, right, top = media_box
+                width, height = max(0.0, right - left), max(0.0, top - bottom)
+                area = width * height
+                if area <= 0:
+                    continue
+                covered = 0.0
+                for obj in page.get_objects():
+                    if not isinstance(obj, pdfium.PdfImage):
+                        continue
+                    x0, y0, x1, y1 = obj.get_bounds()
+                    clipped_x0 = max(left, min(right, x0))
+                    clipped_x1 = max(left, min(right, x1))
+                    clipped_y0 = max(bottom, min(top, y0))
+                    clipped_y1 = max(bottom, min(top, y1))
+                    covered += max(0.0, clipped_x1 - clipped_x0) * max(0.0, clipped_y1 - clipped_y0)
+                textpage = page.get_textpage()
+                text = textpage.get_text_range() or ""
+                probes[page_number] = _PageRasterProbe(
+                    coverage=min(1.0, covered / area),
+                    text_chars=len(" ".join(text.split())),
+                )
+            except Exception:
+                continue
+            finally:
+                if textpage is not None:
+                    textpage.close()
+                if page is not None:
+                    page.close()
+    except Exception:
+        return {}
+    finally:
+        if pdf is not None:
+            pdf.close()
+    return probes
+
+
+def _select_visual_fallback_pages(
+    pages: Sequence[InventoryPage],
+    assets: Sequence[DocumentAsset],
+    probes: Mapping[int, _PageRasterProbe],
+) -> list[int]:
+    """Pick raster-dominated pages with missing/short text and no useful visual asset."""
+    assets_by_page: dict[int, list[DocumentAsset]] = {}
+    for asset in assets:
+        assets_by_page.setdefault(asset.page_number, []).append(asset)
+    selected: list[int] = []
+    for page in pages:
+        probe = probes.get(page.page_number)
+        if probe is None or probe.coverage < VISUAL_FALLBACK_RASTER_COVERAGE:
+            continue
+        page_text = page.markdown.strip() or "\n".join(
+            block.text for block in page.blocks if block.text.strip()
+        )
+        text_chars = len(" ".join(page_text.split()))
+        if text_chars >= VISUAL_FALLBACK_TEXT_CHARS:
+            continue
+        if probe.text_chars >= VISUAL_FALLBACK_TEXT_CHARS:
+            continue
+        width, height = page.width_points or 0.0, page.height_points or 0.0
+        coverage = 0.0
+        if width > 0 and height > 0:
+            area = width * height
+            for asset in assets_by_page.get(page.page_number, []):
+                if asset.bbox is None:
+                    continue
+                x0 = max(0.0, min(width, asset.bbox.x0))
+                x1 = max(0.0, min(width, asset.bbox.x1))
+                y0 = max(0.0, min(height, asset.bbox.y0))
+                y1 = max(0.0, min(height, asset.bbox.y1))
+                coverage += max(0.0, x1 - x0) * max(0.0, y1 - y0)
+            coverage = min(1.0, coverage / area)
+        if coverage >= VISUAL_FALLBACK_ASSET_COVERAGE:
+            continue
+        selected.append(page.page_number)
+    return selected
+
+
+def _normalized_ocr_text(raw: str) -> str:
+    text = raw.replace("\r\n", "\n").replace("\r", "\n").replace("\f", "\n")
+    kept: list[str] = []
+    for line in text.splitlines():
+        line = re.sub(r"[ \t]+", " ", line).strip()
+        if line or (kept and kept[-1]):
+            kept.append(line)
+    return "\n".join(kept).strip()
+
+
+def _meaningful_ocr_text(text: str) -> bool:
+    if len(text) < VISUAL_FALLBACK_OCR_MIN_CHARS:
+        return False
+    words = re.findall(r"[A-Za-z0-9]{3,}", text)
+    return len(words) >= VISUAL_FALLBACK_OCR_MIN_WORDS
+
+
+def _ocr_page_image(
+    content: bytes, *, timeout_s: float = VISUAL_FALLBACK_OCR_TIMEOUT_S
+) -> tuple[str | None, str | None]:
+    """Run bounded local tesseract on a page image; never raise for missing/broken tooling."""
+    binary = shutil.which("tesseract")
+    if binary is None:
+        return None, "unavailable"
+    returncode, output, error = _run_bounded_process(
+        [binary, "stdin", "stdout", "--psm", "3", "-l", "eng"],
+        content,
+        timeout_s=timeout_s,
+        max_output_bytes=VISUAL_FALLBACK_OCR_MAX_OUTPUT_BYTES,
+    )
+    if error is not None:
+        return None, error
+    if returncode != 0:
+        return None, "failed"
+    if len(output) > VISUAL_FALLBACK_OCR_MAX_OUTPUT_BYTES:
+        return None, "oversized"
+    text = _normalized_ocr_text(output.decode("utf-8", "replace"))
+    if len(text) > VISUAL_FALLBACK_OCR_MAX_CHARS:
+        return None, "oversized"
+    if not _meaningful_ocr_text(text):
+        return None, "empty" if not text else "low_quality"
+    return text, None
+
+
+def _next_asset_number(assets: Sequence[DocumentAsset]) -> int:
+    numbers: list[int] = []
+    for asset in assets:
+        match = re.fullmatch(r"asset-([0-9]+)", asset.asset_id)
+        if match:
+            try:
+                numbers.append(int(match.group(1)))
+            except ValueError:
+                continue
+    return max(numbers, default=0) + 1
+
+
+def _apply_visual_fallback(
+    path: Path,
+    config: Config,
+    dimensions: list[tuple[float, float]],
+    pages: list[InventoryPage],
+    assets: list[DocumentAsset],
+    images: dict[str, tuple[bytes, str]],
+) -> tuple[list[InventoryPage], list[DocumentAsset], dict[str, tuple[bytes, str]], dict[str, Any]]:
+    """Materialize one full-page figure and optional local OCR text on flagged raster pages."""
+    if config.parser.provider != "docling":
+        return pages, assets, images, {}
+    max_pages = config.parser.visual_fallback_max_pages
+    if max_pages == 0:
+        return pages, assets, images, {}
+    probes = _probe_raster_pages(path, dimensions, [page.page_number for page in pages])
+    flagged = _select_visual_fallback_pages(pages, assets, probes)
+    if not flagged:
+        return pages, assets, images, {}
+
+    updated_pages = {page.page_number: page for page in pages}
+    new_assets = list(assets)
+    new_images = dict(images)
+    next_asset = _next_asset_number(assets)
+    fallback_pages: list[int] = []
+    ocr_pages: list[int] = []
+    skipped: list[str] = []
+    ocr_skipped: list[str] = []
+    local_ocr_enabled = config.parser.selective_ocr and not config.parser.ocr
+
+    for index, page_number in enumerate(flagged):
+        if index >= max_pages:
+            skipped.append(f"page {page_number}: visual fallback page cap reached ({max_pages})")
+            continue
+        page = updated_pages[page_number]
+        width, height = dimensions[page_number - 1]
+        try:
+            _check_fallback_page_dimensions(width, height)
+            box = InventoryBBox(x0=0.0, y0=0.0, x1=width, y1=height)
+            content = _docling_image(path, page_number, box)
+            if len(content) > VISUAL_FALLBACK_MAX_IMAGE_BYTES:
+                raise DoclingCropError(
+                    "visual fallback image exceeds the "
+                    f"{VISUAL_FALLBACK_MAX_IMAGE_BYTES}-byte encoded limit"
+                )
+        except Exception as error:
+            skipped.append(_crop_skip_reason(page_number, error))
+            continue
+        asset_id = f"asset-{next_asset:04d}"
+        next_asset += 1
+        new_assets.append(
+            DocumentAsset(
+                asset_id=asset_id,
+                type="figure",
+                page_number=page_number,
+                bbox=box,
+            )
+        )
+        new_images[asset_id] = (content, "image/png")
+        fallback_pages.append(page_number)
+        if not local_ocr_enabled:
+            continue
+        text, reason = _ocr_page_image(content)
+        if text is not None:
+            ocr_pages.append(page_number)
+            markdown = f"{page.markdown}\n\n{text}" if page.markdown.strip() else text
+            updated_pages[page_number] = page.model_copy(
+                update={
+                    "markdown": markdown,
+                    "blocks": [
+                        *page.blocks,
+                        InventoryTextBlock(kind="ocr_text", text=text),
+                    ],
+                }
+            )
+        elif reason is not None:
+            ocr_skipped.append(f"page {page_number}: OCR {reason}")
+
+    meta: dict[str, Any] = {}
+    if fallback_pages:
+        meta["visual_fallback_pages"] = fallback_pages
+    if ocr_pages:
+        meta["ocr_pages"] = ocr_pages
+    if skipped:
+        meta["skipped_visual_fallbacks"] = skipped
+        meta["skipped_visual_fallback_count"] = len(skipped)
+    if ocr_skipped:
+        meta["skipped_ocr"] = ocr_skipped
+        meta["skipped_ocr_count"] = len(ocr_skipped)
+    return (
+        [updated_pages[page.page_number] for page in pages],
+        new_assets,
+        new_images,
+        meta,
+    )
 
 
 def _parse_docling(
@@ -906,6 +1404,10 @@ def process_document(
                 path, config, dimensions, converter=converter
             )
             meta.update(skipped_crop_count=len(skipped_crops), skipped_crops=skipped_crops)
+            pages, assets, images, fallback_meta = _apply_visual_fallback(
+                path, config, dimensions, pages, assets, images
+            )
+            meta.update(fallback_meta)
         else:
             raise ConfigError(f"Unsupported parser provider: {config.parser.provider}")
 

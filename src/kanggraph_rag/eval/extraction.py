@@ -13,6 +13,7 @@ from kanggraph_rag.eval.pipelines.protocol import StageError
 from kanggraph_rag.eval.provider_cost import cost_policy, provider_cost_fields
 from kanggraph_rag.eval.schemas import Extraction, Usage
 from kanggraph_rag.llm import provider_headers
+from kanggraph_rag.retry import ATTEMPTS
 from kanggraph_rag.retry import run as retry_run
 
 
@@ -156,6 +157,9 @@ class FixtureExtractor:
 
 # Finish reasons that mean the output budget ran out, not that a format was wrong.
 _TRUNCATED = {"length", "max_tokens"}
+# Stable policy identity for comparison and resume fingerprints; bump when retry or acceptance
+# rules change so reports distinguish behavior versions explicitly.
+POLICY_VERSION = "extractor-response-retry-v1"
 _SAFE_REASON = re.compile(r"[a-z0-9_]{1,24}")
 
 
@@ -199,6 +203,16 @@ def _unparseable_message(finish_reason, reasoning_tokens, content_chars, refusal
     return f"LLM extraction output was not parseable ({detail})"
 
 
+def _truncated_reply_message(finish_reason, reasoning_tokens, content_chars) -> str:
+    """Fail closed on an exhausted budget even when the visible fields happened to parse."""
+    reason = _finish_reason(finish_reason)
+    tokens = "unknown" if reasoning_tokens is None else reasoning_tokens
+    return (
+        "LLM extraction output was truncated "
+        f"(finish_reason={reason}, reasoning_tokens={tokens}, content_chars={content_chars})"
+    )
+
+
 # The router sometimes answers with a DeepSeek moderation preamble instead of a completion. It
 # holds no answer field, so no parser can recover one; it lands randomly per call rather than per
 # question, which is why every gate run lost a different handful of questions.
@@ -227,18 +241,21 @@ def _content(choice: dict) -> str:
     return content if isinstance(content, str) else ""
 
 
-# The paid paths' shared rule, applied to the extractor: four attempts in total, and only a
-# transient failure earns another. Run 10 lost 5 of 20 questions to a single transport error each,
-# because this adapter retried nothing.
+# The paid paths' shared rule, applied to the extractor: four attempts in total. Run 10 lost 5 of
+# 20 questions to a single transport error each, because this adapter retried nothing. Transient
+# failures and the router safety preamble keep their existing retry behavior; empty/non-text,
+# strict parse failure and truncated replies earn one additional response attempt inside the same
+# ceiling. Malformed usage stays terminal, and a valid answer is never retried by its score.
 def _retryable(error: Exception) -> bool:
     """Whether the failed request can clear on its own; a malformed 200 cannot.
 
     A timeout or dropped connection never got an answer, a 5xx means the provider was momentarily
     unable to serve, and a 429 asks for a slower pace. Every other status is the request's own
-    fault. Nor does an unusable 200 body repeat on a retry, with one exception: the router's
-    safety preamble is a provider artefact rather than a reply, so that attempt does retry, while
-    any other unusable body fails at once instead of spending four paid calls on a real prompt
-    problem. The extractor flags the preamble itself; this classifier only sees transport errors.
+    fault. Nor does an unusable 200 body repeat on a transport retry, with one exception: the
+    router's safety preamble is a provider artefact rather than a reply, so that attempt keeps
+    retrying under the same ceiling. Other unusable responses get at most one extra attempt in
+    extract(), while malformed usage fails at once. The extractor flags those decisions itself;
+    this classifier only sees transport errors.
     """
     if isinstance(error, httpx.HTTPStatusError):
         status = error.response.status_code
@@ -299,6 +316,7 @@ class OpenAICompatibleExtractor:
             "request_parameters": dict(self.parameters),
             "prompt_sha256": digest(self.prompt),
             "reported_cost_policy": self.reported_cost_policy,
+            "policy_version": POLICY_VERSION,
         }
 
     def extract(self, question: str, response: str) -> Extraction:
@@ -315,10 +333,20 @@ class OpenAICompatibleExtractor:
         headers.update(provider_headers(self.provider, uuid.uuid4().hex))
         url = self.base_url + "/chat/completions"
         failed: list[Usage] = []
+        used_call_ids: set[str] = set()
+        response_retry_used = False
         client = self.client if self.client is not None else httpx.Client(timeout=60)
         owned = None if self.client is not None else client
 
-        def attempt_once(attempt: int) -> tuple[dict, Usage]:
+        def response_retryable(attempt: int) -> bool:
+            """Allow one response-level retry, still bounded by the shared transport ceiling."""
+            nonlocal response_retry_used
+            if response_retry_used or attempt >= ATTEMPTS:
+                return False
+            response_retry_used = True
+            return True
+
+        def attempt_once(attempt: int) -> Extraction:
             # Keep a valid unknown-cost record per attempt, even if response parsing fails.
             record = Usage(
                 call_id=f"{self.provider}:{uuid.uuid4().hex}",
@@ -335,91 +363,115 @@ class OpenAICompatibleExtractor:
                     raise ValueError("expected a response object")
             except (httpx.HTTPError, ValueError) as error:
                 failed.append(record)
+                used_call_ids.add(record.call_id)
                 raise StageError(
                     "Extraction provider request failed; usage is unknown",
                     usage=list(failed),
                     retryable=_retryable(error),
                 ) from error
+            if isinstance(body.get("id"), str) and body["id"]:
+                call_id = f"{self.provider}:{body['id']}"
+                # Each paid attempt needs its own unique row; a repeated provider response ID is
+                # disambiguated by attempt instead of collapsing two billed calls.
+                if call_id in used_call_ids:
+                    call_id = f"{call_id}:{attempt}"
+                if call_id in used_call_ids:
+                    call_id = f"{self.provider}:{uuid.uuid4().hex}"
+                record.call_id = call_id
+            if isinstance(body.get("model"), str):
+                record.model = body["model"]
+            if isinstance(body.get("usage"), dict):
+                # A valid provider charge survives malformed token metadata or answer formatting.
+                record = record.model_copy(
+                    update=provider_cost_fields(
+                        body["usage"].get("cost"),
+                        self.reported_cost_policy,
+                    )
+                )
+            try:
+                raw_usage = usage_mapping(body.get("usage"))
+                input_tokens = raw_usage.get("prompt_tokens")
+                output_tokens = raw_usage.get("completion_tokens")
+                cached_tokens = usage_mapping(raw_usage.get("prompt_tokens_details")).get(
+                    "cached_tokens"
+                )
+                if cached_tokens is None and input_tokens is not None:
+                    # Absent cache detail means the provider reported no cache hits, not an unknown
+                    # count; a reply with no prompt_tokens at all stays unpriceable instead.
+                    cached_tokens = 0
+                record = Usage.model_validate(
+                    {
+                        **record.model_dump(),
+                        "model": body.get("model"),
+                        "input_tokens": input_tokens,
+                        "output_tokens": output_tokens,
+                        "cached_input_tokens": cached_tokens,
+                        "reasoning_tokens": usage_mapping(
+                            raw_usage.get("completion_tokens_details")
+                        ).get("reasoning_tokens"),
+                        # A token-rate basis is a claim about the numbers, not a price: a call
+                        # whose price row is incomplete stays unpriceable, and
+                        # by_stage.unknown_calls remains what measures completeness. A provider
+                        # charge keeps its own basis.
+                        "cost_basis": record.cost_basis
+                        or (
+                            "token_rates"
+                            if input_tokens is not None and output_tokens is not None
+                            else None
+                        ),
+                    },
+                    strict=True,
+                )
+            except (ValueError, TypeError) as error:
+                raise StageError(
+                    "Extraction provider returned invalid usage; available charge retained",
+                    usage=[*failed, record],
+                ) from error
+            used_call_ids.add(record.call_id)
             choice = _choice(body)
             content = _content(choice)
             if _SAFETY_MARKER in content:
                 # Nothing to parse, but the artefact is random per call, so the answer is one
-                # attempt away; every attempt keeps its own usage row.
+                # attempt away; every attempt keeps its own enriched usage row.
                 failed.append(record)
                 raise StageError(
                     _safety_message(choice.get("finish_reason"), len(content)),
                     usage=list(failed),
                     retryable=True,
                 )
-            return body, record
+            finish_reason = choice.get("finish_reason")
+            try:
+                parsed = parse_extraction(content)
+            except UnparseableExtraction as error:
+                _capture_unparseable(content)
+                detail = _unparseable_message(
+                    finish_reason,
+                    record.reasoning_tokens,
+                    len(content),
+                    error.refusal,
+                )
+                failed.append(record)
+                raise StageError(
+                    detail,
+                    usage=list(failed),
+                    retryable=response_retryable(attempt),
+                ) from error
+            if _finish_reason(finish_reason) in _TRUNCATED:
+                detail = _truncated_reply_message(
+                    finish_reason, record.reasoning_tokens, len(content)
+                )
+                _capture_unparseable(content)
+                failed.append(record)
+                raise StageError(
+                    detail,
+                    usage=list(failed),
+                    retryable=response_retryable(attempt),
+                )
+            parsed.usage = [*failed, record]
+            return parsed
 
         try:
-            body, record = retry_run(attempt_once)
+            return retry_run(attempt_once)
         finally:
             if owned is not None:
                 owned.close()
-        if isinstance(body.get("id"), str) and body["id"]:
-            record.call_id = f"{self.provider}:{body['id']}"
-        if isinstance(body.get("model"), str):
-            record.model = body["model"]
-        if isinstance(body.get("usage"), dict):
-            # A valid provider charge survives malformed token metadata or answer formatting.
-            record = record.model_copy(
-                update=provider_cost_fields(
-                    body["usage"].get("cost"),
-                    self.reported_cost_policy,
-                )
-            )
-        try:
-            raw_usage = usage_mapping(body.get("usage"))
-            input_tokens = raw_usage.get("prompt_tokens")
-            output_tokens = raw_usage.get("completion_tokens")
-            cached_tokens = usage_mapping(raw_usage.get("prompt_tokens_details")).get(
-                "cached_tokens"
-            )
-            if cached_tokens is None and input_tokens is not None:
-                # Absent cache detail means the provider reported no cache hits, not an unknown
-                # count; a reply with no prompt_tokens at all stays unpriceable instead.
-                cached_tokens = 0
-            record = Usage.model_validate(
-                {
-                    **record.model_dump(),
-                    "model": body.get("model"),
-                    "input_tokens": input_tokens,
-                    "output_tokens": output_tokens,
-                    "cached_input_tokens": cached_tokens,
-                    "reasoning_tokens": usage_mapping(
-                        raw_usage.get("completion_tokens_details")
-                    ).get("reasoning_tokens"),
-                    # A token-rate basis is a claim about the numbers, not a price: a call whose
-                    # price row is incomplete stays unpriceable, and by_stage.unknown_calls
-                    # remains what measures completeness. A provider charge keeps its own basis.
-                    "cost_basis": record.cost_basis
-                    or (
-                        "token_rates"
-                        if input_tokens is not None and output_tokens is not None
-                        else None
-                    ),
-                },
-                strict=True,
-            )
-        except (ValueError, TypeError) as error:
-            raise StageError(
-                "Extraction provider returned invalid usage; available charge retained",
-                usage=[*failed, record],
-            ) from error
-        choice = _choice(body)
-        content = _content(choice)
-        try:
-            parsed = parse_extraction(content)
-        except UnparseableExtraction as error:
-            _capture_unparseable(content)
-            detail = _unparseable_message(
-                choice.get("finish_reason"),
-                record.reasoning_tokens,
-                len(content),
-                error.refusal,
-            )
-            raise StageError(detail, usage=[*failed, record]) from error
-        parsed.usage = [*failed, record]
-        return parsed

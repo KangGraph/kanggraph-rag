@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 from llama_index.core import StorageContext, VectorStoreIndex, load_index_from_storage
 from llama_index.core.embeddings import MockEmbedding
@@ -67,9 +67,21 @@ class LlamaIndexVectorRetriever:
         self._embedder = embedder
         self._tracker = tracker
         self._top_k = top_k
+        self.trace: dict[str, Any] = {}
 
     def retrieve(self, question: str, *, question_id: str | None = None) -> list[RetrievedChunk]:
         if self._index is None:
+            self.trace = {
+                "method": "llamaindex",
+                "requested_top_k": self._top_k,
+                "candidate_limit": 0,
+                "chunks_total": len(self._chunks),
+                "candidates": [],
+                "truncated": False,
+                "beyond_top_k": False,
+                "deeper_ranks": "unavailable",
+                "reason": "backend exposes only similarity_top_k matches",
+            }
             return []
         with self._tracker.stage("retrieve", question_id=question_id, top_k=self._top_k) as meta:
             query = self._embedder.embed([question])[0]
@@ -84,4 +96,24 @@ class LlamaIndexVectorRetriever:
                     RetrievedChunk(chunk=chunk, score=float(match.score), rank=len(retrieved) + 1)
                 )
             meta["hits"] = len(retrieved)
+            self.trace = {
+                "method": "llamaindex",
+                "requested_top_k": self._top_k,
+                "candidate_limit": self._top_k,
+                "chunks_total": len(self._chunks),
+                "candidates": [
+                    {
+                        "chunk_id": item.chunk.id,
+                        "page": item.chunk.page,
+                        "kind": item.chunk.kind,
+                        "rank": item.rank,
+                        "score": float(item.score),
+                    }
+                    for item in retrieved
+                ],
+                "truncated": None,
+                "beyond_top_k": False,
+                "deeper_ranks": "unavailable",
+                "reason": "backend exposes only similarity_top_k matches",
+            }
         return retrieved

@@ -32,6 +32,7 @@ from kanggraph_rag.eval.io import inside
 from kanggraph_rag.eval.pipelines import config_b
 from kanggraph_rag.eval.pipelines.config_b import LocalArtifactStore
 from kanggraph_rag.eval.pipelines.protocol import StageError
+from kanggraph_rag.eval.pipelines.rag import latest_stage_meta
 from kanggraph_rag.eval.pipelines.rag_tracker import JournalTracker
 from kanggraph_rag.eval.provider_cost import cost_policy
 from kanggraph_rag.eval.schemas import Page, PipelineResult
@@ -360,6 +361,8 @@ class ConfigCPipeline:
             for chunk in prepared.chunks:
                 evidence[chunk.id] = (document, prepared, chunk)
         usage_start, event_start = len(self.tracker.usage), len(self.tracker.records)
+        image_trace: dict[str, Any] = {}
+        delivery = None
         try:
             with self.tracker.scope("question", request.sample_id):
                 store = self._document_graphs(workers)
@@ -368,7 +371,7 @@ class ConfigCPipeline:
                 )
                 if self.llm is None:
                     self.llm = OpenAICompatibleClient(self.config.llm, self.tracker)
-                images = self._context_images(retrieved, workers)
+                images = self._context_images(retrieved, workers, trace=image_trace)
                 result = pipeline.ask(
                     None,
                     request.question,
@@ -381,6 +384,7 @@ class ConfigCPipeline:
                     images=images,
                     query_excerpt=self.strategy == STRATEGY,
                 )
+                delivery = latest_stage_meta(self.tracker.records, "context_delivery", event_start)
                 citations = worker_answer(result, workers).citations
                 pages = config_b._ranked_pages(result, evidence)
                 cited_pages = [
@@ -413,6 +417,11 @@ class ConfigCPipeline:
                 "top_k_chunks": self.config.retrieval.top_k,
                 "context_max_chars": self.config.retrieval.context_max_chars,
                 "answer_context_images": sum(1 for image in images if image[0] in context_ids),
+                "answer_context_image_ids": (delivery or {})
+                .get("images", {})
+                .get("attached_chunk_ids", []),
+                "answer_context_image_trace": image_trace,
+                "context_delivery": delivery,
                 # The per-question trace: seeds by source, expansion per hop, final context.
                 "kg_trace": retriever.trace,
             },
@@ -439,7 +448,11 @@ class ConfigCPipeline:
         return store
 
     def _context_images(
-        self, retrieved: Sequence[RetrievedChunk], workers: Sequence[WorkerDocument]
+        self,
+        retrieved: Sequence[RetrievedChunk],
+        workers: Sequence[WorkerDocument],
+        *,
+        trace: dict[str, Any] | None = None,
     ) -> list[tuple[str, bytes, str]]:
         """Original crops of the best-ranked asset excerpts, capped at ``max_image_assets``."""
         by_chunk: Mapping[str, tuple[WorkerDocument, Any]] = {}
@@ -448,22 +461,40 @@ class ConfigCPipeline:
             for chunk in worker.chunks:
                 if chunk.asset_id is not None and chunk.asset_id in assets:
                     by_chunk[chunk.id] = (worker, assets[chunk.asset_id])
+        if trace is not None:
+            trace.update(
+                {
+                    "cap": self.config.graph.max_image_assets,
+                    "candidate_chunk_ids": [],
+                    "selected_chunk_ids": [],
+                    "dropped_by_cap_chunk_ids": [],
+                    "dropped_too_large_chunk_ids": [],
+                }
+            )
         images: list[tuple[str, bytes, str]] = []
         for item in sorted(retrieved, key=lambda item: item.rank):
-            if len(images) >= self.config.graph.max_image_assets:
-                break
             found = by_chunk.get(item.chunk.id)
             if found is None:
                 continue
             _worker, asset = found
             if asset.object_key is None or asset.content_type is None:
                 continue
+            if trace is not None:
+                trace["candidate_chunk_ids"].append(item.chunk.id)
+            if len(images) >= self.config.graph.max_image_assets:
+                if trace is not None:
+                    trace["dropped_by_cap_chunk_ids"].append(item.chunk.id)
+                continue
             try:
                 data = self.artifacts.load_bytes(asset.object_key)
             except WorkerArtifactTooLarge:
                 # A crop above the read bound is a missing extra, never a failed question.
+                if trace is not None:
+                    trace["dropped_too_large_chunk_ids"].append(item.chunk.id)
                 continue
             images.append((item.chunk.id, data, asset.content_type))
+            if trace is not None:
+                trace["selected_chunk_ids"].append(item.chunk.id)
         return images
 
 

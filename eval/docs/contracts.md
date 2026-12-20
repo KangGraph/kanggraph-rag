@@ -79,15 +79,26 @@ TOML, implementation, resource, or manifest prevents resuming the same run.
 Extractors can also implement `describe() -> dict` for resolved, non-secret settings. The runner
 includes this metadata in the run fingerprint, comparison hash, journal header and report.
 `OpenAICompatibleExtractor` records the resolved endpoint's digest, requested model, effective
-request parameters and prompt hash. It does not record the raw endpoint or API key; changing the
-endpoint blocks resume, while key rotation at the same endpoint is allowed. Custom extractors
+request parameters, prompt hash, cost policy and its stable explicit extractor
+`policy_version`. It does not record the raw endpoint or API key; changing the endpoint or policy
+version blocks resume, while key rotation at the same endpoint is allowed. Custom extractors
 that resolve external settings should implement this hook; otherwise only their configured
 options and code are fingerprinted.
 
 A response with malformed token usage fails extraction with a `StageError` carrying the call.
-Its valid response model, call ID and provider charge are retained when available. Missing usage
-is allowed but remains unknown. Valid usage survives an answer-format parsing failure. Reports
-keep known costs and count unknown calls, including after report regeneration or resume. A started
+Its valid response model, call ID and provider charge are retained when available. Malformed usage
+stays terminal and is never retried. Missing usage is allowed but remains unknown. Valid usage
+survives an answer-format parsing failure. An empty/non-text reply, a strict parse failure or a
+truncated reply (`finish_reason` `length` or `max_tokens`, even when the visible fields parse)
+earns at most one additional evaluator response attempt inside the shared four-attempt transport
+ceiling; retries never nest. Transient transport failures and the router safety preamble keep
+their existing bounded retry behavior. Each question makes at most four paid extraction calls,
+and every attempt keeps its own call ID, reported model, token counts and provider charge when
+present, including safety and parse failures. All attempt usage rows are retained on recovery and
+terminal failure, so a recovered question can cost more than a first-attempt success. Valid
+answers are never retried based on score or gold labels, and provider replies accepted in one run
+can still vary in another. Reports keep known costs and count unknown calls, including after
+report regeneration or resume. A started
 attempt without a done, failed, or unknown event also counts as unknown at export, so an interrupted
 invocation cannot report complete cost. Live runs allow one paid attempt per stage, so a stopped
 preparation or in-flight attempt may stay terminal on resume; recovering means a new, paid run

@@ -28,6 +28,7 @@ from kanggraph_rag.answering import prompt
 from kanggraph_rag.config import MAX_WORKER_INDEX_BYTES, PathsConfig, Pricing, load_config
 from kanggraph_rag.eval.io import digest, file_hash, inside
 from kanggraph_rag.eval.pipelines.protocol import StageError
+from kanggraph_rag.eval.pipelines.rag import latest_stage_meta
 from kanggraph_rag.eval.pipelines.rag_tracker import JournalTracker
 from kanggraph_rag.eval.provider_cost import cost_policy
 from kanggraph_rag.eval.schemas import Page, PipelineResult
@@ -466,6 +467,8 @@ class ConfigBPipeline:
             for chunk in prepared.chunks:
                 evidence[chunk.id] = (document, prepared, chunk)
         usage_start, event_start = len(self.tracker.usage), len(self.tracker.records)
+        delivery = None
+        retrieval_trace = None
         try:
             with self.tracker.scope("question", request.sample_id):
                 index = load_document_vectors(
@@ -491,6 +494,8 @@ class ConfigBPipeline:
                     question_id=request.sample_id,
                     max_context_chars=self.config.retrieval.context_max_chars,
                 )
+                delivery = latest_stage_meta(self.tracker.records, "context_delivery", event_start)
+                retrieval_trace = retriever.trace
                 citations = worker_answer(result, workers).citations
                 pages = _ranked_pages(result, evidence)
                 cited_pages = [
@@ -521,6 +526,11 @@ class ConfigBPipeline:
                 "retrieved_page_count": len(pages),
                 "top_k_chunks": self.config.retrieval.top_k,
                 "context_max_chars": self.config.retrieval.context_max_chars,
+                "retrieval_trace": retrieval_trace,
+                "context_delivery": delivery,
+                "answer_context_image_ids": (delivery or {})
+                .get("images", {})
+                .get("attached_chunk_ids", []),
             },
         )
 

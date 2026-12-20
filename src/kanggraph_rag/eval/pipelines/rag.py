@@ -3,6 +3,7 @@
 import inspect
 from dataclasses import asdict, replace
 from pathlib import Path
+from typing import Any
 
 import kanggraph_rag
 from kanggraph_rag import pipeline
@@ -26,18 +27,53 @@ class ContextRetriever:
     def __init__(self, delegate, top_k, max_chars, doc_id=None, page_count=None):
         self.delegate, self.top_k, self.max_chars = delegate, top_k, max_chars
         self.doc_id, self.page_count = doc_id, page_count
+        self.trace: dict[str, Any] = {}
+        self.delivery: dict[str, Any] = {}
 
     def retrieve(self, question, *, question_id=None):
-        candidates = sorted(
+        returned = sorted(
             self.delegate.retrieve(question, question_id=question_id),
             key=lambda item: item.rank,
-        )[: self.top_k]
+        )
+        candidates = returned[: self.top_k]
         for item in candidates:
             if self.doc_id is not None and (
                 item.chunk.doc_id != self.doc_id or not 1 <= item.chunk.page <= self.page_count
             ):
                 raise ValueError("retriever returned a chunk outside the allowed PDF/pages")
-        return pipeline.within_budget(candidates, self.max_chars)
+        selected = pipeline.within_budget(candidates, self.max_chars)
+        self.delivery = pipeline.context_delivery_trace(
+            candidates, selected, max_context_chars=self.max_chars
+        )
+        delegate_trace = getattr(self.delegate, "trace", None)
+        self.trace = {
+            "method": "context_retriever",
+            "top_k": self.top_k,
+            "returned_count": len(returned),
+            "pre_top_k_count": len(candidates),
+            "candidates": [
+                {
+                    "chunk_id": item.chunk.id,
+                    "page": item.chunk.page,
+                    "kind": item.chunk.kind,
+                    "rank": item.rank,
+                    "score": float(item.score),
+                    "selected_by_top_k": index < self.top_k,
+                }
+                for index, item in enumerate(returned[:64])
+            ],
+            "truncated": len(returned) > 64,
+            "delegate_trace": dict(delegate_trace) if isinstance(delegate_trace, dict) else None,
+        }
+        return selected
+
+
+def latest_stage_meta(records, name: str, start: int = 0):
+    found = None
+    for event in records[start:]:
+        if event.get("type") == "stage" and event.get("name") == name:
+            found = event.get("meta")
+    return found
 
 
 class RagPipeline:
@@ -212,6 +248,10 @@ class RagPipeline:
                     llm=self.llm,
                     question_id=request.sample_id,
                 )
+                delivery = getattr(retriever, "delivery", None) or latest_stage_meta(
+                    self.tracker.records, "context_delivery", event_start
+                )
+                retrieval_trace = getattr(retriever, "trace", None)
                 for item in result.retrieved:
                     if item.chunk.doc_id != index.doc_id:
                         raise ValueError("retriever returned a chunk from a different PDF")
@@ -243,5 +283,10 @@ class RagPipeline:
                 "retrieved_page_count": len(result.retrieved_pages),
                 "top_k_chunks": self.config.retrieval.top_k,
                 "context_max_chars": self.context_max_chars,
+                "retrieval_trace": retrieval_trace,
+                "context_delivery": delivery,
+                "answer_context_image_ids": (delivery or {})
+                .get("images", {})
+                .get("attached_chunk_ids", []),
             },
         )
