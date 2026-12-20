@@ -107,6 +107,9 @@ class ChunkingConfig:
 class ParserConfig:
     provider: str = "docling"
     ocr: bool = False
+    # Local tesseract OCR for raster-dominated pages whose text and assets are missing or
+    # fragmentary. False keeps the full-page visual fallback but never runs local OCR.
+    selective_ocr: bool = True
     tier: str = "agentic"
     version: str = "latest"
     api_key_env: str = "LLAMA_CLOUD_API_KEY"
